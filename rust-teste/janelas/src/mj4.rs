@@ -70,6 +70,15 @@ pub fn foto_do_app(i: &mut Info, mdc: HDC, wr: &RECT, ww: i32, hh: i32) -> bool 
 fn dist3(a: u32, b: u32) -> i32 {
     ((a & 255) as i32 - (b & 255) as i32).abs() + (((a >> 8) & 255) as i32 - ((b >> 8) & 255) as i32).abs() + (((a >> 16) & 255) as i32 - ((b >> 16) & 255) as i32).abs()
 }
+/// altura da barra do app quando ela acaba entre 20 e 30 pt: a primeira linha em que quase toda a largura muda de cor
+/// logo depois de uma linha vazia (a borda do conteúdo). O Discord tem 26 pt, e a medida pela cor da tela não desce de 30:
+/// o ícone da lista de servidores entrava na conta e a janela recusava os botões do Mac. O limite de 16 pega a borda
+/// também na janela inativa, quando ela quase some
+fn pe_da_barra(at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, hh: i32, sc: f32) -> Option<i32> {
+    let tinta = |y: i32| (x0..x1).filter(|&x| dist3(at(x, y), bg) > 16).count() as i32;
+    let (de, ate) = (y0 + (20.0 * sc) as i32, hh.min(y0 + (30.0 * sc) as i32));
+    (de.max(1)..ate).find(|&y| tinta(y) * 10 >= (x1 - x0) * 8 && tinta(y - 1) <= 2).map(|y| y - y0)
+}
 pub fn medir_barra(i: &mut Info) {
     let h = i.owner;
     if !visible(h) || iconic(h) || fullscreen(h) || i.moving || i.transit {
@@ -147,7 +156,9 @@ pub fn medir_barra(i: &mut Info) {
             }
             if drawn {
                 done = true;
-                medir_desenho(i, &px, ww, hh, &at, bg, x0, x1, y0, ya, yb, hb, bh, sc);
+                let pe = if G_LP_SLOT.load(Ordering::SeqCst) == 0 { pe_da_barra(&at, bg, x0, x1, y0, hh, sc) } else { None };
+                let (bh, yb) = pe.map_or((bh, yb), |p| (p, y0 + p - (3.0 * sc) as i32));
+                medir_desenho(i, &px, ww, hh, &at, bg, x0, x1, y0, ya, yb, pe, bh, sc);
             }
         }
     }
@@ -157,7 +168,7 @@ pub fn medir_barra(i: &mut Info) {
     i.remedir = false;
 }
 #[allow(clippy::too_many_arguments)]
-fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, ya: i32, yb: i32, _hb: i32, bh: i32, sc: f32) {
+fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, ya: i32, yb: i32, pe: Option<i32>, bh: i32, sc: f32) {
     let h = i.owner;
     // os três botões do app: os três grupos de colunas com desenho mais à direita (×, □ e —), com o mesmo passo; a
     // faixa vai até meio passo antes do centro do "—"
@@ -206,11 +217,20 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 let cc = (ymin + ymax) / 2 - y0;
                 let want = ((20.0 * sc) as i32).max(2 * cc + 1);
                 let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
-                let nb = if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 { want } else { 0 };
+                let nb = if let Some(p) = pe {
+                    p
+                } else if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 {
+                    want
+                } else {
+                    0
+                };
                 if nb != i.bar_glyph {
                     i.bar_glyph = nb;
                     if nb != 0 {
                         i.bar_h = nb;
+                        // esta medida usou outra altura: repete já com a certa. O Spotify parado no outro monitor ficava
+                        // recusado até ser ativado
+                        i.remedir |= nb != bh;
                     }
                     place_overlay(i);
                 }
@@ -558,4 +578,22 @@ pub fn gancho_abas(on: bool) -> bool {
         // no slot 124): só versões conferidas ao vivo entram na tabela; nas outras a faixa recusa como antes
     }
     false
+}
+
+#[cfg(test)]
+mod testes {
+    use super::pe_da_barra;
+
+    #[test]
+    fn pe_da_barra_do_discord() {
+        // barra até a linha `fim`, depois o conteúdo em toda a largura menos os 60 px da esquerda; um ícone na barra
+        let mede = |fim: i32, cor: u32, icone: i32| {
+            let at = move |x: i32, y: i32| if (y >= fim && x >= 60) || (y < icone && x < 30) { cor } else { 0x121214 };
+            pe_da_barra(&at, 0x121214, 0, 1400, 0, 54, 1.0)
+        };
+        assert_eq!(mede(26, 0x222225, 18), Some(26));
+        assert_eq!(mede(26, 0x1a1a1e, 18), Some(26)); // sem a borda, só o fundo do conteúdo
+        assert_eq!(mede(43, 0x222225, 18), None); // barra alta: fica a medida de sempre
+        assert_eq!(mede(26, 0x222225, 40), None); // um desenho atravessa a borda
+    }
 }
