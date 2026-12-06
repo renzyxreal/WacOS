@@ -2,6 +2,8 @@
 //! ícone (ao lado, com o Dock na esquerda ou na direita) mostra as janelas dele como miniaturas vivas do DWM, com o
 //! título embaixo. Clicar numa miniatura traz aquela janela (a minimizada volta). Passar para outro app troca o painel
 //! na hora; sair do Dock e do painel fecha. Ajuste `dock_previa` (padrão desligado, Ajustes > Mesa e Dock).
+//! O Alt+Tab do Mac usa o mesmo painel, embaixo dos ícones, com as janelas do app escolhido (seletor_janelas=2): ali quem
+//! abre, escolhe e fecha é o seletor.rs.
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
@@ -53,6 +55,9 @@ struct S {
     fade_t0: u64,
     aberto: bool,
     rastreando: bool,
+    /// o painel é do Alt+Tab agora (o Dock não mexe nele), e onde estava o ponteiro: só mexer o mouse escolhe (issue #324)
+    seletor: bool,
+    ponteiro: POINT,
 }
 static G: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -104,11 +109,17 @@ fn cria() -> bool {
 
 /// o Dock: o ponteiro está sobre um app com estas janelas (vazio = não está sobre um app aberto)
 pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
-    let st = s();
+    if s().seletor {
+        return;
+    }
     if wins.is_empty() || !ligado() {
         solta();
         return;
     }
+    pede(wins, anchor, pos, sc, atraso());
+}
+fn pede(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32, espera: u32) {
+    let st = s();
     if !cria() {
         return;
     }
@@ -139,13 +150,68 @@ pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
         if st.aberto {
             mostra(); // já aberto: o do vizinho na hora, como no Mac
         } else {
-            SetTimer(st.wnd, T_ABRE, atraso(), None);
+            SetTimer(st.wnd, T_ABRE, espera, None);
         }
     }
+}
+/// o Alt+Tab: as janelas do app escolhido, com o topo do painel em `anchor`. A espera curta evita o painel piscando num
+/// Alt+Tab rápido
+pub fn no_seletor(wins: Vec<(HWND, String)>, anchor: POINT, sc: f32) {
+    let st = s();
+    if !st.seletor {
+        esconde_ja(); // a do Dock, se estava aberta
+        st.seletor = true;
+        unsafe {
+            let _ = GetCursorPos(&mut st.ponteiro);
+        }
+    }
+    if wins.is_empty() {
+        esconde_ja();
+    } else {
+        pede(wins, anchor, 3, sc, 120);
+    }
+}
+pub fn fim_do_seletor() {
+    if s().seletor {
+        esconde_ja();
+        s().seletor = false;
+    }
+}
+/// a janela escolhida no painel do Alt+Tab (None: o app inteiro)
+pub fn escolhida() -> Option<HWND> {
+    let st = s();
+    st.wins.get(usize::try_from(st.hover).ok()?).filter(|_| st.seletor && st.aberto).map(|w| w.0)
+}
+/// escolhe a janela i (-1: nenhuma); passa de uma ponta à outra
+pub fn escolhe(i: i32) {
+    let st = s();
+    if !st.seletor {
+        return;
+    }
+    if !st.quer.is_empty() {
+        unsafe {
+            let _ = KillTimer(st.wnd, T_ABRE);
+        }
+        mostra(); // a seta veio antes do painel
+    }
+    let n = st.wins.len() as i32;
+    if st.aberto && n > 0 {
+        st.hover = if i < 0 { -1 } else { i % n };
+        unsafe {
+            let _ = InvalidateRect(st.wnd, None, FALSE);
+        }
+    }
+}
+/// a posição da escolhida e quantas há
+pub fn escolha() -> (i32, i32) {
+    (s().hover, s().wins.len() as i32)
 }
 /// o ponteiro saiu do ícone: fecha logo, a não ser que tenha ido para o painel
 pub fn solta() {
     let st = s();
+    if st.seletor {
+        return;
+    }
     st.quer.clear();
     if st.wnd.0.is_null() {
         return;
@@ -160,6 +226,9 @@ pub fn solta() {
 /// some num fade (a janela fica até a opacidade chegar a 0; aí esconde_ja)
 pub fn esconde() {
     let st = s();
+    if st.seletor {
+        return;
+    }
     if st.wnd.0.is_null() || !st.aberto || !unsafe { IsWindowVisible(st.wnd) }.as_bool() {
         esconde_ja();
         return;
@@ -269,6 +338,7 @@ fn posiciona(so_mover: bool) {
     let (mut x, mut y) = match st.pos {
         1 => (st.anchor.x + (6.0 * k) as i32, st.anchor.y - hh / 2),
         2 => (st.anchor.x - ww - (6.0 * k) as i32, st.anchor.y - hh / 2),
+        3 => (st.anchor.x - ww / 2, st.anchor.y),
         _ => (st.anchor.x - ww / 2, st.anchor.y - hh - (6.0 * k) as i32),
     };
     x = x.clamp(area.left + 4, (area.right - ww - 4).max(area.left));
@@ -293,10 +363,14 @@ fn mostra() {
         st.thumbs.clear();
         // tamanho de cada janela (a minimizada não tem miniatura: o retângulo da última posição)
         let k = st.sc;
-        let f0 = tamanho();
+        let f0 = if st.seletor { 1.0 } else { tamanho() };
         let (mut bw, mut bh) = (220.0 * k * f0, 140.0 * k * f0);
         let (pad, gap) = ((12.0 * k).round() as i32, (12.0 * k).round() as i32);
-        st.titulo_h = (22.0 * k).round() as i32;
+        st.titulo_h = (if st.seletor { 36.0 } else { 22.0 } * k).round() as i32;
+        if let Some(tf) = fonte() {
+            // no Alt+Tab, em duas linhas: no VS Code o nome do projeto vem depois do nome do arquivo
+            let _ = tf.SetWordWrapping(if st.seletor { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        }
         let n = novas.len() as i32;
         // cabe no monitor (sem passar da área de trabalho): as caixas encolhem
         let mon = MonitorFromPoint(st.anchor, MONITOR_DEFAULTTONEAREST);
@@ -345,7 +419,9 @@ fn mostra() {
         st.wins = novas;
         st.hover = -1;
         st.aberto = true;
-        SetTimer(st.wnd, T_VIGIA, 250, None);
+        if !st.seletor {
+            SetTimer(st.wnd, T_VIGIA, 250, None);
+        }
         // já na tela (outro ícone, ou sumindo): só muda e volta a 1, sem piscar; nova: entra do 0
         let visivel = IsWindowVisible(st.wnd).as_bool() && st.alfa > 0.01;
         if !visivel {
@@ -359,7 +435,73 @@ fn mostra() {
         }
         let _ = InvalidateRect(st.wnd, None, FALSE);
     }
-    log!("dock: prévia de {} janela(s)", st.wins.len());
+    log!("{}: prévia de {} janela(s)", if st.seletor { "seletor" } else { "dock" }, st.wins.len());
+}
+
+unsafe fn desenha(rt: &ID2D1RenderTarget, wf: f32, hf: f32) {
+    let st = s();
+    let escuro = ui::dark();
+    if let Ok(b) = rt.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 0.0), None) {
+        let k = st.sc;
+        // o fundo: translúcido por cima do vidro do Windows (sem o vidro, ainda dá para ler)
+        b.SetColor(&if escuro { col(0.12, 0.12, 0.13, 0.80) } else { col(0.96, 0.96, 0.97, 0.82) });
+        rt.FillRoundedRectangle(&rr(rf(0.0, 0.0, wf, hf), 12.0 * k, 12.0 * k), &b);
+        b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.12) });
+        rt.DrawRoundedRectangle(&rr(rf(0.5, 0.5, wf - 0.5, hf - 0.5), 12.0 * k, 12.0 * k), &b, 1.0, None);
+        let tf = fonte();
+        for (i, c) in st.cells.iter().enumerate() {
+            let caixa = rf(c.left as f32, c.top as f32, c.right as f32, c.bottom as f32);
+            if i as i32 == st.hover {
+                b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.08) });
+                let m = 5.0 * k;
+                rt.FillRoundedRectangle(&rr(rf(caixa.left - m, caixa.top - m, caixa.right + m, caixa.bottom + st.titulo_h as f32), 8.0 * k, 8.0 * k), &b);
+            }
+            // a minimizada (sem miniatura do DWM): um cartão com o título
+            if st.thumbs.get(i).copied().unwrap_or(0) == 0 || st.wins.get(i).map(|w| IsIconic(w.0).as_bool()).unwrap_or(false) {
+                b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.05) });
+                rt.FillRoundedRectangle(&rr(caixa, 6.0 * k, 6.0 * k), &b);
+            }
+            if let (Some(tf), Some((_, titulo))) = (&tf, st.wins.get(i)) {
+                b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.90) } else { col(0.0, 0.0, 0.0, 0.85) });
+                let t = rf(caixa.left, caixa.bottom + 2.0 * k, caixa.right, caixa.bottom + st.titulo_h as f32);
+                // o texto em DIP: o alvo está em 96 ppp, então a fonte cresce com a escala
+                let mut antes = mat::ident();
+                rt.GetTransform(&mut antes);
+                rt.SetTransform(&mat::mul(&mat::scale(k, k, 0.0, 0.0), &antes));
+                rt.DrawText(&w(titulo), tf, &rf(t.left / k, t.top / k, t.right / k, t.bottom / k), &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                rt.SetTransform(&antes);
+            }
+        }
+    }
+}
+/// modo foto: o painel do Alt+Tab com janelas de exemplo (os cartões, sem miniatura), o topo do meio em (x, y) px.
+/// Devolve as caixas das miniaturas em px da foto
+pub fn foto_seletor(titulos: Vec<String>, x: f32, y: f32) -> Vec<RectF> {
+    let st = s();
+    let k = ui::foto_scale();
+    st.seletor = true;
+    st.sc = k;
+    st.titulo_h = (36.0 * k) as i32;
+    if let Some(tf) = fonte() {
+        let _ = unsafe { tf.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP) };
+    }
+    let (pad, bw, bh) = ((12.0 * k) as i32, (220.0 * k) as i32, (140.0 * k) as i32);
+    st.cells = (0..titulos.len() as i32).map(|i| pad + i * (bw + pad)).map(|l| RECT { left: l, top: pad, right: l + bw, bottom: pad + bh }).collect();
+    st.wins = titulos.into_iter().map(|t| (HWND::default(), t)).collect();
+    st.hover = st.wins.len() as i32 - 1;
+    let (wf, hf) = ((st.wins.len() as i32 * (bw + pad) + pad) as f32, (2 * pad + bh + st.titulo_h) as f32);
+    let x = x - wf / 2.0;
+    let mut surf = ui::GpuSurface { foto_pos: (x, y), ..Default::default() };
+    if let Some(dc) = ui::gpu_begin(&mut surf, wf as i32, hf as i32, 1.0) {
+        unsafe {
+            crate::backdrop::foto_vidro(&dc, rf(0.0, 0.0, wf, hf), 12.0 * k, col(0.0, 0.0, 0.0, 0.0));
+            if let Ok(rt) = dc.cast::<ID2D1RenderTarget>() {
+                desenha(&rt, wf, hf);
+            }
+        }
+        ui::gpu_end(&mut surf);
+    }
+    st.cells.iter().map(|c| rf(x + c.left as f32, y + c.top as f32, x + c.right as f32, y + c.bottom as f32)).collect()
 }
 
 fn pinta() {
@@ -373,40 +515,9 @@ fn pinta() {
             st.rt = ui::d2d().CreateHwndRenderTarget(&props, &hp).ok();
         }
         let Some(rt) = st.rt.clone() else { return };
-        let escuro = ui::dark();
         rt.BeginDraw();
         rt.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
-        if let Ok(b) = rt.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 0.0), None) {
-            let k = st.sc;
-            let (wf, hf) = (rc.right as f32, rc.bottom as f32);
-            // o fundo: translúcido por cima do vidro do Windows (sem o vidro, ainda dá para ler)
-            b.SetColor(&if escuro { col(0.12, 0.12, 0.13, 0.80) } else { col(0.96, 0.96, 0.97, 0.82) });
-            rt.FillRoundedRectangle(&rr(rf(0.0, 0.0, wf, hf), 12.0 * k, 12.0 * k), &b);
-            b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.12) });
-            rt.DrawRoundedRectangle(&rr(rf(0.5, 0.5, wf - 0.5, hf - 0.5), 12.0 * k, 12.0 * k), &b, 1.0, None);
-            let tf = fonte();
-            for (i, c) in st.cells.iter().enumerate() {
-                let caixa = rf(c.left as f32, c.top as f32, c.right as f32, c.bottom as f32);
-                if i as i32 == st.hover {
-                    b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.08) });
-                    let m = 5.0 * k;
-                    rt.FillRoundedRectangle(&rr(rf(caixa.left - m, caixa.top - m, caixa.right + m, caixa.bottom + st.titulo_h as f32), 8.0 * k, 8.0 * k), &b);
-                }
-                // a minimizada (sem miniatura do DWM): um cartão com o título
-                if st.thumbs.get(i).copied().unwrap_or(0) == 0 || st.wins.get(i).map(|w| IsIconic(w.0).as_bool()).unwrap_or(false) {
-                    b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.05) });
-                    rt.FillRoundedRectangle(&rr(caixa, 6.0 * k, 6.0 * k), &b);
-                }
-                if let (Some(tf), Some((_, titulo))) = (&tf, st.wins.get(i)) {
-                    b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.90) } else { col(0.0, 0.0, 0.0, 0.85) });
-                    let t = rf(caixa.left, caixa.bottom + 2.0 * k, caixa.right, caixa.bottom + st.titulo_h as f32);
-                    // o texto em DIP: o alvo está em 96 ppp, então a fonte cresce com a escala
-                    rt.SetTransform(&comum::windows::Foundation::Numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
-                    rt.DrawText(&w(titulo), tf, &rf(t.left / k, t.top / k, t.right / k, t.bottom / k), &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                    rt.SetTransform(&comum::windows::Foundation::Numerics::Matrix3x2::identity());
-                }
-            }
-        }
+        desenha(&rt, rc.right as f32, rc.bottom as f32);
         if rt.EndDraw(None, None).is_err() {
             st.rt = None;
         }
@@ -481,6 +592,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
+            if st.seletor {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                if p == st.ponteiro {
+                    return LRESULT(0); // o painel apareceu debaixo do mouse parado
+                }
+                st.ponteiro = p;
+            }
             let _ = KillTimer(h, T_FECHA);
             if !st.rastreando {
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -500,11 +619,20 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 st.hover = -1;
                 let _ = InvalidateRect(h, None, FALSE);
             }
-            SetTimer(h, T_FECHA, 350, None);
+            if !st.seletor {
+                SetTimer(h, T_FECHA, 350, None);
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
             let i = hit((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
+            if st.seletor {
+                if i >= 0 {
+                    st.hover = i;
+                    crate::seletor::release();
+                }
+                return LRESULT(0);
+            }
             if i >= 0 {
                 ativa(i as usize);
             }

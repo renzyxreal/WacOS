@@ -67,6 +67,8 @@ static MAC_KEYS: AtomicBool = AtomicBool::new(true);
 static WIN_H_VOZ: AtomicBool = AtomicBool::new(false);
 /// issue #91: Ajustes > Teclado > "Alt+Tab: seletor de apps do Mac" (seletor_mac=0 deixa o Alt+Tab para o Windows)
 static SELETOR_MAC: AtomicBool = AtomicBool::new(true);
+/// Alt+Tab com as janelas (seletor_janelas): as setas para cima e para baixo também são do seletor
+static SELETOR_JANELAS: AtomicBool = AtomicBool::new(false);
 static SPOT_ATALHO: AtomicI32 = AtomicI32::new(0);
 static FULL_HOOK: AtomicBool = AtomicBool::new(true);
 static VOLUME_KEYS: AtomicBool = AtomicBool::new(true);
@@ -456,7 +458,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         post(WM_APP_SWITCH, if shift { usize::MAX } else { 1 }, 0);
         return LRESULT(1);
     }
-    if ALT_TAB.load(Ordering::Relaxed) && down && ['Q' as u32, 'H' as u32, VK_ESCAPE.0 as u32, VK_LEFT.0 as u32, VK_RIGHT.0 as u32].contains(&vk) {
+    if ALT_TAB.load(Ordering::Relaxed) && down && (['Q' as u32, 'H' as u32, VK_ESCAPE.0 as u32, VK_LEFT.0 as u32, VK_RIGHT.0 as u32].contains(&vk) || (SELETOR_JANELAS.load(Ordering::Relaxed) && (is(VK_UP) || is(VK_DOWN)))) {
         if is(VK_ESCAPE) {
             ALT_TAB.store(false, Ordering::Relaxed);
         }
@@ -1392,6 +1394,7 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: 
         return;
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
+        seletor::veio_pra_frente(h);
         revelar::foreground(h);
         jogo::foreground(h);
     }
@@ -1457,6 +1460,7 @@ fn ajustes_mudaram() {
     MAC_KEYS.store(!shell::so_dock() && shell::setting("atalhos_mac", "1") == "1", Ordering::Relaxed);
     WIN_H_VOZ.store(shell::setting("atalho_win_h", "ocultar") == "voz", Ordering::Relaxed);
     SELETOR_MAC.store(shell::setting("seletor_mac", "1") != "0", Ordering::Relaxed);
+    SELETOR_JANELAS.store(seletor::por_janela() || seletor::do_app(), Ordering::Relaxed);
     SIRI_PRONTA.store(siri::pronta(), Ordering::Relaxed);
     SPOT_ATALHO.store(le_atalho_spot(), Ordering::Relaxed);
     update_keyboard_remap();
@@ -2197,6 +2201,7 @@ pub fn rodar(args: &[String]) -> i32 {
         MAC_KEYS.store(!so_dock && shell::setting("atalhos_mac", "1") == "1", Ordering::Relaxed);
         WIN_H_VOZ.store(shell::setting("atalho_win_h", "ocultar") == "voz", Ordering::Relaxed);
     SELETOR_MAC.store(shell::setting("seletor_mac", "1") != "0", Ordering::Relaxed);
+    SELETOR_JANELAS.store(seletor::por_janela() || seletor::do_app(), Ordering::Relaxed);
         SPOT_ATALHO.store(le_atalho_spot(), Ordering::Relaxed);
         update_keyboard_remap();
         CAPTURA_EXE.store(!so_dock && std::path::Path::new(&format!("{dir}\\{}", nomes::EXE_SCREENSHOT)).exists(), Ordering::Relaxed);

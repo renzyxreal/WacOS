@@ -1003,9 +1003,17 @@ pub fn teclado() -> Page {
         slider("Atraso até repetir", 0.0, 3.0, || (3 - sys::key_delay()) as f32, |v| sys::set_key_delay(3 - v.round() as i32), "Longo", "Curto"),
     ]));
     p.groups.push(g(vec![uri("Fontes de Entrada", "ms-settings:keyboard", 0xE765, C_GRAY), uri("Ditado", "ms-settings:speech", 0xE720, C_GRAY), uri("Digitação", "ms-settings:typing", 0xE765, C_GRAY)], "Entrada de Texto", ""));
+    // um ícone por app escondia as outras janelas do mesmo app (shell/src/seletor.rs)
+    let mut janelas_alt_tab = popup("Janelas no Alt+Tab", &["Só os aplicativos", "As do aplicativo escolhido", "Uma miniatura por janela"], || match setting("seletor_janelas", "0").as_str() {
+        "2" => 1,
+        "1" => 2,
+        _ => 0,
+    }, |i| set_setting("seletor_janelas", ["0", "2", "1"][i.clamp(0, 2) as usize]));
+    janelas_alt_tab.detail = "Nas do aplicativo escolhido, a seta para baixo ou o mouse escolhe a janela. Vale com o seletor do Mac ligado.".into();
     p.groups.push(g(vec![
         flag1("Atalhos do Mac para apps", "atalhos_mac", "1"),
         flag("Alt+Tab: seletor de apps do Mac", "seletor_mac", "1", ""),
+        janelas_alt_tab,
         popup("Win+H", &["Ocultar o app", "Digitação por voz do Windows"], || (setting("atalho_win_h", "ocultar") == "voz") as i32, |i| set_setting("atalho_win_h", if i == 1 { "voz" } else { "ocultar" })),
         note("Win+Q encerra o app, Win+H oculta o app e Win+W fecha a janela, como Command no Mac. Desligado, esses atalhos voltam ao Windows."),
     ], "Atalhos", ""));

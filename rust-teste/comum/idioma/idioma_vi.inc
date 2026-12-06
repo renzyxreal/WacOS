@@ -1,5 +1,10 @@
 ﻿// Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
 { L"Adicionar ao Dock", L"Thêm vào Dock" },
+{ L"Janelas no Alt+Tab", L"Cửa sổ trong Alt+Tab" },
+{ L"Só os aplicativos", L"Chỉ ứng dụng" },
+{ L"As do aplicativo escolhido", L"Cửa sổ của ứng dụng được chọn" },
+{ L"Uma miniatura por janela", L"Mỗi cửa sổ một hình thu nhỏ" },
+{ L"Nas do aplicativo escolhido, a seta para baixo ou o mouse escolhe a janela. Vale com o seletor do Mac ligado.", L"Với cửa sổ của ứng dụng được chọn, dùng mũi tên xuống hoặc chuột để chọn cửa sổ. Áp dụng khi bật trình chuyển ứng dụng của Mac." },
 { L"Adicionado ao Dock", L"Đã thêm vào Dock" },
 { L"Já está no Dock", L"Đã có trong Dock" },
 { L"Não foi possível criar o arquivo", L"Không thể tạo tệp" },

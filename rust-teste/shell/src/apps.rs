@@ -1831,6 +1831,25 @@ pub fn activate(a: &mut App) {
         }
     }
 }
+/// traz só esta janela (o Alt+Tab por janela), mesmo minimizada ou oculta
+pub fn activate_window(h: HWND) {
+    unsafe {
+        if !IsWindow(h).as_bool() {
+            return; // fechou com o seletor aberto
+        }
+        if is_hidden(h) {
+            s().hidden.remove(&(h.0 as isize));
+            let de = crate::dock::app_icon_target(h);
+            if de.right > de.left && genio::restore(h, de) {
+                return;
+            }
+        }
+        if IsIconic(h).as_bool() {
+            shell::restaurar(h);
+        }
+    }
+    force_foreground(h);
+}
 /// a janela da frente que o clique no ícone do Dock está ocultando (vai pelo gênio)
 pub fn oculta_com_genio(h: HWND) -> bool {
     !h.0.is_null() && h == s().oculta_genio
