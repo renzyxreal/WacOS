@@ -292,6 +292,9 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             WM_NCHITTEST => {
                 // o recorte corta a borda invisível de redimensionar: os 6 px de dentro da janela fazem esse papel
                 let r = DefSubclassProc(h, m, w_, l);
+                // com a barra do Mac os botões do Windows saíram: um programa que ainda responde que o ponteiro está sobre eles
+                // (WinBox maximizado) fazia aparecer um segundo botão de fechar, com a dica, no canto direito. Vira barra de título
+                let r = if !i.custom && [HTCLOSE, HTMINBUTTON, HTMAXBUTTON].contains(&(r.0 as u32)) { LRESULT(HTCAPTION as isize) } else { r };
                 if i.rgn.cx == 0 || get_style(h) as u32 & WS_THICKFRAME.0 == 0 {
                     return r;
                 }
