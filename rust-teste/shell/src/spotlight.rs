@@ -915,6 +915,10 @@ fn load_apps() {
     }
     let selfp = format!("{dir}\\{}", nomes::EXE_SHELL).to_lowercase();
     found.retain(|a| a.parsing.to_lowercase() != selfp && a.name != "WacOS");
+    // abrir a Calculadora do Windows já abre a nossa (shell::open_calculator): as duas na lista eram a mesma, repetida
+    if std::path::Path::new(&format!("{dir}\\{}", nomes::EXE_CALCULATOR)).exists() {
+        found.retain(|a| !a.parsing.to_lowercase().contains("microsoft.windowscalculator"));
+    }
     load_learned();
     let ua = user_assist_counts();
     {

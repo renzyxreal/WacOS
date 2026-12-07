@@ -359,6 +359,10 @@ fn loader() {
             }
         }
     }
+    // abrir a Calculadora do Windows já abre a nossa: as duas na grade eram a mesma, repetida
+    if found.iter().any(|a| a.parsing.to_lowercase().ends_with("wacoscalculator.exe")) {
+        found.retain(|a| !a.parsing.to_lowercase().contains("microsoft.windowscalculator"));
+    }
     found.sort_by_key(|a| a.name.to_lowercase());
     found.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
     // tamanho em que os ícones aparecem (108 de 1080 da altura da tela, com folga): guardar a 256 px custava ~90 MB
