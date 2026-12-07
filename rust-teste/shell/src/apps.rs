@@ -914,6 +914,15 @@ pub fn custom_icon(name: &str, exe: &str) -> String {
 pub fn has_custom_icon(name: &str, exe: &str) -> bool {
     !custom_icon(name, exe).is_empty()
 }
+pub fn is_custom_icon_path(path: &str) -> bool {
+    let dir = custom_icon_dir();
+    !dir.is_empty() && path.len() >= dir.len() && path.as_bytes()[..dir.len()].eq_ignore_ascii_case(dir.as_bytes())
+}
+pub fn load_custom_icon(path: &str) -> Option<ui::Img> {
+    let mut img = ui::load_png(path)?;
+    ui::normalize_mac_icon(&mut img);
+    Some(img)
+}
 /// PNG (BGRA pré-multiplicado na memória; o arquivo vai com alfa normal)
 pub fn save_png(path: &str, w_: u32, h: u32, pbgra: &[u8]) -> bool {
     let mut px = pbgra.to_vec();
@@ -971,18 +980,8 @@ fn save_custom_icon(name: &str, exe: &str, src: &str) -> bool {
     if icon {
         ui::trim_to_square(&mut img);
     }
-    if img.w != img.h {
-        let s_ = img.w.max(img.h);
-        let mut sq = vec![0u8; (s_ * s_ * 4) as usize];
-        let (ox, oy) = ((s_ - img.w) / 2, (s_ - img.h) / 2);
-        for y in 0..img.h {
-            let d = (((y + oy) * s_ + ox) * 4) as usize;
-            let o = (y * img.w * 4) as usize;
-            sq[d..d + (img.w * 4) as usize].copy_from_slice(&img.px[o..o + (img.w * 4) as usize]);
-        }
-        img = ui::Img { w: s_, h: s_, px: sq };
-    }
     ui::downscale(&mut img, 512);
+    ui::normalize_mac_icon(&mut img);
     let dir = custom_icon_dir();
     if dir.is_empty() {
         return false;
@@ -1243,7 +1242,10 @@ pub fn ensure_icon(a: &mut App, px: i32) {
     }
     let png = pack_icon_for(a);
     if !png.is_empty() {
-        if let Some(i) = ui::load_png(&png) {
+        if let Some(mut i) = ui::load_png(&png) {
+            if is_custom_icon_path(&png) {
+                ui::normalize_mac_icon(&mut i);
+            }
             (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, true);
             return;
         }
