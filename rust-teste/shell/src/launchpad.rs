@@ -511,6 +511,17 @@ static DADOS: Global<Dados> = Global::new(Dados { lido: false, pastas: Vec::new(
 fn pastas_on() -> bool {
     shell::setting("launchpad_pastas", "0") == "1"
 }
+/// com launchpad_tela_cheia=1, o Launchpad abre em tela inteira também no Tahoe e no Golden Gate
+fn tela_cheia_on() -> bool {
+    shell::setting("launchpad_tela_cheia", "0") == "1"
+}
+fn usa_spotlight() -> bool {
+    liquid::on() && !tela_cheia_on()
+}
+fn pode_arrastar_pasta() -> bool {
+    let st = s();
+    pastas_on() && st.query.is_empty() && !(liquid::on() && st.cat > 0)
+}
 fn dados() -> &'static mut Dados {
     let d = DADOS.get();
     if !d.lido {
@@ -1531,7 +1542,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 // segurou o ícone: modo tremendo
                 let _ = KillTimer(h, T_LP_HOLD);
                 // pastas ligadas: o app segurado já pode ser arrastado (mover sem soltar o botão), como no Mac
-                if pastas_on() && !st.jiggle && !liquid::on() {
+                if pode_arrastar_pasta() && !st.jiggle && !usa_spotlight() {
                     let p0 = ARRASTE.get().map(|a| a.0).unwrap_or(pt(0.0, 0.0));
                     let pa = pn();
                     let alvo = match pa.aberta {
@@ -1547,7 +1558,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                         st.press = 0; // entra no modo abaixo
                     }
                 }
-                if st.press >= 0 && !st.jiggle && !liquid::on() {
+                if st.press >= 0 && !st.jiggle && !usa_spotlight() {
                     st.jiggle = true;
                     JIGGLE_SOLTAR.store(true, Ordering::Relaxed); // PR #518: o soltar deste aperto não é um clique
                     st.jiggle_at = anim::now();
@@ -1636,7 +1647,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 SetTimer(h, T_LP_HOLD, 650, None);
             }
             // tremendo com as pastas ligadas: o app apertado pode ser arrastado para cima de outro
-            if st.jiggle && pastas_on() {
+            if st.jiggle && pode_arrastar_pasta() {
                 let hit = hit_icon(&g, p);
                 if hit >= 0 && e_pasta(st.view[hit as usize]).is_none() {
                     *ARR.get() = Some(Arr { ai: st.view[hit as usize], de_pasta: None, p0: p, p, ativo: false, virou_em: 0.0 });
@@ -2007,7 +2018,7 @@ pub fn is_open() -> bool {
 /// antes da primeira abertura: o fundo desfocado (o papel de parede borrado, a parte cara do Launchpad)
 pub fn warm() {
     let st = s();
-    if liquid::on() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
+    if usa_spotlight() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
         return;
     }
     let r = unsafe {
@@ -2019,8 +2030,8 @@ pub fn warm() {
 }
 pub fn toggle() {
     let st = s();
-    // Tahoe: o Launchpad virou "Apps", o Spotlight no modo Aplicativos
-    if liquid::on() && !st.open {
+    // Tahoe: o Launchpad virou "Apps", o Spotlight no modo Aplicativos (exceto com launchpad_tela_cheia=1)
+    if usa_spotlight() && !st.open {
         spotlight::open_mode(1);
         return;
     }
@@ -2037,7 +2048,7 @@ pub fn toggle() {
     unsafe {
         let _ = KillTimer(st.wnd, T_LP_CLOSE); // abrindo de novo no meio do fechar
     }
-    *COMP_ON.get() = !liquid::on() && motor_composicao() && comp_init();
+    *COMP_ON.get() = !usa_spotlight() && motor_composicao() && comp_init();
     if *COMP_ON.get() {
         st.backdrop = None;
         comp_backdrop(r.right - r.left, r.bottom - r.top);

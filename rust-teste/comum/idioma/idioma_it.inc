@@ -329,3 +329,5 @@
 { L"Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos.", L"Scegli un monitor per dargli uno sfondo tutto suo. \"Tutti i monitor\" torna a usare lo stesso su tutti." },
 { L"Botões da janela à direita", L"Pulsanti della finestra a destra" },
 { L"Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.", L"Per chi arriva da Windows: riduci, ingrandisci e chiudi stanno nell’angolo destro della barra del titolo, con chiudi sul bordo. Non vale per le app con barra propria." },
+{ L"Launchpad em tela cheia (Tahoe e Golden Gate)", L"Launchpad a schermo intero (Tahoe e Golden Gate)" },
+{ L"Abre o Launchpad em tela inteira em vez do painel Aplicativos do Spotlight.", L"Apre Launchpad a schermo intero invece del pannello App di Spotlight." },

@@ -110,6 +110,7 @@ pub fn personalizar_dock() -> Page {
         lp,
         // pedido no Discord (IggY): pastas no Launchpad, como no Mac; desligado, nada muda
         flag("Pastas no Launchpad", "launchpad_pastas", "0", "Segure um ícone do Launchpad e arraste-o sobre outro para criar uma pasta."),
+        flag("Launchpad em tela cheia (Tahoe e Golden Gate)", "launchpad_tela_cheia", "0", "Abre o Launchpad em tela inteira em vez do painel Aplicativos do Spotlight."),
         flag("Mostrar a divisória", "dock_separador", "1", ""),
         flag("Separar os apps abertos que não estão no Dock", "dock_separar_abertos", "1", ""),
         flag("Pôr os ícones fora do formato num quadrado cinza (Tahoe e Golden Gate)", "dock_icones_cinza", "1", ""),
