@@ -205,6 +205,12 @@ const WM_DOCKSTACK: u32 = WM_APP + 43;
 const TIMER_HIDECHECK: usize = 7101;
 /// confere se o ponteiro ainda está no Dock enquanto ele acha que está (a ampliação não fica presa)
 const TIMER_SAIDA: usize = 7103;
+/// o ponto (local) está na faixa onde o Dock reage ao ponteiro
+fn faixa_do_dock(x: f32, y: f32) -> bool {
+    let st = d();
+    let head = if st.magnify { st.large - st.tile } else { 0.0 };
+    y >= st.bg.top - head && y <= st.bg.bottom + st.tile && x >= st.bg.left - st.tile && x <= st.bg.right + st.tile
+}
 
 struct D {
     tile: f32,
@@ -3117,6 +3123,14 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         WM_MOUSELEAVE => {
             crate::previa::solta(); // fica aberta se o ponteiro foi para ela
+            let mut c = POINT::default();
+            let _ = GetCursorPos(&mut c);
+            let q = screen_to_local(c);
+            if !st.dragging && st.mouse_x >= 0.0 && faixa_do_dock(q.x, q.y) {
+                // o ponteiro continua na faixa (uma janela apareceu embaixo): quem decide é a olhada do TIMER_SAIDA
+                SetTimer(h, TIMER_SAIDA, 150, None);
+                return LRESULT(0);
+            }
             if !st.dragging {
                 st.mouse_x = -1.0;
                 st.hover = -1;
@@ -3264,8 +3278,18 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let sob = WindowFromPoint(c);
-            let fora = sob != h && GetAncestor(sob, GA_ROOT) != h;
-            if fora || st.reveal < 0.5 {
+            // uma janela que abre embaixo (ou uma camada de animação nossa) tomava o lugar sob o ponteiro e o Dock
+            // desampliava e ampliava de novo: só é "fora" se o ponteiro saiu da faixa do Dock, ou se outra janela de cima
+            // de outro programa o cobre
+            let q = screen_to_local(c);
+            let na_faixa = faixa_do_dock(q.x, q.y);
+            let outra = sob != h && GetAncestor(sob, GA_ROOT) != h && {
+                let raiz = GetAncestor(sob, GA_ROOT);
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(raiz, Some(&mut pid));
+                pid != comum::windows::Win32::System::Threading::GetCurrentProcessId() && GetWindowLongW(raiz, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+            };
+            if !na_faixa || outra || st.reveal < 0.5 {
                 log!("dock: o ponteiro saiu sem aviso; a ampliação volta");
                 let _ = KillTimer(h, TIMER_SAIDA);
                 crate::previa::solta();
