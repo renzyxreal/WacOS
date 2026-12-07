@@ -329,3 +329,5 @@
 { L"Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos.", L"Bir ekrana kendi duvar kağıdını vermek için onu seçin. \"Tüm ekranlar\" hepsinde yeniden aynısını kullanır." },
 { L"Botões da janela à direita", L"Pencere düğmeleri sağda" },
 { L"Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.", L"Windows'tan gelenler için: simge durumuna küçült, büyüt ve kapat başlık çubuğunun sağ köşesinde durur, kapat en kenardadır. Kendi başlık çubuğu olan uygulamalarda geçerli değildir." },
+{ L"Revelação descendente com mola", L"Aşağı doğru yaylı açılış" },
+{ L"A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade.", L"Denetim Merkezi ve Bildirim Merkezi yukarıdan aşağıya yaylı bir sıçrama ve solma efektiyle açılır." },

@@ -781,12 +781,18 @@ pub fn content_end(h: HWND) {
 }
 /// animação: opacidade e escala em volta de (cx, cy) px
 pub fn fade(h: HWND, opacity: f32, scale: f32, cx: f32, cy: f32) {
+    fade_transform(h, opacity, scale, scale, cx, cy, 0.0, 0.0);
+}
+/// animação: opacidade, escala anisotrópica em volta de (cx, cy) px e deslocamento (dx, dy) px
+pub fn fade_transform(h: HWND, opacity: f32, sx: f32, sy: f32, cx: f32, cy: f32, dx: f32, dy: f32) {
     let Some(e) = entry(h) else { return };
     let _ = e.root.StopAnimation(&HSTRING::from("Opacity"));
     let _ = e.root.StopAnimation(&HSTRING::from("Scale"));
+    let _ = e.root.StopAnimation(&HSTRING::from("Offset"));
     let _ = e.root.SetOpacity(opacity.clamp(0.0, 1.0));
     let _ = e.root.SetCenterPoint(Vector3 { X: cx, Y: cy, Z: 0.0 });
-    let _ = e.root.SetScale(Vector3 { X: scale, Y: scale, Z: 1.0 });
+    let _ = e.root.SetScale(Vector3 { X: sx, Y: sy, Z: 1.0 });
+    let _ = e.root.SetOffset(Vector3 { X: dx, Y: dy, Z: 0.0 });
 }
 fn ms(v: f32) -> TimeSpan {
     TimeSpan { Duration: (v.max(1.0) * 10_000.0) as i64 }

@@ -229,6 +229,10 @@ struct C {
     closed_at: u32,
     closing: bool,
     close_at: f64,
+    base_x: i32,
+    base_y: i32,
+    last_dy: i32,
+    flip_reveal: bool,
     tf_bold: Option<IDWriteTextFormat>,
     tf_small: Option<IDWriteTextFormat>,
     tf_tile: Option<IDWriteTextFormat>,
@@ -278,6 +282,10 @@ fn c() -> &'static mut C {
         closed_at: 0,
         closing: false,
         close_at: 0.0,
+        base_x: 0,
+        base_y: 0,
+        last_dy: 0,
+        flip_reveal: false,
         tf_bold: None,
         tf_small: None,
         tf_tile: None,
@@ -541,6 +549,12 @@ fn tglass_end(opacity: f32, visible: bool) {
     }
     let _ = root.SetOpacity(opacity);
     let _ = root.SetIsVisible(visible);
+}
+fn tglass_transform(sx: f32, sy: f32, cx: f32, cy: f32, dx: f32, dy: f32) {
+    let Some(root) = &TG.get().root else { return };
+    let _ = root.SetCenterPoint(Vector3 { X: cx, Y: cy, Z: 0.0 });
+    let _ = root.SetScale(Vector3 { X: sx, Y: sy, Z: 1.0 });
+    let _ = root.SetOffset(Vector3 { X: dx, Y: dy, Z: 0.0 });
 }
 // ---- véu do Tahoe (central_veu=1): em volta da Central embaça, forte no canto de cima à direita
 struct Veil {
@@ -1316,6 +1330,58 @@ fn track_color() -> Cor {
         col(0xE8 as f32 / 255.0, 0xE8 as f32 / 255.0, 0xE8 as f32 / 255.0, 1.0)
     }
 }
+const CC_DROP_DIP: f32 = 26.0;
+fn motion_reveal() -> anim::Reveal {
+    if c().foto.is_some() {
+        return anim::Reveal::default();
+    }
+    let now = anim::now();
+    if anim::reveal_panels() {
+        if c().open {
+            anim::reveal_in(now - c().open_at, CC_DROP_DIP)
+        } else {
+            anim::reveal_out(now - c().close_at, CC_DROP_DIP)
+        }
+    } else {
+        let mo = motion();
+        anim::Reveal { fade: mo.fade, scale_x: mo.scale, scale_y: mo.scale, offset_y: 0.0, done: mo.done }
+    }
+}
+/// Move `wnd` e `back` pela parte inteira do deslocamento vertical (evita recorte na borda da janela no quique)
+/// e devolve a fração subpixel [-0,5, +0,5] para a transformação da Composição.
+fn sync_reveal_pos(dy_px: f32) -> f32 {
+    let cs = c();
+    if !anim::reveal_panels() {
+        if cs.last_dy != 0 {
+            move_pair(cs.wnd, cs.back, cs.base_x, cs.base_y);
+            cs.last_dy = 0;
+        }
+        return 0.0;
+    }
+    let int_dy = dy_px.round() as i32;
+    if int_dy != cs.last_dy {
+        move_pair(cs.wnd, cs.back, cs.base_x, cs.base_y + int_dy);
+        cs.last_dy = int_dy;
+    }
+    dy_px - int_dy as f32
+}
+fn move_pair(wnd: HWND, back: HWND, x: i32, y: i32) {
+    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe {
+        if let Ok(hdwp) = BeginDeferWindowPos(2) {
+            let hdwp = DeferWindowPos(hdwp, wnd, None, x, y, 0, 0, flags);
+            if let Ok(hdwp) = hdwp {
+                if let Ok(hdwp) = DeferWindowPos(hdwp, back, None, x, y, 0, 0, flags) {
+                    if EndDeferWindowPos(hdwp).is_ok() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = SetWindowPos(wnd, None, x, y, 0, 0, flags);
+        let _ = SetWindowPos(back, None, x, y, 0, 0, flags);
+    }
+}
 fn motion() -> anim::Panel {
     if c().foto.is_some() {
         return anim::Panel::default();
@@ -1373,26 +1439,29 @@ fn paint() {
         cs.s.foto_pos = fp;
     }
     let Some(dc) = ui::gpu_begin(&mut cs.s, wpx, hpx, k) else { return };
+    let rev = motion_reveal();
     unsafe {
-        paint_sequoia(&dc, wpx);
+        paint_sequoia(&dc, wpx, rev.fade);
     }
     ui::gpu_end(&mut cs.s);
     if cs.foto.is_some() {
         return;
     }
-    let mo = motion();
-    let (pvx, pvy) = (wpx as f32 * 0.80, 0.0);
-    ui::gpu_scale(&cs.s, mo.scale, pvx, pvy);
+    let (pvx, pvy) = (wpx as f32 * 0.80, if cs.flip_reveal { hpx as f32 } else { 0.0 });
+    let dy_px = (if cs.flip_reveal { -rev.offset_y } else { rev.offset_y }) * k;
+    let frac_dy = sync_reveal_pos(dy_px);
+    // No Sequoia/Leopard a borda encosta na janela: mantém escala <= 1 para não cortar a borda no quique do offset_y
+    let (sx, sy) = if anim::reveal_panels() { (rev.scale_x.min(1.0), rev.scale_y.min(1.0)) } else { (rev.scale_x, rev.scale_y) };
+    ui::gpu_transform(&cs.s, sx, sy, pvx, pvy, 0.0, frac_dy);
     if cs.glass && !liquid::leopard() {
-        backdrop::fade(cs.back, mo.fade, mo.scale, pvx, pvy);
+        backdrop::fade_transform(cs.back, rev.fade, sx, sy, pvx, pvy, 0.0, frac_dy);
     }
 }
-unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
+unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32, fade: f32) {
     let cs = c();
     let st = snapshot();
     refresh_art(dc, &st);
     let p = colors();
-    let mo = motion();
     let Ok(br) = dc.CreateSolidColorBrush(&p.tint, None) else { return };
     let r_ = panel_r();
     let leo = liquid::leopard();
@@ -1401,7 +1470,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     if cs.foto.is_some() && !leo {
         backdrop::foto_vidro(dc, rf(0.0, 0.0, PW, ph), r_, p.tint);
     }
-    push_opacity(dc, mo.fade, None);
+    push_opacity(dc, fade, None);
     // Leopard: as fontes em Lucida (só durante este desenho)
     thread_local! {
         static LEO: (IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat) = {
@@ -1601,8 +1670,18 @@ fn place() {
         if baixo > 0 {
             y = mi.rcMonitor.top.max(mi.rcMonitor.bottom - baixo - hpx - (6.0 * k).round() as i32);
         }
-        let _ = SetWindowPos(cs.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
-        let _ = SetWindowPos(cs.back, cs.wnd, x, y, wpx, hpx, SWP_NOACTIVATE | if liquid::leopard() { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW });
+        cs.base_x = x;
+        cs.base_y = y;
+        cs.flip_reveal = baixo > 0;
+        let dy0 = if anim::reveal_panels() && cs.foto.is_none() {
+            let r = motion_reveal();
+            ((if cs.flip_reveal { -r.offset_y } else { r.offset_y }) * k).round() as i32
+        } else {
+            0
+        };
+        cs.last_dy = dy0;
+        let _ = SetWindowPos(cs.wnd, HWND_TOPMOST, x, y + dy0, wpx, hpx, SWP_NOACTIVATE);
+        let _ = SetWindowPos(cs.back, cs.wnd, x, y + dy0, wpx, hpx, SWP_NOACTIVATE | if liquid::leopard() { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW });
         if tahoe() && shell::setting("central_veu", "0") == "1" {
             veil_opacity(0.0);
             veil_show(RECT { left: x, top: y, right: x + wpx, bottom: y + hpx }, cs.back);
@@ -1953,27 +2032,33 @@ fn paint_tahoe() {
         cs.s.foto_pos = fp;
     }
     let Some(dc) = ui::gpu_begin(&mut cs.s, wpx, hpx, k) else { return };
-    let mo = motion();
+    let rev = motion_reveal();
     let mut pieces: Vec<backdrop::Piece> = Vec::new();
     unsafe {
-        paint_tahoe_on(&dc, k, w_, mo.fade, &mut pieces);
+        paint_tahoe_on(&dc, k, w_, rev.fade, &mut pieces);
     }
     ui::gpu_end(&mut cs.s);
     if cs.foto.is_some() {
         return;
     }
     let real = backdrop::real();
-    tglass_end(mo.fade, !real);
-    veil_opacity(mo.fade);
-    let (cx, cy) = (wpx as f32 * 0.80, 0.0);
-    ui::gpu_scale(&cs.s, mo.scale, cx, cy);
+    tglass_end(rev.fade, !real);
+    veil_opacity(rev.fade);
+    let (cx, cy) = (wpx as f32 * 0.80, if cs.flip_reveal { hpx as f32 } else { 0.0 });
+    let dy_px = (if cs.flip_reveal { -rev.offset_y } else { rev.offset_y }) * k;
+    let frac_dy = sync_reveal_pos(dy_px);
+    // T_M = 8 DIP de margem em volta dos módulos: limita o pico da escala dentro da margem para zero recorte
+    let sx = rev.scale_x.min(1.0 + (T_M - 1.0) / w_.max(100.0));
+    let sy = rev.scale_y.min(1.0 + (T_M - 1.0) / h_.max(100.0));
+    ui::gpu_transform(&cs.s, sx, sy, cx, cy, 0.0, frac_dy);
+    tglass_transform(sx, sy, cx, cy, 0.0, frac_dy);
     if cs.glass {
         if real {
             backdrop::set_pieces(cs.back, wpx as f32, hpx as f32, &pieces, tahoe_tint(), 4.5);
         } else {
             backdrop::set(cs.back, 0.0, 0.0, 0.0, colors().tint);
         }
-        backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
+        backdrop::fade_transform(cs.back, rev.fade, sx, sy, cx, cy, 0.0, frac_dy);
     }
 }
 /// vidro "clear" da Central do macOS 26, medido na tela (seções 52 e 60): 31 % de um cinza 0,29 por cima do desfoque
@@ -2958,6 +3043,7 @@ fn run_extra(id: &str) {
 fn hide_now() {
     let cs = c();
     cs.closing = false;
+    cs.last_dy = 0;
     unsafe {
         let _ = ShowWindow(cs.wnd, SW_HIDE);
         let _ = ShowWindow(cs.back, SW_HIDE);
@@ -3289,10 +3375,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             knobs |= cs.luz.passo(cs.hover.x, cs.hover.y, ((now - cs.luz_at) / 1000.0) as f32);
             cs.luz_at = now;
             paint();
-            if cs.closing && motion().done {
+            let done = motion_reveal().done;
+            if cs.closing && done {
                 hide_now();
                 ui::frame_clock(h, WM_CC_FRAME, false);
-            } else if cs.open && motion().done && !knobs && !(cs.detail.is_some() && anim::now() - cs.detail_at < 450.0) && cs.press.x < 0.0 && press_grow() < 0.001 {
+            } else if cs.open && done && !knobs && !(cs.detail.is_some() && anim::now() - cs.detail_at < 450.0) && cs.press.x < 0.0 && press_grow() < 0.001 {
                 ui::frame_clock(h, WM_CC_FRAME, false);
             }
             ui::frame_ack(h, WM_CC_FRAME);

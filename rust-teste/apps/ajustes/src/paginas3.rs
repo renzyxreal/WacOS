@@ -801,6 +801,7 @@ pub fn notificacoes() -> Page {
         dur,
         flag("Calendário na Central de Notificações", "central_calendario", "1", ""),
         flag("Relógio na Central de Notificações", "central_relogio", "1", ""),
+        flag("Revelação descendente com mola", "painel_revelar_mola", "0", "A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade."),
     ], "Central de Notificações", ""));
     p
 }

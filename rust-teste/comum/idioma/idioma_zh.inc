@@ -494,3 +494,5 @@
 { L"Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos.", L"选择一个显示器，为它单独设置墙纸。选择“所有显示器”则所有显示器重新使用同一张墙纸。" },
 { L"Botões da janela à direita", L"窗口按钮放在右侧" },
 { L"Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.", L"适合从 Windows 转过来的用户：最小化、缩放和关闭放在标题栏右侧，关闭在最边上。不适用于自带标题栏的 App。" },
+{ L"Revelação descendente com mola", L"向下弹性渐显动画" },
+{ L"A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade.", L"控制中心与通知中心从上往下以弹性动画渐显展开。" },

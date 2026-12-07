@@ -507,7 +507,8 @@ pub fn central_controle() -> Page {
     );
     // issue #179 (PR #187): tira a barra de menus de vez (para usar outra, como a YASB); volta desligando aqui
     let desligar = with_icon(toggle("Desligar a barra de menus", is1("barra_desligada", "0"), flag_set("barra_desligada"), "A barra de menus não aparece e as janelas usam o topo da tela. Para ela voltar, desligue esta opção aqui (abra o Ajustes pelo Spotlight ou por Win+I)."), 0xE8A7, C_GRAY);
-    p.groups.push(g0(vec![clock, formato, segundos, temp, desligar, ocultar, tela_cheia, altura, logo, baixo, todos, priv_]));
+    let revelar = with_icon(toggle("Revelação descendente com mola", is1("painel_revelar_mola", "0"), flag_set("painel_revelar_mola"), "A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade."), 0xE945, C_BLUE);
+    p.groups.push(g0(vec![clock, formato, segundos, temp, desligar, ocultar, tela_cheia, altura, logo, baixo, todos, priv_, revelar]));
     p
 }
 

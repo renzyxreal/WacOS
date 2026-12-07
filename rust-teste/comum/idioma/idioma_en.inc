@@ -524,3 +524,5 @@
 { L"Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos.", L"Choose a display to give it its own wallpaper. \"All displays\" goes back to using the same one on all of them." },
 { L"Botões da janela à direita", L"Window buttons on the right" },
 { L"Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.", L"For people coming from Windows: minimize, zoom and close sit in the right corner of the title bar, with close at the edge. Does not apply to apps with their own title bar." },
+{ L"Revelação descendente com mola", L"Downward spring reveal" },
+{ L"A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade.", L"Control Center and Notification Center reveal downward with a bouncy spring and fade-in." },

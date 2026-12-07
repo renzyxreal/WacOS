@@ -550,6 +550,15 @@ pub fn gpu_scale(s: &GpuSurface, scale: f32, cx: f32, cy: f32) {
         let _ = g.Commit();
     }
 }
+/// escala anisotrópica em volta de (cx, cy) px seguida de deslocamento (dx, dy) px
+pub fn gpu_transform(s: &GpuSurface, sx: f32, sy: f32, cx: f32, cy: f32, dx: f32, dy: f32) {
+    let (Some(v), Some(g)) = (&s.visual, comp()) else { return };
+    unsafe {
+        let m = mat::mul(&mat::scale(sx, sy, cx, cy), &mat::trans(dx, dy));
+        let _ = v.SetTransform2(&m);
+        let _ = g.Commit();
+    }
+}
 /// escala e opacidade (a mola dos painéis)
 pub fn gpu_motion(s: &GpuSurface, scale: f32, cx: f32, cy: f32, opacity: f32) {
     let (Some(v), Some(g)) = (&s.visual, comp()) else { return };

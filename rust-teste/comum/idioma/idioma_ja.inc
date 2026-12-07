@@ -329,3 +329,5 @@
 { L"Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos.", L"ディスプレイを選ぶと、そのディスプレイだけの壁紙を設定できます。「すべてのディスプレイ」を選ぶと、すべてで同じ壁紙に戻ります。" },
 { L"Botões da janela à direita", L"ウインドウボタンを右側に表示" },
 { L"Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.", L"Windows から来た人向け：しまう、拡大、閉じるをタイトルバーの右端に置き、閉じるを一番端にします。独自のタイトルバーを持つアプリには適用されません。" },
+{ L"Revelação descendente com mola", L"下向きスプリング表示" },
+{ L"A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade.", L"コントロールセンターと通知センターが弾むスプリングとフェードインで上から下に現れます。" },

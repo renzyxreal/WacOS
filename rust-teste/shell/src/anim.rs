@@ -193,3 +193,158 @@ pub fn tick() -> f64 {
         t as f64 / 10000.0 - off
     }
 }
+/// Opção de revelação com mola para baixo e fade-in na Central de Controle e na Central de Notificações
+pub fn reveal_panels() -> bool {
+    crate::shell::setting("painel_revelar_mola", "0") == "1"
+}
+/// Solução analítica fechada de oscilador harmônico (massa = 1, velocidade em unidades/s, dt em segundos).
+pub fn step_spring(x: f32, v: f32, target: f32, damping_ratio: f32, stiffness: f32, dt_sec: f32) -> (f32, f32) {
+    let omega0 = stiffness.sqrt();
+    let dx = x - target;
+    if dx.abs() < 1e-4 && v.abs() < 1e-3 {
+        return (target, 0.0);
+    }
+    if dt_sec <= 0.0 {
+        return (x, v);
+    }
+    if damping_ratio < 1.0 {
+        let omega_d = omega0 * (1.0 - damping_ratio * damping_ratio).sqrt();
+        let env = (-damping_ratio * omega0 * dt_sec).exp();
+        let cos = (omega_d * dt_sec).cos();
+        let sin = (omega_d * dt_sec).sin();
+        let c1 = dx;
+        let c2 = (v + damping_ratio * omega0 * dx) / omega_d;
+        let next_x = target + env * (c1 * cos + c2 * sin);
+        let next_v = env * ((c2 * omega_d - c1 * damping_ratio * omega0) * cos - (c1 * omega_d + c2 * damping_ratio * omega0) * sin);
+        (next_x, next_v)
+    } else {
+        let env = (-omega0 * dt_sec).exp();
+        let c1 = dx;
+        let c2 = v + omega0 * dx;
+        let next_x = target + env * (c1 + c2 * dt_sec);
+        let next_v = env * (c2 - omega0 * (c1 + c2 * dt_sec));
+        (next_x, next_v)
+    }
+}
+/// Curva de 0 a 1 para mola com razão de amortecimento `damping_ratio` (ζ) e rigidez `stiffness` (k).
+pub fn spring_stiffness(t_sec: f32, damping_ratio: f32, stiffness: f32) -> f32 {
+    if t_sec <= 0.0 {
+        return 0.0;
+    }
+    step_spring(0.0, 0.0, 1.0, damping_ratio, stiffness, t_sec).0
+}
+pub const REVEAL_IN_MS: f64 = 1150.0;
+pub const REVEAL_OUT_MS: f64 = 220.0;
+const REVEAL_EXPAND_DAMPING: f32 = 0.50;
+const REVEAL_COLLAPSE_DAMPING: f32 = 0.56;
+const REVEAL_STIFFNESS: f32 = 170.0;
+const REVEAL_Y_LAG_OPEN_SEC: f32 = 0.014;
+const REVEAL_Y_LAG_CLOSE_SEC: f32 = 0.008;
+
+/// Revelação descendente com mola elástica, escala anisotrópica X/Y e fade-in.
+#[derive(Clone, Copy)]
+pub struct Reveal {
+    pub fade: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// Deslocamento vertical em DIP (negativo = acima da posição final, positivo = quique para baixo).
+    pub offset_y: f32,
+    pub done: bool,
+}
+impl Default for Reveal {
+    fn default() -> Self {
+        Reveal { fade: 1.0, scale_x: 1.0, scale_y: 1.0, offset_y: 0.0, done: true }
+    }
+}
+/// Abrindo: cai de `-drop_dip` com mola subamortecida (ζ = 0,50, k = 170), escala X liderando e Y com atraso de 14 ms.
+pub fn reveal_in(ms: f64, drop_dip: f32) -> Reveal {
+    let t = (ms / 1000.0).max(0.0) as f32;
+    if reduce_motion() {
+        let u = (t / 0.12).min(1.0);
+        return Reveal { fade: ease_out(u), scale_x: 1.0, scale_y: 1.0, offset_y: 0.0, done: ms >= 120.0 };
+    }
+    if ms >= REVEAL_IN_MS {
+        return Reveal::default();
+    }
+    let py = spring_stiffness(t, REVEAL_EXPAND_DAMPING, REVEAL_STIFFNESS);
+    let px = spring_stiffness(t, REVEAL_EXPAND_DAMPING, REVEAL_STIFFNESS * 1.10);
+    let psy = spring_stiffness((t - REVEAL_Y_LAG_OPEN_SEC).max(0.0), REVEAL_EXPAND_DAMPING, REVEAL_STIFFNESS * 0.85);
+    Reveal {
+        fade: ease_out((t / 0.18).min(1.0)),
+        scale_x: 0.95 + 0.05 * px,
+        scale_y: 0.93 + 0.07 * psy,
+        offset_y: (py - 1.0) * drop_dip,
+        done: false,
+    }
+}
+/// Fechando: recolhe para cima com amortecimento maior (ζ = 0,56, k = 170) e fade suave em 220 ms.
+pub fn reveal_out(ms: f64, drop_dip: f32) -> Reveal {
+    let t = (ms / 1000.0).max(0.0) as f32;
+    if reduce_motion() {
+        let u = (t / 0.12).min(1.0);
+        return Reveal { fade: 1.0 - u, scale_x: 1.0, scale_y: 1.0, offset_y: 0.0, done: ms >= 120.0 };
+    }
+    let u = (t / (REVEAL_OUT_MS as f32 / 1000.0)).min(1.0);
+    let py = spring_stiffness(t, REVEAL_COLLAPSE_DAMPING, REVEAL_STIFFNESS).clamp(0.0, 1.0);
+    let psy = spring_stiffness((t - REVEAL_Y_LAG_CLOSE_SEC).max(0.0), REVEAL_COLLAPSE_DAMPING, REVEAL_STIFFNESS * 0.94).clamp(0.0, 1.0);
+    Reveal {
+        fade: 1.0 - ease_in_out(u),
+        scale_x: 1.0 - 0.05 * py,
+        scale_y: 1.0 - 0.07 * psy,
+        offset_y: -drop_dip * 0.70 * py,
+        done: ms >= REVEAL_OUT_MS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harmonic_spring_matches_exact_overshoot_and_settles() {
+        let zeta = REVEAL_EXPAND_DAMPING;
+        let k = REVEAL_STIFFNESS;
+        let omega_d = k.sqrt() * (1.0 - zeta * zeta).sqrt();
+        let t_peak = std::f32::consts::PI / omega_d;
+        let peak = spring_stiffness(t_peak, zeta, k);
+        let expected_peak = 1.0 + (-std::f32::consts::PI * zeta / (1.0 - zeta * zeta).sqrt()).exp();
+        assert!((peak - expected_peak).abs() < 1e-4, "peak={peak} expected={expected_peak}");
+        let end = spring_stiffness(REVEAL_IN_MS as f32 / 1000.0, zeta, k);
+        assert!((1.0 - end).abs() < 2e-3, "end={end}");
+    }
+
+    #[test]
+    fn reveal_in_drops_downward_with_anisotropic_bounce_and_fade() {
+        let start = reveal_in(0.0, 32.0);
+        assert_eq!(start.fade, 0.0);
+        assert!((start.offset_y + 32.0).abs() < 1e-3);
+        assert!(!start.done);
+
+        // X leads Y during initial swell due to higher stiffness and 14ms Y lag
+        let early = reveal_in(50.0, 32.0);
+        let px_norm = (early.scale_x - 0.95) / 0.05;
+        let py_norm = (early.scale_y - 0.93) / 0.07;
+        assert!(px_norm > py_norm, "X should lead Y: px={px_norm}, py={py_norm}");
+
+        // Bouncy downward overshoot around peak (~278ms)
+        let peak = reveal_in(278.0, 32.0);
+        assert!(peak.offset_y > 4.5, "expected downward overshoot, got {}", peak.offset_y);
+        assert!((peak.fade - 1.0).abs() < 1e-4);
+
+        let settled = reveal_in(REVEAL_IN_MS, 32.0);
+        assert!(settled.done);
+        assert_eq!(settled.offset_y, 0.0);
+        assert_eq!(settled.scale_x, 1.0);
+        assert_eq!(settled.scale_y, 1.0);
+    }
+
+    #[test]
+    fn reveal_out_retracts_upward_and_fades_cleanly() {
+        let mid = reveal_out(110.0, 32.0);
+        assert!(mid.offset_y < 0.0);
+        assert!(mid.fade > 0.0 && mid.fade < 1.0);
+        let end = reveal_out(REVEAL_OUT_MS, 32.0);
+        assert!(end.done);
+        assert!(end.fade <= 1e-4);
+    }
+}

@@ -329,3 +329,5 @@
 { L"Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos.", L"Wybierz monitor, aby miał własną tapetę. „Wszystkie monitory” przywraca tę samą tapetę na wszystkich." },
 { L"Botões da janela à direita", L"Przyciski okna po prawej" },
 { L"Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.", L"Dla osób przyzwyczajonych do Windows: minimalizuj, powiększ i zamknij są w prawym rogu paska tytułu, zamknij na samym brzegu. Nie dotyczy aplikacji z własnym paskiem." },
+{ L"Revelação descendente com mola", L"Sprężyste wysuwanie w dół" },
+{ L"A Central de Controle e a Central de Notificações abrem de cima para baixo com mola elástica e fade.", L"Centrum sterowania i Centrum powiadomień rozwijają się w dół ze sprężystym efektem i płynnym pojawianiem." },

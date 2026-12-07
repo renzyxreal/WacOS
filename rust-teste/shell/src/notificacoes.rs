@@ -1481,6 +1481,20 @@ fn view_h() -> f32 {
     }
     wr.bottom as f32 / sc()
 }
+const NC_DROP_DIP: f32 = 34.0;
+const BAN_DROP_DIP: f32 = 26.0;
+fn panel_reveal() -> anim::Reveal {
+    let st = n();
+    if st.foto.is_some() || !anim::reveal_panels() {
+        return anim::Reveal::default();
+    }
+    let dt = anim::now() - st.slide_at;
+    if st.closing {
+        anim::reveal_out(dt, NC_DROP_DIP)
+    } else {
+        anim::reveal_in(dt, NC_DROP_DIP)
+    }
+}
 fn paint() {
     let st = n();
     if !st.open && !st.closing {
@@ -1497,20 +1511,39 @@ fn paint() {
         st.s.foto_pos = (x, y);
     }
     let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
+    let rev = panel_reveal();
     st.banner_host = false;
     st.host_panel.used = 0;
     st.hits.clear();
     unsafe {
-        paint_on(&dc, k, vh);
+        paint_on(&dc, k, vh, rev.fade);
     }
     ui::gpu_end(&mut st.s);
     glass_end();
+    if st.foto.is_none() {
+        let (cx, cy) = ((PAD_L + CARD_W / 2.0) * k, 0.0);
+        let dy = rev.offset_y * k;
+        ui::gpu_transform(&st.s, rev.scale_x, rev.scale_y, cx, cy, 0.0, dy);
+        if st.real {
+            backdrop::fade_transform(st.back, rev.fade, rev.scale_x, rev.scale_y, cx, cy, 0.0, dy);
+        } else if let Some(root) = &st.host_panel.root {
+            let _ = root.SetOpacity(rev.fade.clamp(0.0, 1.0));
+            let _ = root.SetCenterPoint(Vector3 { X: cx, Y: cy, Z: 0.0 });
+            let _ = root.SetScale(Vector3 { X: rev.scale_x, Y: rev.scale_y, Z: 1.0 });
+            let _ = root.SetOffset(Vector3 { X: 0.0, Y: dy, Z: 0.0 });
+        }
+    }
 }
-unsafe fn paint_on(dc: &ID2D1DeviceContext, _k: f32, vh: f32) {
+unsafe fn paint_on(dc: &ID2D1DeviceContext, _k: f32, vh: f32, panel_fade: f32) {
     let st = n();
     let p = colors();
     let dark = ui::dark();
     let Ok(br) = dc.CreateSolidColorBrush(&p.text, None) else { return };
+    let outer_fade = panel_fade < 0.999;
+    if outer_fade {
+        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: panel_fade.clamp(0.0, 1.0), opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+        dc.PushLayer(&lp, None);
+    }
     let (ox, oy) = (PAD_L + st.slide * COL_W, -st.scroll);
     let leo = liquid::leopard();
     let order = st.order.clone();
@@ -1677,6 +1710,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, _k: f32, vh: f32) {
             }
         }
     }
+    if outer_fade {
+        dc.PopLayer();
+    }
 }
 unsafe fn continue_layer(dc: &ID2D1DeviceContext, clip: bool, fade: bool) {
     if clip {
@@ -1755,7 +1791,15 @@ fn frame() {
     let slide_busy;
     // Tahoe (seção 53): abre deslizando em ~0,30 s (out-expo) e fecha em ~0,20 s; Reduzir Movimento: na hora
     let th = liquid::on();
-    if st.closing {
+    if anim::reveal_panels() {
+        st.slide = 0.0;
+        let rev = panel_reveal();
+        if st.closing && rev.done {
+            hide();
+            return;
+        }
+        slide_busy = !rev.done;
+    } else if st.closing {
         let d = if anim::reduce_motion() {
             0.001
         } else if th {
@@ -2312,9 +2356,26 @@ fn ban_slide(b: &Ban, now: f64) -> f32 {
     let t = ((now - b.at) / 1000.0) as f32;
     1.0 - if liquid::on() { anim::spring(t, 0.24, 1.0) } else { anim::spring(t, 0.42, 0.82) }
 }
+fn ban_reveal(b: &Ban, now: f64) -> anim::Reveal {
+    if !anim::reveal_panels() || n().foto.is_some() {
+        return anim::Reveal::default();
+    }
+    if b.out_at >= 0.0 {
+        anim::reveal_out(now - b.out_at, BAN_DROP_DIP)
+    } else {
+        anim::reveal_in(now - b.at, BAN_DROP_DIP)
+    }
+}
 fn ban_rect(i: usize) -> RectF {
     let b = &n().bans[i];
-    let ox = PAD_L + ban_slide(b, anim::now()) * COL_W;
+    let now = anim::now();
+    if anim::reveal_panels() && n().foto.is_none() {
+        let rev = ban_reveal(b, now);
+        let ox = PAD_L;
+        let y = (if b.y < 0.0 { ban_target_y(i) } else { b.y }) + rev.offset_y;
+        return rf(ox, y, ox + CARD_W, y + card_h(&b.n));
+    }
+    let ox = PAD_L + ban_slide(b, now) * COL_W;
     let y = if b.y < 0.0 { ban_target_y(i) } else { b.y };
     rf(ox, y, ox + CARD_W, y + card_h(&b.n))
 }
@@ -2358,20 +2419,44 @@ fn banner_paint() {
     st.banner_host = true;
     st.host_banner.used = 0;
     let saved = std::mem::take(&mut st.hover);
+    let now = anim::now();
     unsafe {
         if let Ok(br) = dc.CreateSolidColorBrush(&p.text, None) {
             for i in (0..st.bans.len()).rev() {
                 let b = st.bans[i].clone();
+                let rev = ban_reveal(&b, now);
+                if rev.fade <= 0.003 {
+                    continue;
+                }
                 let r = ban_rect(i);
                 if r.left >= COL_W {
                     continue;
                 }
+                let (cx, cy) = (r.left + CARD_W / 2.0, r.top);
+                let scaled = (rev.scale_x - 1.0).abs() > 1e-4 || (rev.scale_y - 1.0).abs() > 1e-4;
+                let gr = if scaled {
+                    let hw = (r.right - r.left) * 0.5 * rev.scale_x;
+                    let hh = (r.bottom - r.top) * rev.scale_y;
+                    rf(cx - hw, cy, cx + hw, cy + hh)
+                } else {
+                    r
+                };
                 if !liquid::leopard() {
-                    glass_rect(&dc, r, card_r(), p.tint, 1.0, -1e9);
-                    if !card_glass() && st.foto.is_none() {
-                        br.SetColor(&if dark { col(0.17, 0.17, 0.18, 0.97) } else { col(0.95, 0.95, 0.96, 0.97) });
-                        dc.FillRoundedRectangle(&comum::rr(r, card_r(), card_r()), &br);
-                    }
+                    glass_rect(&dc, gr, card_r(), p.tint, rev.fade, -1e9);
+                }
+                let mut old = Matrix3x2::default();
+                if scaled {
+                    dc.GetTransform(&mut old);
+                    dc.SetTransform(&mat::mul(&mat::scale(rev.scale_x, rev.scale_y, cx, cy), &old));
+                }
+                let fade = rev.fade < 0.999;
+                if fade {
+                    let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: rev.fade.clamp(0.0, 1.0), opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+                    dc.PushLayer(&lp, None);
+                }
+                if !liquid::leopard() && !card_glass() && st.foto.is_none() {
+                    br.SetColor(&if dark { col(0.17, 0.17, 0.18, 0.97) } else { col(0.95, 0.95, 0.96, 0.97) });
+                    dc.FillRoundedRectangle(&comum::rr(r, card_r(), card_r()), &br);
                 }
                 let g = Group { aumid: b.n.aumid.clone(), app: b.n.app.clone(), notes: Vec::new() };
                 draw_card(&dc, &br, &p, &g, &b.n, r, &format!("banner:{}", b.n.id));
@@ -2382,6 +2467,12 @@ fn banner_paint() {
                     br.SetColor(&p.close);
                     dc.FillEllipse(&ell(c, 9.5, 9.5), &br);
                     draw_x(&dc, &br, c, 3.2, 1.5, if st.bhover_x { p.text } else { p.close_glyph });
+                }
+                if fade {
+                    dc.PopLayer();
+                }
+                if scaled {
+                    dc.SetTransform(&old);
                 }
             }
         }
@@ -2628,9 +2719,12 @@ fn banner_frame() {
     let now = anim::now();
     let dt = if st.blast > 0.0 { (now - st.blast) as f32 } else { 16.0 };
     st.blast = now;
+    let rev_on = anim::reveal_panels();
+    let out_ms = if rev_on { anim::REVEAL_OUT_MS } else { BAN_OUT_MS };
+    let in_ms = if rev_on { anim::REVEAL_IN_MS } else if liquid::on() { 450.0 } else { 900.0 };
     let mut i = 0;
     while i < st.bans.len() {
-        if st.bans[i].out_at >= 0.0 && now - st.bans[i].out_at >= BAN_OUT_MS {
+        if st.bans[i].out_at >= 0.0 && now - st.bans[i].out_at >= out_ms {
             st.bans.remove(i);
             if st.bhover == i as i32 {
                 st.bhover = -1;
@@ -2660,7 +2754,7 @@ fn banner_frame() {
                 moving = true;
             }
         }
-        if b.out_at >= 0.0 || now - b.at < if liquid::on() { 450.0 } else { 900.0 } {
+        if b.out_at >= 0.0 || now - b.at < in_ms {
             moving = true;
         }
     }
@@ -2912,7 +3006,7 @@ pub fn toggle() {
     st.order.clear();
     st.snap = true;
     st.slide_at = anim::now();
-    st.slide = 1.0;
+    st.slide = if anim::reveal_panels() { 0.0 } else { 1.0 };
     rebuild();
     wake();
     place();
