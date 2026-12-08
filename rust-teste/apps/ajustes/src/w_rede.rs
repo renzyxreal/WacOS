@@ -217,10 +217,10 @@ pub fn grupo_rede() -> Group {
     g(vec![
         link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
         wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
-        wc::so_windows("Compartilhamento de Internet", "ms-settings:network-mobilehotspot", "Hotspot móvel"),
-        wc::so_windows("Uso de Dados", "ms-settings:datausage", ""),
+        link("Compartilhamento de Internet", || push_page("Compartilhamento de Internet", crate::network_panels::hotspot), 0xE701, C_BLUE),
+        link("Uso de Dados", || push_page("Uso de Dados", crate::network_panels::usage), 0xE9D9, C_BLUE),
         wc::so_windows("Discagem e Celular", "ms-settings:network-cellular", ""),
-        wc::so_windows("Configurações de Rede Avançadas", "ms-settings:network-advancedsettings", "Adaptadores, compartilhamento e redefinição de rede (pedem administrador)"),
+        link("Adaptadores de Rede", || push_page("Adaptadores de Rede", crate::network_panels::adapters), 0xE839, C_BLUE),
     ], "Mais", "")
 }
 fn ligado(on: bool) -> String {

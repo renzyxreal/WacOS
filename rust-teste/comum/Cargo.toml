@@ -21,6 +21,8 @@ features = [
     "Data_Pdf",
     "Data_Xml_Dom",
     "Devices_Radios",
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
     "Devices_Bluetooth",
     "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration",

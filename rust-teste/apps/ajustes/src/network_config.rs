@@ -36,7 +36,7 @@ fn dns(text: &str) -> Option<Vec<IpAddr>> {
     }
     (result.len() <= 8).then_some(result)
 }
-fn guid(text: &str) -> Option<String> {
+pub(super) fn guid(text: &str) -> Option<String> {
     let text = text.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(text);
     (text.len() == 36 && text.bytes().enumerate().all(|(i,b)| if [8,13,18,23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })).then(|| format!("{{{text}}}"))
 }
@@ -101,6 +101,21 @@ try {{ {operation} }} catch {{
 exit 0"#))
 }
 fn message(text: &str) { app2d::message_box(&tr(text), &tr("TCP/IP e DNS"), MB_OK | MB_ICONINFORMATION); }
+pub fn run_elevated(script: &str) -> u32 { unsafe {
+    let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+    let args = wz(&wc::ps_encoded(script));
+    let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: w!("runas"), lpFile: w!("powershell.exe"), lpParameters: pc(&args), nShow: SW_HIDE.0, ..Default::default() };
+    let result = if ShellExecuteExW(&mut se).is_ok() && !se.hProcess.is_invalid() {
+        WaitForSingleObject(se.hProcess, INFINITE);
+        let mut code = 99;
+        let _ = GetExitCodeProcess(se.hProcess, &mut code);
+        let _ = CloseHandle(se.hProcess);
+        code
+    } else { GetLastError().0 };
+    if com { CoUninitialize(); }
+    result
+} }
 fn apply(script: Option<String>) {
     if crate::modo_foto() || BUSY.load(Ordering::Relaxed) { return; }
     let Some(script) = script else { message("Adaptador não encontrado."); return };
@@ -108,21 +123,7 @@ fn apply(script: Option<String>) {
     if BUSY.swap(true, Ordering::Relaxed) { return; }
     crate::rebuild();
     std::thread::spawn(move || {
-        let result = unsafe {
-            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
-            let args = wz(&wc::ps_encoded(&script));
-            let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-                fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: w!("runas"), lpFile: w!("powershell.exe"), lpParameters: pc(&args), nShow: SW_HIDE.0, ..Default::default() };
-            let result = if ShellExecuteExW(&mut se).is_ok() && !se.hProcess.is_invalid() {
-                WaitForSingleObject(se.hProcess, INFINITE);
-                let mut code = 99;
-                let _ = GetExitCodeProcess(se.hProcess, &mut code);
-                let _ = CloseHandle(se.hProcess);
-                code
-            } else { GetLastError().0 };
-            if com { CoUninitialize(); }
-            result
-        };
+        let result = run_elevated(&script);
         BUSY.store(false, Ordering::Relaxed);
         crate::na_interface(Box::new(move || {
             message(match result {
