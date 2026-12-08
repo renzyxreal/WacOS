@@ -380,44 +380,9 @@ pub unsafe fn draw_cover(c: &Ctx, b: &ID2D1Bitmap, area: RectF, rad: f32) {
 }
 pub fn telas() -> Page {
     let mut p = Page::default();
-    let mut name = "Tela".to_string();
-    unsafe {
-        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        let mut k = 0;
-        while EnumDisplayDevicesW(PCWSTR::null(), k, &mut dd, 0).as_bool() {
-            k += 1;
-            if dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0 {
-                let mut mon = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-                if EnumDisplayDevicesW(PCWSTR(dd.DeviceName.as_ptr()), 0, &mut mon, 0).as_bool() && mon.DeviceString[0] != 0 {
-                    name = from_w(&mon.DeviceString);
-                }
-                break;
-            }
-        }
-    }
+    p.groups.extend(crate::display_arrangement::groups());
+    p.refresh_when_idle = Some(Rc::new(crate::display_arrangement::refresh));
     let mode = sys::current_resolution();
-    let wall = sys::wallpaper();
-    // monitor com a imagem de fundo na tela e o pé, como no macOS 26; nome embaixo
-    let head = custom(150.0, move |c, rr| unsafe {
-        let cx = (rr.left + rr.right) / 2.0;
-        let ar = if mode.h > 0 { mode.w as f32 / mode.h as f32 } else { 1.6 };
-        let h = 78.0;
-        let w_ = 220f32.min(h * ar);
-        let scr = rf(cx - w_ / 2.0, rr.top + 14.0, cx + w_ / 2.0, rr.top + 14.0 + h);
-        fill_rr(c, scr, 5.0, col(0.08, 0.08, 0.09, 1.0));
-        let inn = inflate(scr, -3.0);
-        if let Some(b) = bitmap_from_file(&wall, 480) {
-            draw_cover(c, &b, inn, 0.0);
-        } else {
-            c.br.SetColor(&c.accent);
-            c.rt.FillRectangle(&inn, &c.br);
-        }
-        fill_rr(c, rf(cx - 22.0, scr.bottom, cx + 22.0, scr.bottom + 6.0), 1.5, col(0.55, 0.55, 0.57, 1.0)); // pé
-        text(c, &name, rf(rr.left, scr.bottom + 14.0, rr.right, scr.bottom + 34.0), &c.center, c.text);
-        c.br.SetColor(&if c.dark { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.08) });
-        c.rt.FillRectangle(&rf(rr.left - 20.0, rr.bottom - 1.0, rr.right + 20.0, rr.bottom), &c.br);
-    });
-    p.groups.push(plain(head));
     // resoluções numa lista dentro da caixa (a atual destacada); "Mostrar todas" abre as de outras proporções
     let all = *ALL_RES.get();
     let cur_ar = if mode.h > 0 { mode.w as f32 / mode.h as f32 } else { 0.0 };

@@ -266,7 +266,6 @@ pub fn linhas() -> Vec<Group> {
         gs.push(g(cor, "Cor", ""));
     }
     gs.push(g(vec![
-        wc::so_windows("Várias telas e organização", "ms-settings:display", "Duplicar, estender ou organizar as telas"),
         link("Gráficos", || crate::paginas::push_page("Gráficos", graficos), 0xE7F4, C_GRAY),
         wc::so_windows("Perfil de cor", "ms-settings:display-advanced", "Informações da tela e perfil de cor"),
     ], "Avançado", ""));

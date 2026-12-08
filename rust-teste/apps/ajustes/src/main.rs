@@ -34,6 +34,8 @@ mod w_tela;
 mod w_teste;
 mod w_update;
 
+mod display_config;
+mod display_arrangement;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -3135,6 +3137,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let p = pcli();
                 let lbtn = w_.0 & 1 != 0;
+                if display_arrangement::moving(p,lbtn) { return LRESULT(0); }
                 if a().drag.0 >= 0 && lbtn {
                     let (g_, r_, tr_) = a().drag;
                     slider_to(&hit(H::Slider, tr_, g_, r_), p.x);
@@ -3201,6 +3204,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
+                if display_arrangement::release(true) { return LRESULT(0); }
                 if a().barra_pega >= 0.0 {
                     a().barra_pega = -1.0;
                     let _ = ReleaseCapture();
@@ -3217,6 +3221,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            WM_CAPTURECHANGED | WM_CANCELMODE if display_arrangement::release(false) => { return LRESULT(0); }
             WM_CAPTURECHANGED | WM_CANCELMODE if a().drag.0 >= 0 => {
                 finish_slider(false);
                 return LRESULT(0);
@@ -3472,6 +3477,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_EXITSIZEMOVE => guarda_janela(h),
             WM_CLOSE => {
+                display_arrangement::cancel();
                 guarda_janela(h);
                 let _ = DestroyWindow(h);
                 return LRESULT(0);
@@ -3607,6 +3613,8 @@ fn instala_panico() {
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a|a=="--display-guard-test") { std::process::exit(display_config::guard_test()); }
+    if let Some(arg) = args.iter().find_map(|a|a.strip_prefix("--display-watchdog=")) { std::process::exit(display_config::watchdog(arg)); }
     if let Some(out) = args.iter().find_map(|x| x.strip_prefix("--teste-ajustes=")) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
