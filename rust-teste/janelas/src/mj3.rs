@@ -440,7 +440,7 @@ pub fn apply_colors(i: &mut Info) {
         let _ = DwmSetWindowAttribute(i.owner, DWMWINDOWATTRIBUTE(20), &dk as *const _ as *const _, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
     }
 }
-/// a cor mais comum numa faixa de 4 px (src: a tela ou o DC da própria janela); CLR_INVALID se não deu
+/// a cor mais comum numa faixa de 4 px (src: a tela ou o DC da própria janela); CLR_INVALID se não deu, 0 se está preta
 pub fn strip_color(src: HDC, x: i32, y: i32, w_: i32) -> u32 {
     const H: i32 = 4;
     unsafe {
@@ -473,12 +473,7 @@ pub fn strip_color(src: HDC, x: i32, y: i32, w_: i32) -> u32 {
             return CLR_INVALID;
         }
         let v = count.iter().max_by_key(|p| p.1).unwrap().0; // BGR do DIB
-        let c = rgb(((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8);
-        if c == 0 {
-            CLR_INVALID // preto puro: o app ainda não desenhou
-        } else {
-            c
-        }
+        rgb(((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8)
     }
 }
 /// usa a cor lida: aplica na hora; guarda só quando duas leituras seguidas concordam
@@ -494,7 +489,8 @@ pub fn use_color(i: &mut Info, c: u32) {
     i.last_read = c;
     if stable {
         i.need_color = false;
-        if i.cor_gravada != c {
+        // o preto do filme não fica para a próxima vez que o app abrir
+        if i.cor_gravada != c && c != 0 {
             i.cor_gravada = c;
             save_color(i.owner, c);
         }
@@ -521,16 +517,55 @@ pub fn sample_own_dc(i: &mut Info) -> bool {
         ReleaseDC(i.owner, dc);
         c
     };
-    if c == CLR_INVALID {
+    // preto puro: o app ainda não desenhou
+    if c == CLR_INVALID || c == 0 {
+        return false;
+    }
+    if ainda_vazia(i, c) || webview_no_topo(i.owner, cr.right) {
         return false;
     }
     use_color(i, c);
     true
 }
-/// lê a cor do topo da área do app, logo abaixo da barra (só com a janela na frente: senão pode estar coberta)
+/// janela principal abrindo, só com o fundo padrão do Windows: fica a cor gravada da outra vez (o Stremio abria com a
+/// barra branca). Diálogo não: a cor gravada dele pode ser a do programa, e o cinza é a cor de verdade
+fn ainda_vazia(i: &Info, c: u32) -> bool {
+    i.cor_gravada != CLR_INVALID && tick().wrapping_sub(i.attached_at) < 3000 && owner_of(i.owner).0.is_null() && c == unsafe { GetSysColor(COLOR_3DFACE) }
+}
+/// WebView2 encostado no topo: a imagem da própria janela é só o fundo que ele cobre, e não o que aparece
+fn webview_no_topo(h: HWND, w_: i32) -> bool {
+    let f = unsafe { ChildWindowFromPointEx(h, POINT { x: w_ / 2, y: 2 }, CWP_SKIPINVISIBLE) };
+    !f.0.is_null() && f != h && class_name(f).starts_with("Chrome_WidgetWin")
+}
+/// enquanto o app carrega, a cor do topo ainda muda
+const COR_ASSENTA_MS: u32 = 15000;
+/// preto puro por este tempo é a cor do app (filme, player), e não um app que ainda não desenhou
+const PRETO_MS: u32 = 2000;
+/// o preto lido da tela já conta como cor? `desde`: quando começou (0: agora)
+fn preto_vale(desde: &mut u32, agora: u32) -> bool {
+    if *desde == 0 {
+        *desde = agora | 1;
+        return false;
+    }
+    agora.wrapping_sub(*desde) as i32 >= PRETO_MS as i32
+}
+/// o topo da área do app está todo à mostra? (pontos ao longo da faixa que o strip_color lê)
+fn topo_a_mostra(h: HWND, c: POINT, w_: i32) -> bool {
+    (1..10).all(|k| unsafe {
+        let at = WindowFromPoint(POINT { x: c.x + w_ * k / 10, y: c.y + 2 });
+        !at.0.is_null() && GetAncestor(at, GA_ROOT) == h
+    })
+}
+/// lê a cor do topo da área do app, logo abaixo da barra. Só com a janela na frente (senão pode estar coberta); a que
+/// abriu sem o foco, ou o perdeu ainda carregando, é lida atrás também, se o topo está à mostra: ficava com a cor da
+/// tela de carregamento até ser clicada
 pub fn sample_caption(i: &mut Info) {
     unsafe {
-        if GetForegroundWindow() != i.owner || iconic(i.owner) {
+        let frente = GetForegroundWindow() == i.owner;
+        if !frente {
+            i.preto_desde = 0;
+        }
+        if iconic(i.owner) || !visible(i.owner) || (!frente && i.cor_assentada) {
             return;
         }
         let c = client_origin(i.owner);
@@ -538,9 +573,28 @@ pub fn sample_caption(i: &mut Info) {
         if cr.right < 60 || cr.bottom < 30 {
             return;
         }
+        if !frente && !topo_a_mostra(i.owner, c, cr.right) {
+            return;
+        }
         let screen = GetDC(None);
         let cor = strip_color(screen, c.x, c.y + 1, cr.right);
         ReleaseDC(None, screen);
+        if cor == 0 {
+            // quem se esconde das capturas (gerenciador de senhas, banco) sai sempre preto: não é a cor dele
+            let mut af = 0u32;
+            let protegida = GetWindowDisplayAffinity(i.owner, &mut af).is_ok() && af != 0;
+            if !frente || protegida || !preto_vale(&mut i.preto_desde, tick()) {
+                return;
+            }
+        } else {
+            i.preto_desde = 0;
+        }
+        if ainda_vazia(i, cor) {
+            return;
+        }
+        if frente && cor != CLR_INVALID && tick().wrapping_sub(i.attached_at) >= COR_ASSENTA_MS {
+            i.cor_assentada = true;
+        }
         use_color(i, cor);
     }
 }
@@ -843,4 +897,43 @@ pub fn shell_sumiu() -> bool {
     }
     let s = SEM_DESDE.load(Ordering::Relaxed);
     s != 0 && agora.wrapping_sub(s) > 20_000
+}
+
+#[cfg(test)]
+mod testes_moldura {
+    use super::*;
+
+    /// preto puro só vira a cor da barra depois de 2 s seguidos
+    #[test]
+    fn preto_so_vale_depois_de_um_tempo() {
+        let mut desde = 0;
+        assert!(!preto_vale(&mut desde, 1000));
+        assert!(!preto_vale(&mut desde, 2500));
+        assert!(preto_vale(&mut desde, 3100));
+        desde = 0; // apareceu outra cor no meio: conta de novo
+        assert!(!preto_vale(&mut desde, 3200));
+        let mut desde = 0; // o relógio do Windows dá a volta
+        assert!(!preto_vale(&mut desde, u32::MAX - 500));
+        assert!(!preto_vale(&mut desde, 500));
+        assert!(preto_vale(&mut desde, 1700));
+    }
+    /// nos cantos de baixo, cada pixel é do app (no recorte) ou da moldura: sem buraco e sem um por cima do outro
+    #[test]
+    fn recorte_e_moldura_se_completam() {
+        for (w_, h, r) in [(1440, 737, 16), (1441, 738, 16), (1920, 983, 12), (800, 601, 24), (1300, 900, 20)] {
+            let rg = round_rgn(0, 0, w_, h, r);
+            let (hw, hh) = (w_ as f32 / 2.0, h as f32 / 2.0);
+            let perfil = perfil_para(r as f32, hw, hh);
+            let s = sq_ext(r as f32, hw, hh).ceil() as i32 + 2;
+            for y in h - s..h {
+                for x in (0..s).chain(w_ - s..w_) {
+                    let (d, qx, qy) = sq_sdf(x as f32 + 0.5 - hw, y as f32 + 0.5 - hh, hw, hh, perfil.as_ref());
+                    let moldura = qx > 0.0 && qy > 0.0 && d > FOLGA_RECORTE;
+                    let app = unsafe { PtInRegion(rg, x, y).as_bool() };
+                    assert!(app != moldura, "{w_}x{h} r{r}: {x},{y} d={d} app={app}");
+                }
+            }
+            let _ = unsafe { DeleteObject(rg) };
+        }
+    }
 }

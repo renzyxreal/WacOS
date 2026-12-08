@@ -1580,10 +1580,12 @@ fn is_fullscreen(mut fg: HWND) -> bool {
         if DwmGetWindowAttribute(fg, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut _, 4).is_ok() && cloak != 0 {
             return false;
         }
-        // ampliada pela nossa barra só enquanto tem barra de título: o mpv ampliado pelo botão verde e depois posto em
-        // tela cheia (tira a barra de título, a marca fica) deixava a barra de menus por cima do vídeo (Discord)
-        let com_titulo = (GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0;
-        if com_titulo && !GetPropW(fg, w!("MacJanelaAmpliada")).0.is_null() {
+        // ampliada que tirou a barra de título e a borda entrou na tela cheia do próprio app (Stremio, mpv): a marca continua
+        // na janela, mas o Dock e a barra de menus têm de sumir
+        let estilo = GetWindowLongW(fg, GWL_STYLE) as u32;
+        let com_titulo = estilo & WS_CAPTION.0 == WS_CAPTION.0;
+        let moldura = estilo & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0;
+        if moldura && !GetPropW(fg, w!("MacJanelaAmpliada")).0.is_null() {
             return false;
         }
         let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);

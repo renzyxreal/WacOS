@@ -75,6 +75,10 @@ pub struct Info {
     pub fast_until: u32,
     /// ainda não leu a cor de verdade desta janela
     pub need_color: bool,
+    /// a cor já foi lida na frente, com o app carregado: atrás das outras não é mais relida
+    pub cor_assentada: bool,
+    /// desde quando o topo do app está preto puro (0: não está)
+    pub preto_desde: u32,
     /// ampliada pelo botão verde (ocupa a área de trabalho, mas não está "maximizada")
     pub zoomed: bool,
     /// tamanho de antes de ampliar
@@ -244,6 +248,8 @@ impl Info {
             last_read: CLR_INVALID,
             fast_until: 0,
             need_color: true,
+            cor_assentada: false,
+            preto_desde: 0,
             zoomed: false,
             before: RECT::default(),
             tiled: false,
@@ -810,6 +816,8 @@ pub unsafe fn sq_canto(sk: &ID2D1GeometrySink, cx: f32, cy: f32, e: f32, dir: bo
         }
     }
 }
+/// distância até a curva (px, < 0 dentro) a partir da qual o pixel fica no recorte; o resto é a moldura que pinta
+pub const FOLGA_RECORTE: f32 = -0.45;
 /// recorte arredondado [x0, x1) × [y0, y1) com raio r (px), simétrico e sempre por dentro do arco da moldura suavizada
 /// (o CreateRoundRectRgn do Windows não é simétrico e sobravam "cantinhos" claros)
 pub fn round_rgn(x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> HRGN {
@@ -839,7 +847,7 @@ pub fn round_rgn(x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> HRGN {
                     dist
                 }
             };
-            if d <= -0.45 {
+            if d <= FOLGA_RECORTE {
                 return k; // (folga: na 1ª linha o centro fica a 0,5 px exatos da borda)
             }
         }
@@ -1962,8 +1970,10 @@ pub fn update_corners(i: &mut Info, vis: RECT) {
     unsafe {
         let screen = if le { GetDC(None) } else { HDC::default() };
         if le && !nc_pinta {
+            // junto do arco, por dentro da moldura: lido mais acima, pegava outra cor que não a da barra de baixo do app
+            let dentro = (r as f32 * 0.3).round() as i32 + 4;
             for k in 0..2 {
-                let p = POINT { x: if k == 1 { vis.right - 4 } else { vis.left + 3 }, y: vis.bottom - s - 2 };
+                let p = POINT { x: if k == 1 { vis.right - 1 - dentro } else { vis.left + dentro }, y: vis.bottom - 1 - dentro };
                 let at = WindowFromPoint(p);
                 if !at.0.is_null() && GetAncestor(at, GA_ROOT) == h {
                     let c = GetPixel(screen, p.x, p.y).0;
@@ -2062,8 +2072,11 @@ pub fn update_corners(i: &mut Info, vis: RECT) {
             if nc_pinta && d < 0.5 && y >= cl.top && (x < cl.left || x >= cl.right || y >= cl.bottom) {
                 over(get_r(top) as f32 / 255.0, get_g(top) as f32 / 255.0, get_b(top) as f32 / 255.0, cov(d));
             }
-            // arco suavizado: só nos cantos, na faixa junto ao arco (o recorte corta um pouco por dentro)
-            if qx > 0.0 && qy > 0.0 && d > -2.5 {
+            // arco suavizado: só nos cantos, na faixa junto ao arco (o recorte corta um pouco por dentro). Embaixo, só o
+            // que o recorte tirou: a faixa inteira cobria o app com a cor lida antes e aparecia um "L" nos cantos (vídeo
+            // e faixa colorida do Stremio)
+            let faixa = if nc_pinta || y < hh / 2 { -2.5 } else { FOLGA_RECORTE };
+            if qx > 0.0 && qy > 0.0 && d > faixa {
                 let lado = (x >= ww / 2) as usize;
                 let mut c = if y < hh / 2 { if topc[lado] != CLR_INVALID { topc[lado] } else { top } } else { bottomc[lado] };
                 if c == CLR_INVALID {

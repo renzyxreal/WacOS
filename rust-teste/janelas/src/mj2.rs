@@ -187,7 +187,8 @@ pub fn show_preview(i: &mut Info, mut t: RECT) {
 /// tamanho normal, 3/4 da tela no meio. Ampliar fica com o botão verde.
 pub fn fix_oversize(i: &mut Info) {
     let h = i.owner;
-    if i.custom || i.zoomed || i.moving || zoomed(h) || iconic(h) {
+    // tela cheia do próprio app (o Stremio, a partir da janela normal) não é janela grande demais: encolhia para 3/4
+    if i.custom || i.zoomed || i.moving || zoomed(h) || iconic(h) || fullscreen(h) {
         return;
     }
     let st = i.style as u32;
