@@ -12,7 +12,6 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::NetworkManagement::IpHelper::*;
 use comum::windows::Win32::NetworkManagement::WiFi::*;
 use comum::windows::Win32::Networking::WinSock::*;
-use comum::windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use comum::windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use comum::*;
 
@@ -156,52 +155,59 @@ pub fn detalhe(nome: &str) -> Page {
 }
 
 // ---- proxy
-const IS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-fn avisa_proxy() {
-    unsafe {
-        let Ok(m) = LoadLibraryW(w!("wininet.dll")) else { return };
-        if let Some(f) = GetProcAddress(m, s!("InternetSetOptionW")) {
-            let set: unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> BOOL = std::mem::transmute(f);
-            let _ = set(std::ptr::null_mut(), 39, std::ptr::null_mut(), 0); // INTERNET_OPTION_SETTINGS_CHANGED
-            let _ = set(std::ptr::null_mut(), 37, std::ptr::null_mut(), 0); // INTERNET_OPTION_REFRESH
+fn proxy_error() {
+    app2d::message_box(&tr("Não foi possível salvar o proxy. Verifique os valores e as políticas do sistema."), &tr("Proxies"), comum::windows::Win32::UI::WindowsAndMessaging::MB_OK | comum::windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR);
+}
+fn save_proxy(config: crate::proxy_config::Config) {
+    if crate::modo_foto() { return; }
+    if !config.valid() { proxy_error(); rebuild(); return; }
+    if wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") && config.save().is_err() { proxy_error(); }
+    rebuild();
+}
+fn proxy_switch(label: &str, flag: u32) -> Row {
+    toggle(label, move || crate::proxy_config::Config::read().map(|c| c.enabled(flag)).unwrap_or(false), move |on| {
+        match crate::proxy_config::Config::read() {
+            Ok(mut config) => { config.enable(flag, on); save_proxy(config); }
+            Err(_) => { proxy_error(); rebuild(); }
         }
-    }
+    }, "")
+}
+fn proxy_field(label: &'static str, help: &'static str, field: u32, current: &str) -> Row {
+    button(label, "Editar…", move || {
+        let Ok(config) = crate::proxy_config::Config::read() else { proxy_error(); return };
+        let text = match field { 2 => config.server, 3 => config.bypass, _ => config.script };
+        crate::ask_text(&tr(label), &tr(help), "OK", false, std::rc::Rc::new(move |text: String| {
+            let Ok(mut config) = crate::proxy_config::Config::read() else { proxy_error(); return };
+            let text = text.trim().to_string();
+            match field {
+                2 => { config.server = text; if config.server.is_empty() { config.enable(crate::proxy_config::MANUAL, false); } }
+                3 => config.bypass = text,
+                _ => { config.script = text; if config.script.is_empty() { config.enable(crate::proxy_config::SCRIPT, false); } }
+            }
+            save_proxy(config);
+        }), &text);
+    }, current)
 }
 fn proxy_on() -> bool {
-    wc::dword_or(HKEY_CURRENT_USER, IS, "ProxyEnable", 0) != 0
+    crate::proxy_config::Config::read().map(|c| c.enabled(crate::proxy_config::MANUAL)).unwrap_or(false)
 }
 pub fn proxies() -> Page {
+    use crate::proxy_config::*;
     let mut p = Page::default();
+    let config = match Config::read() {
+        Ok(config) => config,
+        Err(_) => { p.groups.push(g0(vec![note("Não foi possível ler a configuração do proxy.")])); return p; }
+    };
     p.groups.push(g0(vec![
-        toggle("Proxy da web (HTTP e HTTPS)", proxy_on, |on| {
-            if on && wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default().is_empty() {
-                rebuild();
-                return;
-            }
-            if !wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") {
-                rebuild();
-                return;
-            }
-            wc::set_dword(HKEY_CURRENT_USER, IS, "ProxyEnable", on as u32);
-            avisa_proxy();
-            rebuild();
-        }, ""),
-        button("Servidor do proxy", "Editar…", || {
-            let atual = wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default();
-            crate::ask_text(&tr("Servidor do proxy"), &tr("Endereço e porta, por exemplo 192.168.0.10:8080"), "OK", false, std::rc::Rc::new(|t: String| {
-                let t = t.trim().to_string();
-                if !wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") {
-                    return;
-                }
-                wc::set_sz(HKEY_CURRENT_USER, IS, "ProxyServer", &t);
-                avisa_proxy();
-                rebuild();
-            }), &atual);
-        }, &wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default()),
-        { let mut r = value_s("Não usar o proxy para", &wc::sz(HKEY_CURRENT_USER, IS, "ProxyOverride").unwrap_or_default()); r.literal_value = true; r },
-        { let mut r = value_s("Configuração automática (PAC)", &wc::sz(HKEY_CURRENT_USER, IS, "AutoConfigURL").unwrap_or_default()); r.literal_value = true; r },
+        proxy_switch("Detectar automaticamente", DISCOVER),
+        proxy_switch("Configuração automática (PAC)", SCRIPT),
+        proxy_field("Endereço do script", "URL HTTP ou HTTPS do arquivo PAC", 4, &config.script),
     ]));
-    p.groups.push(g0(vec![wc::so_windows("Detectar automaticamente e script de configuração", "ms-settings:network-proxy", "")]));
+    p.groups.push(g0(vec![
+        proxy_switch("Proxy da web (HTTP e HTTPS)", MANUAL),
+        proxy_field("Servidor do proxy", "Endereço e porta, por exemplo 192.168.0.10:8080", 2, &config.server),
+        proxy_field("Não usar o proxy para", "Separe os endereços com ponto e vírgula; use <local> para nomes locais.", 3, &config.bypass),
+    ]));
     p
 }
 /// o grupo novo da página Rede

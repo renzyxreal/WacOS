@@ -1818,3 +1818,10 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Применяет монохромный фильтр к оригинальным значкам приложений в строке меню. Минималистичный стиль использует встроенные значки в стиле macOS только для поддерживаемых приложений." },
 { L"Armazenamento na Nuvem", L"Облачное хранилище" },
 { L"Locais Remotos", L"Удалённые места" },
+
+{ L"Detectar automaticamente", L"Автоматическое обнаружение прокси" },
+{ L"Endereço do script", L"Адрес скрипта" },
+{ L"URL HTTP ou HTTPS do arquivo PAC", L"HTTP- или HTTPS-адрес PAC-файла" },
+{ L"Separe os endereços com ponto e vírgula; use <local> para nomes locais.", L"Разделяйте адреса точкой с запятой; используйте <local> для локальных имён." },
+{ L"Não foi possível ler a configuração do proxy.", L"Не удалось прочитать настройки прокси." },
+{ L"Não foi possível salvar o proxy. Verifique os valores e as políticas do sistema.", L"Не удалось сохранить настройки прокси. Проверьте значения и политики системы." },

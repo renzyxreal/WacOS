@@ -29,6 +29,7 @@ mod w_mapa;
 mod w_notif;
 mod w_priv;
 mod w_rede;
+mod proxy_config;
 mod w_som;
 mod w_tela;
 mod w_teste;

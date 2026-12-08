@@ -1832,3 +1832,10 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Applies a monochrome grayscale filter to original app icons in the menu bar. Minimal style uses built-in macOS-style icons for supported apps only." },
 { L"Armazenamento na Nuvem", L"Cloud Storage" },
 { L"Locais Remotos", L"Remote Locations" },
+
+{ L"Detectar automaticamente", L"Auto proxy discovery" },
+{ L"Endereço do script", L"Script address" },
+{ L"URL HTTP ou HTTPS do arquivo PAC", L"HTTP or HTTPS URL of the PAC file" },
+{ L"Separe os endereços com ponto e vírgula; use <local> para nomes locais.", L"Separate addresses with semicolons; use <local> for local names." },
+{ L"Não foi possível ler a configuração do proxy.", L"Could not read proxy settings." },
+{ L"Não foi possível salvar o proxy. Verifique os valores e as políticas do sistema.", L"Could not save proxy settings. Check the values and system policies." },
