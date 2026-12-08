@@ -42,16 +42,16 @@ mod tests {
 
     #[test]
     fn compact_second_row_is_inside_click_area() {
-        let grid = Grid::new(330.0);
-        assert_eq!(grid.columns, 2);
+        let grid = Grid::new(430.0);
+        assert_eq!(grid.columns, 3);
         let y = HEAD + grid.height + LABEL + GAP + 1.0;
-        assert_eq!(grid.item_at(1.0, y, 4), Some(2));
+        assert_eq!(grid.item_at(1.0, y, 4), Some(3));
         assert!(y + grid.height < grid.total_height(4));
     }
 
     #[test]
     fn expanded_last_row_fits_at_every_width() {
-        for width in [80.0, 330.0, 452.0, 700.0] {
+        for width in [80.0, 330.0, 430.0, 452.0, 700.0] {
             for count in [1, 4, 5, 22] {
                 let grid = Grid::new(width);
                 let index = count - 1;
