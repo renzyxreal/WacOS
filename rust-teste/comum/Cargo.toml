@@ -46,6 +46,8 @@ features = [
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
     "Media",
+    "Media_Ocr",
+    "Graphics_Imaging",
     "Media_Control",
     "Media_Core",
     "Media_Playback",
