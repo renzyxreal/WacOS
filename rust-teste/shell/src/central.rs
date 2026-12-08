@@ -1973,6 +1973,12 @@ fn place() {
         if baixo > 0 {
             y = mi.rcMonitor.top.max(mi.rcMonitor.bottom - baixo - hpx - (6.0 * k).round() as i32);
         }
+        if BT_PANEL.load(Ordering::Relaxed) {
+            if let Some(at)=*BT_ANCHOR.lock().unwrap(){
+                x=(at.x-wpx/2).clamp(mi.rcMonitor.left+8,(mi.rcMonitor.right-wpx-8).max(mi.rcMonitor.left+8));
+                y=(at.y+(6.0*k) as i32).min(mi.rcWork.bottom-hpx-6).max(mi.rcMonitor.top);
+            }
+        }
         let _ = SetWindowPos(cs.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
         let _ = SetWindowPos(cs.back, cs.wnd, x, y, wpx, hpx, SWP_NOACTIVATE | if liquid::leopard() { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW });
         if tahoe() && shell::setting("central_veu", "0") == "1" {
@@ -2022,6 +2028,7 @@ pub struct BtDevice {
 }
 static BT_SCAN: AtomicBool = AtomicBool::new(false);
 static BT_CANCEL: AtomicBool = AtomicBool::new(false);
+static BT_ANCHOR: Mutex<Option<POINT>> = Mutex::new(None);
 static BT_PANEL: AtomicBool = AtomicBool::new(false);
 static BT_OFFSET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BT_PROMPT: Mutex<Option<BtPairPrompt>> = Mutex::new(None);
@@ -2126,7 +2133,8 @@ fn bt_scan() {
     load_detail(Det::Bt);
     paint();
 }
-fn show_bluetooth_panel() {
+fn show_bluetooth_panel(at:Option<POINT>) {
+    *BT_ANCHOR.lock().unwrap()=at;
     BT_PANEL.store(true, Ordering::Relaxed);
     BT_OFFSET.store(0, Ordering::Relaxed);
     c().detail = Some(Det::Bt);
@@ -2136,7 +2144,7 @@ fn show_bluetooth_panel() {
 }
 pub fn bluetooth_menu(_owner: HWND, at: POINT) {
     unsafe { CC_MON.store(MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY).0 as isize, Ordering::Relaxed); }
-    if c().open && BT_PANEL.load(Ordering::Relaxed) {close();}else{show_bluetooth_panel();}
+    if c().open && BT_PANEL.load(Ordering::Relaxed) {close();}else{show_bluetooth_panel(Some(at));}
 }
 pub fn bluetooth_preview() -> i32 {
     use comum::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -2154,7 +2162,7 @@ pub fn bluetooth_preview() -> i32 {
         backdrop::reload();
         BT_PREVIEW.store(true, Ordering::Relaxed);
         if !create(instance) || !crate::alertas::create_local(instance) { return 1; }
-        show_bluetooth_panel();
+        show_bluetooth_panel(None);
         let _ = SetWindowTextW(c().wnd, w!("Bluetooth"));
         let mut message = MSG::default();
         while c().open || BT_ACTION.load(Ordering::Relaxed) != 0 || crate::alertas::is_open() {
@@ -3876,7 +3884,7 @@ fn click(p: Ponto) {
                 _ => Det::Som,
             };
             if det == Det::Bt {
-                show_bluetooth_panel();
+                show_bluetooth_panel(None);
                 return;
             }
             if tahoe() {

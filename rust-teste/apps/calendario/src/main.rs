@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 use std::collections::BTreeSet;
+use chrono::TimeZone;
 
 use comum::app2d::{self, *};
 use comum::windows::core::*;
@@ -12,7 +13,6 @@ use comum::windows::Win32::Globalization::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Gdi::HDC;
 use comum::windows::Win32::System::Diagnostics::Debug::MessageBeep;
-use comum::windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -1007,6 +1007,14 @@ mod ics_tests {
     }
 
     #[test]
+    fn duration_survives_recurrence_import() {
+        let set=ics_set("DTSTART;TZID=America/New_York:20270313T090000").unwrap();
+        let start=ics_minutes(*set.get_dt_start());
+        assert_eq!(ics_end(start,0,ics_duration("PT90M"),false)-start,90);
+        assert_eq!(ics_end(start,start+30,ics_duration("PT90M"),false)-start,30);
+    }
+
+    #[test]
     fn all_day_rule_respects_exdate() {
         let set = ics_set("DTSTART;VALUE=DATE:20270313").unwrap();
         let set = set.set_from_string("RRULE:FREQ=DAILY;COUNT=3\nEXDATE;VALUE=DATE:20270314").unwrap();
@@ -1039,6 +1047,18 @@ fn ics_duration(value: &str) -> Option<(i64, i64)> {
         value = &value[i + 1..];
     }
     Some((days, seconds / 60))
+}
+
+fn ics_end(start:i64, mut end:i64, duration:Option<(i64,i64)>, all_day:bool)->i64 {
+    if end==0 {
+        if let Some((days,minutes))=duration {
+            if days<=365_000&&minutes<=525_600_000 {
+                let time=from_min(start);let day=from_min(add_days(start,days as i32));
+                end=to_min(&SYSTEMTIME{wHour:time.wHour,wMinute:time.wMinute,..day})+minutes;
+            }
+        }
+    }
+    if end>start{end}else if all_day{add_days(start,1)}else{start+60}
 }
 
 fn import_ics() {
@@ -1076,18 +1096,7 @@ fn import_ics() {
                 let Some(set) = set else { continue };
                 cur.start = ics_minutes(*set.get_dt_start());
                 cur.end = ends.and_then(ics_set).map_or(0, |end| ics_minutes(*end.get_dt_start()));
-                if cur.end == 0 {
-                    if let Some((days, minutes)) = duration {
-                        if days <= 365_000 && minutes <= 525_600_000 {
-                            let time = from_min(cur.start);
-                            let day = from_min(add_days(cur.start, days as i32));
-                            cur.end = to_min(&SYSTEMTIME { wHour: time.wHour, wMinute: time.wMinute, ..day }) + minutes;
-                        }
-                    }
-                }
-                if cur.end <= cur.start {
-                    cur.end = if cur.all_day { add_days(cur.start, 1) } else { cur.start + 60 };
-                }
+                cur.end = ics_end(cur.start, cur.end, duration, cur.all_day);
                 let span = cur.end - cur.start;
                 let mut dates = vec![cur.start];
                 if !rules.is_empty() {

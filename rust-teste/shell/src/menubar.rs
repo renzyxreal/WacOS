@@ -2269,7 +2269,7 @@ fn click(p: Ponto, right: bool) {
     if tipo != Some(Kind::Sound) && som::is_open() {
         som::toggle(RECT::default());
     }
-    if !(tipo == Some(Kind::Cc) && !right) && central::is_open() {
+    if !(matches!(tipo, Some(Kind::Cc | Kind::Bt)) && !right) && central::is_open() {
         central::toggle();
     }
     if !(tipo == Some(Kind::Clock) && !right) && notificacoes::is_open() {
@@ -2457,7 +2457,7 @@ fn click(p: Ponto, right: bool) {
             som::toggle(ir);
         }
         Kind::Bt => {
-            show_menu(hit, |owner, at| { central::bluetooth_menu(owner, at); 0 });
+            central::bluetooth_menu(cur(), spt);
         }
         Kind::Batt => {
             let st = s().st.clone();

@@ -127,6 +127,12 @@ fn instala_panico() {
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--replace-shell") {
+        if let Err(e)=principal::replace_running(){
+            unsafe{comum::windows::Win32::UI::WindowsAndMessaging::MessageBoxW(None,&comum::windows::core::HSTRING::from(e.to_string()),comum::windows::core::w!("WacOS"),comum::windows::Win32::UI::WindowsAndMessaging::MB_OK);}
+            return;
+        }
+    }
     if args.iter().any(|arg| arg == "--bluetooth-panel") {
         std::process::exit(central::bluetooth_preview());
     }

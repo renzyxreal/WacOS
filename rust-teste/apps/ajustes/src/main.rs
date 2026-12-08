@@ -3634,6 +3634,27 @@ fn instala_panico() {
         }
     }));
 }
+fn own_settings_window()->Option<HWND> {
+    use comum::windows::Win32::System::Threading::*;
+    let expected=std::env::current_exe().ok()?.canonicalize().ok()?;
+    unsafe {
+        let mut previous=HWND::default();
+        while let Ok(window)=FindWindowExW(None,previous,w!("AjustesJanela"),None) {
+            previous=window;
+            let mut pid=0;GetWindowThreadProcessId(window,Some(&mut pid));
+            let Ok(process)=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid)else{continue;};
+            let mut path=[0u16;32768];let mut size=path.len() as u32;
+            let result=QueryFullProcessImageNameW(process,PROCESS_NAME_WIN32,PWSTR(path.as_mut_ptr()),&mut size);
+            let _=CloseHandle(process);
+            if result.is_ok() {
+                let path=std::path::PathBuf::from(String::from_utf16_lossy(&path[..size as usize]));
+                if path.canonicalize().ok().is_some_and(|path|path.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy())){return Some(window);}
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().collect();
@@ -3653,7 +3674,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // uma janela só: se já está aberta, só leva para a página pedida
         if foto_dir.is_none() && !new_window {
-            if let Some(other) = find_window("AjustesJanela") {
+            if let Some(other) = own_settings_window() {
                 let pw: Vec<u16> = page.encode_utf16().collect();
                 let cd = COPYDATASTRUCT { dwData: 0x414A5354, cbData: (pw.len() * 2) as u32, lpData: pw.as_ptr() as *mut c_void };
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
