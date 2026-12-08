@@ -41,6 +41,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("datahora", "geral", hora),
         ("idiomaregiao", "geral", idioma),
         ("proxies", "rede", proxy),
+        ("tcpip", "rede", Pagina("TCP/IP e DNS", crate::network_config::page)),
         ("sobre", "geral", Pagina("Sobre", sobre)),
         ("camera", "privacidade", Privacidade("webcam")),
         ("microfone", "privacidade", Privacidade("microphone")),

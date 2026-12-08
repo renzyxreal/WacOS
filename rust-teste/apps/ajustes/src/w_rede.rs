@@ -22,6 +22,8 @@ use crate::{open_uri, rebuild};
 
 #[derive(Clone, Default)]
 pub struct Detalhe {
+    pub id: String,
+    pub prefix: u8,
     pub nome: String,
     pub descricao: String,
     pub up: bool,
@@ -71,6 +73,7 @@ pub fn detalhe_de(nome: &str) -> Option<Detalhe> {
                 continue;
             }
             let mut d = Detalhe { nome: fname, ..Default::default() };
+            d.id = if ad.AdapterName.is_null() { String::new() } else { ad.AdapterName.to_string().unwrap_or_default() };
             d.descricao = if ad.Description.is_null() { String::new() } else { ad.Description.to_string().unwrap_or_default() };
             d.up = ad.OperStatus == comum::windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
             d.wifi = ad.IfType == 71;
@@ -85,6 +88,7 @@ pub fn detalhe_de(nome: &str) -> Option<Detalhe> {
                             d.ipv6.push(t);
                         }
                     } else {
+                        if d.ipv4.is_empty() { d.prefix = (*u).OnLinkPrefixLength; }
                         d.ipv4.push(t);
                     }
                 }
@@ -148,9 +152,7 @@ pub fn detalhe(nome: &str) -> Page {
     lit("Velocidade", velocidade(d.velocidade));
     lit("Hardware", d.descricao.clone());
     p.groups.push(g0(rows));
-    p.groups.push(g(vec![
-        wc::so_windows("IP, DNS e conexão limitada", if d.wifi { "ms-settings:network-wifi" } else { "ms-settings:network-ethernet" }, "Endereço manual, DNS criptografado e conexão limitada (pede administrador)"),
-    ], "", ""));
+    p.groups.push(crate::network_config::group(&d));
     p
 }
 
