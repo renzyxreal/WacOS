@@ -36,6 +36,8 @@ mod mobile_network;
 mod network_security;
 mod vpn;
 mod firewall;
+mod app_audio;
+mod night_shift;
 mod w_som;
 mod w_tela;
 mod w_teste;
@@ -3548,6 +3550,8 @@ fn foto(pasta: &str, so: Option<String>) {
             mobile_network::prepare_capture(id);
             vpn::prepare_capture(id);
             firewall::prepare_capture(id);
+            app_audio::prepare_capture(id);
+            night_shift::prepare_capture(id);
             w_mapa::abre_sub(id);
         }
         let nome = format!("{:02}-{id}", n + 1);

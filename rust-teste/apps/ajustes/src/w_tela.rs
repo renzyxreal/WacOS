@@ -6,7 +6,6 @@ use comum::windows::core::*;
 use comum::windows::Win32::Devices::Display::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Gdi::*;
-use comum::windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use comum::*;
 
 use crate::modelo::*;
@@ -133,43 +132,9 @@ pub fn set_hdr(on: bool) -> bool {
 }
 
 // ---- Night Shift (Luz noturna do Windows)
-pub const NL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\DefaultAccount\\Current\\default$windows.data.bluelightreduction.bluelightreductionstate\\windows.data.bluelightreduction.bluelightreductionstate";
-pub fn luz_noturna() -> Option<bool> {
-    let d = wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data")?;
-    if d.len() < 24 || d[0] != 0x43 || d[1] != 0x42 {
-        return None;
-    }
-    Some(d[18] == 0x15)
-}
-/// o mesmo que o Configurações grava: o tamanho do bloco interno (byte 18) passa de 0x13 para 0x15 com o campo
-/// "10 00" no índice 23, e o carimbo de hora (bytes 10 a 14, varint de 5 bytes) muda para o Windows reler
-pub fn set_luz_noturna(on: bool) -> bool {
-    let Some(mut d) = wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data") else { return false };
-    if d.len() < 24 || d[0] != 0x43 || d[1] != 0x42 || (d[18] != 0x13 && d[18] != 0x15) {
-        return false;
-    }
-    let ligada = d[18] == 0x15;
-    if on && !ligada {
-        d[18] = 0x15;
-        d.splice(23..23, [0x10u8, 0x00]);
-    } else if !on && ligada {
-        if d[23] != 0x10 || d[24] != 0x00 {
-            return false;
-        }
-        d[18] = 0x13;
-        d.drain(23..25);
-    }
-    // carimbo: segundos desde 1970 em varint (7 bits por byte, o último sem o bit alto), 5 bytes
-    if d[9] == 0x06 {
-        let mut t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs()).unwrap_or(0);
-        for k in 0..5 {
-            let b = (t & 0x7F) as u8;
-            t >>= 7;
-            d[10 + k] = if k < 4 { b | 0x80 } else { b };
-        }
-    }
-    wc::set_binary(HKEY_CURRENT_USER, NL_KEY, "Data", &d)
-}
+pub const NL_KEY: &str = win_nightlight_lib::STATE_KEY_PATH;
+pub fn luz_noturna() -> Option<bool> { crate::night_shift::active() }
+pub fn set_luz_noturna(on: bool) -> bool { crate::night_shift::set_active(on) }
 
 // ---- rotação
 fn dm_atual() -> (Vec<u16>, DEVMODEW) {
@@ -255,13 +220,7 @@ pub fn linhas() -> Vec<Group> {
             }, "Mostra mais brilho e cores em vídeos, jogos e apps com HDR."));
         }
     }
-    if luz_noturna().is_some() {
-        cor.push(toggle("Night Shift", || luz_noturna().unwrap_or(false), |on| {
-            set_luz_noturna(on);
-            rebuild();
-        }, "Cores mais quentes na tela para diminuir a luz azul à noite."));
-        cor.push(wc::so_windows("Agendar e intensidade do Night Shift", "ms-settings:nightlight", ""));
-    }
+    cor.push(link("Night Shift", || crate::paginas::push_page("Night Shift", crate::night_shift::page), 0xE708, C_BLUE));
     if !cor.is_empty() {
         gs.push(g(cor, "Cor", ""));
     }

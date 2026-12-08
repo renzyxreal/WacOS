@@ -41,6 +41,8 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("datahora", "geral", hora),
         ("idiomaregiao", "geral", idioma),
         ("proxies", "rede", proxy),
+        ("appaudio", "som", Pagina("Áudio por aplicativo", crate::app_audio::page)),
+        ("nightshift", "telas", Pagina("Night Shift", crate::night_shift::page)),
         ("vpnnew", "rede", Pagina("Adicionar VPN", crate::vpn::new_profile)),
         ("vpn", "rede", Pagina("VPN", crate::vpn::page)),
         ("firewall", "rede", Pagina("Firewall", crate::firewall::page)),
@@ -71,11 +73,11 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         // Sistema
         ("ms-settings:display", "telas", Nada),
         ("ms-settings:screenrotation", "telas", Nada),
-        ("ms-settings:nightlight", "telas", Nada),
+        ("ms-settings:nightlight", "telas", Pagina("Night Shift", crate::night_shift::page)),
         ("ms-settings:display-advancedgraphics", "telas", Pagina("Gráficos", crate::w_tela::graficos)),
         ("ms-settings:project", "telas", Nada),
         ("ms-settings:sound", "som", Nada),
-        ("ms-settings:apps-volume", "som", Nada),
+        ("ms-settings:apps-volume", "som", Pagina("Áudio por aplicativo", crate::app_audio::page)),
         ("ms-settings:notifications", "notificacoes", Nada),
         ("ms-settings:quiethours", "foco", Nada),
         ("ms-settings:quietmoments", "foco", Nada),
@@ -239,4 +241,16 @@ pub fn abrir(id: &str) -> bool {
     crate::select_side_id(lado);
     abre_sub(id);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn audio_and_night_light_links_open_native_pages() {
+        for (uri,expected) in [("ms-settings:apps-volume",crate::app_audio::page as fn()->Page),("ms-settings:nightlight",crate::night_shift::page as fn()->Page)] {
+            let Some((_,Sub::Pagina(_,page)))=resolve(uri) else {panic!("missing native page: {uri}")};
+            assert!(std::ptr::fn_addr_eq(page,expected));
+        }
+    }
 }

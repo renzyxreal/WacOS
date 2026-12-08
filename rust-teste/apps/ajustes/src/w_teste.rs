@@ -19,6 +19,7 @@ pub fn rodar(out: &str) -> i32 {
     let mut falhas = 0;
     // Night Shift
     if let Some(antes) = wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data") {
+        let settings_antes = wc::binary(HKEY_CURRENT_USER, win_nightlight_lib::SETTINGS_KEY_PATH, "Data");
         let ligada = crate::w_tela::luz_noturna();
         r += &format!("luz noturna antes: {ligada:?} ({} bytes)\n", antes.len());
         let quer = !ligada.unwrap_or(false);
@@ -29,13 +30,11 @@ pub fn rodar(out: &str) -> i32 {
         if depois != Some(quer) {
             falhas += 1;
         }
-        // devolver os bytes antigos não basta: o carimbo de hora antigo o Windows ignora e a luz continuava ligada.
-        // Volta o estado lido com um carimbo novo; fora o carimbo (bytes 10 a 14), o blob fica igual ao de antes
         let volta = crate::w_tela::set_luz_noturna(ligada.unwrap_or(false));
         std::thread::sleep(std::time::Duration::from_secs(1));
         let agora = wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data").unwrap_or_default();
-        let igual = agora.len() == antes.len() && agora.iter().zip(antes.iter()).enumerate().all(|(i, (a, b))| (10..15).contains(&i) || a == b);
-        r += &format!("  devolvido: gravou={volta} igual fora o carimbo={igual} estado={:?}\n", crate::w_tela::luz_noturna());
+        let igual = wc::binary(HKEY_CURRENT_USER, win_nightlight_lib::SETTINGS_KEY_PATH, "Data") == settings_antes;
+        r += &format!("  devolvido: gravou={volta} ajustes preservados={igual} estado={:?} bytes={}\n", crate::w_tela::luz_noturna(), agora.len());
         if !igual {
             falhas += 1;
         }
