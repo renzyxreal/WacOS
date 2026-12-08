@@ -22,6 +22,7 @@ use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::Media::MediaFoundation::*;
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::GetCurrentProcessId;
@@ -35,9 +36,10 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::windows::UI::Color;
 use comum::*;
 
-use crate::{anim, apps, backdrop, dica, liquid, log, shell, ui};
+use crate::{anim, apps, backdrop, dica, liquid, log, shell, ui, quicklook_text};
 
 const WM_QL_READY: u32 = WM_APP + 91;
+const WM_QL_TEXT: u32 = WM_APP + 142;
 /// quadro da animação de abrir e fechar (relógio da tela)
 const WM_QL_FRAME: u32 = WM_APP + 141;
 /// evento do MFPlay (vídeo/música pronto, terminou, erro)
@@ -67,6 +69,10 @@ struct S {
     bmp_rt: usize,
     gen: i32,
     loading: bool,
+    live: quicklook_text::LiveText,
+    live_r: RectF,
+    copy_r: RectF,
+    preview_only: bool,
     hover_close: bool,
     hover_open: bool,
     tf_title: Option<IDWriteTextFormat>,
@@ -419,7 +425,7 @@ fn keep_top() {
     let want = want_top();
     // como no Mac: saiu do Finder (outro app na frente), o Quick Look fecha. Duas leituras seguidas (0,6 s)
     unsafe {
-        if !want && !GetForegroundWindow().0.is_null() {
+        if !want && !st.preview_only && !GetForegroundWindow().0.is_null() {
             st.away += 1;
             if st.away >= 2 {
                 st.away = 0;
@@ -787,6 +793,125 @@ fn load_info(p: &str) {
         st.date = format!("{}{}", tr("Modificado: "), date_text(&fa.ftLastWriteTime));
     }
 }
+struct TextReady {
+    gen: i32,
+    revision: u64,
+    words: Option<Vec<quicklook_text::Word>>,
+}
+
+fn live_available() -> bool {
+    let st = s();
+    !st.is_icon && !st.media && !st.handler && !st.loading && !st.px.is_empty()
+        && [".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".webp", ".heic", ".heif", ".avif", ".tif", ".tiff", ".jxr", ".wdp", ".ico", ".dds", ".svg"].contains(&lower_ext(&st.path).as_str())
+}
+
+fn toggle_live() {
+    let st = s();
+    st.live.active = !st.live.active;
+    st.live.anchor = None;
+    if !st.live.active || st.live.busy || (st.live.complete && !st.live.failed) {
+        return;
+    }
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    if BUSY.swap(true, Ordering::AcqRel) {
+        st.live.failed = true;
+        return;
+    }
+    st.live.busy = true;
+    st.live.failed = false;
+    let (gen, revision, hwnd) = (st.gen, st.live.revision, st.wnd.0 as isize);
+    let (pixels, width, height) = (st.px.clone(), st.iw, st.ih);
+    std::thread::spawn(move || {
+        let words = match quicklook_text::recognize(pixels, width, height) {
+            Ok(words) => Some(words),
+            Err(error) => {
+                log!("quick look: Live Text failed (0x{:08X})", error.code().0 as u32);
+                None
+            }
+        };
+        BUSY.store(false, Ordering::Release);
+        let result = Box::into_raw(Box::new(TextReady { gen, revision, words }));
+        unsafe {
+            if PostMessageW(HWND(hwnd as *mut _), WM_QL_TEXT, WPARAM(0), LPARAM(result as isize)).is_err() {
+                drop(Box::from_raw(result));
+            }
+        }
+    });
+}
+
+fn live_hit(x: f32, y: f32, nearest: bool) -> Option<usize> {
+    let st = s();
+    if !st.live.active || st.iw == 0 || st.ih == 0 {
+        return None;
+    }
+    if !nearest && !inr(&st.body_r, x, y) {
+        return None;
+    }
+    let image = photo_rect(st.body_r, st.iw, st.ih, st.body_fill);
+    st.live.hit((x - image.left) / (image.right - image.left), (y - image.top) / (image.bottom - image.top), nearest)
+}
+
+fn copy_live() {
+    let st = s();
+    let text = st.live.text();
+    if !text.is_empty() {
+        clipboard_set_text(st.wnd, &text);
+    }
+}
+
+unsafe fn draw_live(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, body: RectF) {
+    let st = s();
+    st.live_r = RectF::default();
+    st.copy_r = RectF::default();
+    if !live_available() {
+        return;
+    }
+    if st.live.active {
+        let image = photo_rect(body, st.iw, st.ih, st.body_fill);
+        for (index, word) in st.live.words.iter().enumerate() {
+            let bounds = word.bounds;
+            let r = rf(
+                image.left + bounds.left * (image.right - image.left),
+                image.top + bounds.top * (image.bottom - image.top),
+                image.left + bounds.right * (image.right - image.left),
+                image.top + bounds.bottom * (image.bottom - image.top),
+            );
+            br.SetColor(&col(0.15, 0.55, 1.0, if st.live.selected(index) { 0.50 } else { 0.12 }));
+            rt.FillRectangle(&r, br);
+            br.SetColor(&col(0.10, 0.45, 0.95, 0.65));
+            rt.DrawRectangle(&r, br, 0.7, None);
+        }
+    }
+    let label = if !st.live.active {
+        "Live Text"
+    } else if st.live.busy {
+        "Recognizing…"
+    } else if st.live.failed {
+        "Text unavailable"
+    } else if st.live.complete && st.live.words.is_empty() {
+        "No text found"
+    } else {
+        "Live Text ✓"
+    };
+    let font = fmt(12.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+    let width = ui::text_width(&font, label) + 24.0;
+    st.live_r = rf(body.right - width - 12.0, body.bottom - 38.0, body.right - 12.0, body.bottom - 10.0);
+    let draw_button = |r: RectF, text_: &str| {
+        br.SetColor(&col(0.08, 0.09, 0.12, 0.92));
+        rt.FillRoundedRectangle(&rr(r, 8.0, 8.0), br);
+        br.SetColor(&col(1.0, 1.0, 1.0, 0.96));
+        text(rt, text_, &font, r, br, false);
+    };
+    draw_button(st.live_r, label);
+    if st.live.active && st.live.selection.is_some() {
+        let label = tr("Copiar");
+        let width = ui::text_width(&font, &label) + 24.0;
+        st.copy_r = rf(st.live_r.left - width - 8.0, st.live_r.top, st.live_r.left - 8.0, st.live_r.bottom);
+        draw_button(st.copy_r, &label);
+    }
+}
+
 fn bitmap_for(rt: &ID2D1RenderTarget) {
     let st = s();
     let key = rt.as_raw() as usize;
@@ -1005,6 +1130,7 @@ unsafe fn draw_golden(rt: &ID2D1RenderTarget, ww: f32, hh: f32, dark: bool, glas
         st.body_fill = !st.full;
         let r = photo_rect(body, st.iw, st.ih, !st.full);
         rt.DrawBitmap(&b, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        draw_live(rt, &br, body);
     }
     if clip.is_some() {
         rt.PopLayer();
@@ -1282,6 +1408,7 @@ fn paint_at(wr: RECT) {
                     st.body_r = body;
                     st.body_fill = false;
                     rt.DrawBitmap(&b, Some(&photo_rect(body, st.iw, st.ih, false)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    draw_live(&rt, &br, body);
                 } else {
                     br.SetColor(&col(1.0, 1.0, 1.0, 0.55));
                     let t = tr(if st.loading { "Carregando…" } else { "Sem prévia" });
@@ -1336,6 +1463,7 @@ fn paint_at(wr: RECT) {
                 st.body_r = body;
                 st.body_fill = false;
                 rt.DrawBitmap(&b, Some(&photo_rect(body, st.iw, st.ih, false)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    draw_live(&rt, &br, body);
             } else {
                 br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) });
                 let t = tr(if st.loading { "Carregando…" } else { "Sem prévia" });
@@ -1436,6 +1564,9 @@ fn load(path: &str) {
     handler_stop();
     zoom_reset();
     dica::esconde();
+    s().live.reset();
+    s().live_r = RectF::default();
+    s().copy_r = RectF::default();
     let st = s();
     st.path = path.to_string();
     st.name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_string();
@@ -1787,6 +1918,7 @@ fn any_hover() -> bool {
 }
 fn rotate_left() {
     let st = s();
+    st.live.reset();
     let (iw, ih) = (st.iw as usize, st.ih as usize);
     let mut o = vec![0u8; st.px.len()];
     for y in 0..ih {
@@ -1802,6 +1934,32 @@ fn rotate_left() {
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     match m {
+        WM_QL_TEXT => {
+            let result = Box::from_raw(l.0 as *mut TextReady);
+            if result.gen == st.gen && result.revision == st.live.revision {
+                st.live.busy = false;
+                st.live.complete = true;
+                st.live.failed = result.words.is_none();
+                st.live.words = result.words.unwrap_or_default();
+                st.live.selection = None;
+                paint();
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            close();
+            LRESULT(0)
+        }
+        WM_SETCURSOR if st.live.active => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(h, &mut p);
+            if live_hit(p.x as f32 / sc(), p.y as f32 / sc(), false).is_some() {
+                SetCursor(LoadCursorW(None, IDC_IBEAM).unwrap_or_default());
+                return LRESULT(1);
+            }
+            DefWindowProcW(h, m, w_, l)
+        }
         WM_QL_MEDIA => {
             let Some(mp) = st.mp.clone() else { return LRESULT(0) };
             if w_.0 == 1 && l.0 == 0 {
@@ -1843,6 +2001,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_TIMER => {
             match w_.0 {
+                99 if st.preview_only && !is_open() => PostQuitMessage(0),
                 7 => {
                     if st.media {
                         paint_ctl();
@@ -1930,6 +2089,33 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             dica::esconde();
             let k = sc();
             let (x, y) = (get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
+            if live_available() && inr(&st.live_r, x, y) {
+                toggle_live();
+                paint();
+                return LRESULT(0);
+            }
+            if st.live.active && inr(&st.copy_r, x, y) {
+                copy_live();
+                return LRESULT(0);
+            }
+            if let Some(index) = live_hit(x, y, false) {
+                let anchor = if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                    st.live.selection.map_or(index, |range| range.0)
+                } else { index };
+                st.live.anchor = Some(anchor);
+                st.live.selection = Some((anchor, index));
+                SetCapture(h);
+                let _ = SetForegroundWindow(h);
+                paint();
+                return LRESULT(0);
+            }
+            if st.live.active && inr(&st.body_r, x, y) {
+                st.live.selection = None;
+                if st.zoom <= 1.001 {
+                    paint();
+                    return LRESULT(0);
+                }
+            }
             // foto ampliada: arrastar move a foto
             if zoomable() && st.zoom > 1.001 && inr(&st.body_r, x, y) {
                 let _ = GetCursorPos(&mut st.pan_from);
@@ -1950,11 +2136,21 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            st.live.anchor = None;
             st.dragging = false;
             st.panning = false;
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if let Some(anchor) = st.live.anchor {
+                let x = get_x_lparam(l) as f32 / sc();
+                let y = get_y_lparam(l) as f32 / sc();
+                if let Some(index) = live_hit(x, y, true) {
+                    st.live.selection = Some((anchor, index));
+                    paint();
+                }
+                return LRESULT(0);
+            }
             if st.panning {
                 let mut p = POINT::default();
                 let _ = GetCursorPos(&mut p);
@@ -2004,6 +2200,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            if st.live.anchor.take().is_some() {
+                let _ = ReleaseCapture();
+                return LRESULT(0);
+            }
             if st.panning {
                 st.panning = false;
                 let _ = ReleaseCapture();
@@ -2041,6 +2241,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_KEYDOWN => {
             let vk = VIRTUAL_KEY(w_.0 as u16);
+            if st.live.active && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                if w_.0 == 'C' as usize {
+                    copy_live();
+                    return LRESULT(0);
+                }
+                if w_.0 == 'A' as usize && !st.live.words.is_empty() {
+                    st.live.selection = Some((0, st.live.words.len() - 1));
+                    paint();
+                    return LRESULT(0);
+                }
+            }
             if vk == VK_ESCAPE && st.full {
                 st.full = false;
                 zoom_reset();
@@ -2116,7 +2327,8 @@ fn ensure() -> bool {
     unsafe {
         let Ok(hi) = GetModuleHandleW(None) else { return false };
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi.into(), lpszClassName: w!("ShellQuickLook"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
-        st.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, w!("ShellQuickLook"), w!("Quick Look"), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+        let ex = WS_EX_LAYERED | if st.preview_only { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
+        st.wnd = CreateWindowExW(ex, w!("ShellQuickLook"), w!("Quick Look"), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         if st.wnd.0.is_null() {
             return false;
         }
@@ -2169,6 +2381,7 @@ fn close_now() {
         }
     }
     st.full = false;
+    st.live.reset();
     st.gen += 1;
     st.bmp = None;
     st.px.clear();
@@ -2269,4 +2482,40 @@ pub fn foto(tela_w: f32, tela_h: f32, path: &str) {
     let wr = RECT { left: cx - w_ / 2, top: cy - h / 2, right: cx - w_ / 2 + w_, bottom: cy - h / 2 + h };
     st.s.foto_pos = (wr.left as f32, wr.top as f32);
     paint_at(wr);
+}
+
+
+pub fn preview(path: &str) -> i32 {
+    if !std::path::Path::new(path).is_file() {
+        return 1;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        shell::log_abrir(&exe.with_file_name("live-text.log").to_string_lossy());
+    }
+    log!("Live Text preview: initializing");
+    unsafe {
+        let _ = comum::windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(comum::windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if OleInitialize(None).is_err() {
+            return 1;
+        }
+    }
+    shell::load_settings();
+    if !ui::init() {
+        return 1;
+    }
+    s().preview_only = true;
+    toggle(path);
+    if !is_open() {
+        return 1;
+    }
+    unsafe {
+        SetTimer(s().wnd, 99, 100, None);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        OleUninitialize();
+    }
+    0
 }

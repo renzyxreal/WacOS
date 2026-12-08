@@ -61,6 +61,7 @@ mod ponteiro;
 mod principal;
 mod progresso;
 mod quicklook;
+mod quicklook_text;
 mod tray;
 mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod anim;
@@ -124,6 +125,9 @@ fn instala_panico() {
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(path) = args.iter().find_map(|arg| arg.strip_prefix("--quick-look=")) {
+        std::process::exit(quicklook::preview(path));
+    }
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
     }
