@@ -781,6 +781,7 @@ fn close() {
     st.single = false;
 }
 /// alerta na tela (de outro programa ou do próprio Shell)
+pub fn is_open() -> bool { aberto() }
 fn aberto() -> bool {
     !g().target.0.is_null() || g().on_yes.is_some() || g().on_choice.is_some()
 }
@@ -1261,7 +1262,7 @@ fn escolher_em(largo: bool, titulo: &str, texto: &str, sim: &str, nao: &str, ter
     st.yes = sim.into();
     st.no = nao.into();
     st.third = terceiro.into();
-    st.id_third = 7; // três botões (o desenho só olha se há um terceiro)
+    st.id_third = if terceiro.is_empty() { 0 } else { 7 };
     st.single = false;
     st.on_yes = None;
     st.on_choice = Some(f);
@@ -1565,7 +1566,9 @@ unsafe extern "system" fn volta_cb(h: HWND, _: LPARAM) -> BOOL {
     }
     TRUE
 }
-pub fn create(hi: HINSTANCE) -> bool {
+pub fn create(hi: HINSTANCE) -> bool { create_inner(hi, true) }
+pub fn create_local(hi: HINSTANCE) -> bool { create_inner(hi, false) }
+fn create_inner(hi: HINSTANCE, watch: bool) -> bool {
     let st = g();
     unsafe {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: w!("ShellAlerta"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
@@ -1575,7 +1578,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         if st.wnd.0.is_null() || st.back.0.is_null() {
             return false;
         }
-        let _ = EnumWindows(Some(volta_cb), LPARAM(0));
+        if watch { let _ = EnumWindows(Some(volta_cb), LPARAM(0)); }
         st.glass = backdrop::attach(st.back);
         let corner: u32 = if st.glass { 1 } else { 2 };
         if !st.glass {
@@ -1595,7 +1598,7 @@ pub fn create(hi: HINSTANCE) -> bool {
             let _ = u2.SetConnectionTimeout(500);
             let _ = u2.SetTransactionTimeout(1000);
         }
-        st.hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        if watch { st.hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()); }
     }
     true
 }

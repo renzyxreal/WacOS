@@ -1997,3 +1997,5 @@
 { L"PIN…", L"PIN…" },
 { L"Coloque o dispositivo no modo de emparelhamento.", L"Put your device in pairing mode." },
 { L"Esquecer", L"Forget" },
+{ L"Digite o PIN do dispositivo:", L"Enter the device PIN:" },
+{ L"Emparelhando…", L"Pairing…" },

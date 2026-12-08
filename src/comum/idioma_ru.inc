@@ -1983,3 +1983,5 @@
 { L"PIN…", L"PIN…" },
 { L"Coloque o dispositivo no modo de emparelhamento.", L"Переведите устройство в режим сопряжения." },
 { L"Esquecer", L"Забыть устройство" },
+{ L"Digite o PIN do dispositivo:", L"Введите PIN устройства:" },
+{ L"Emparelhando…", L"Сопряжение…" },
