@@ -663,7 +663,13 @@ unsafe extern "system" fn undo_cb(h: HWND, l: LPARAM) -> BOOL {
 }
 unsafe extern "system" fn undo_send_cb(h: HWND, l: LPARAM) -> BOOL {
     if !GetPropW(h, w!("MacJanela")).is_invalid() || !GetPropW(h, w!("MacJanelaLeve")).is_invalid() {
-        let _ = SendMessageTimeoutW(h, l.0 as u32, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
+        let r = SendMessageTimeoutW(h, l.0 as u32, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
+        // um programa ocupado não respondia a tempo e ficava com os botões do Mac depois de o WacOS fechar: o pedido fica
+        // na fila dele (a DLL continua carregada lá) e é atendido quando ele voltar
+        if r.0 == 0 {
+            let _ = PostMessageW(h, l.0 as u32, WPARAM(0), LPARAM(0));
+            log!("janelas: uma janela não respondeu ao desfazer a barra: pedido deixado na fila dela");
+        }
     }
     TRUE
 }
