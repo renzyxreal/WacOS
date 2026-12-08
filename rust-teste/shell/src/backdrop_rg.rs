@@ -111,6 +111,8 @@ pub mod rg {
     /// áreas das peças de vidro (coordenadas da tela principal), copiadas para a thread da captura: um quadro novo cuja
     /// parte alterada não passa atrás de nenhuma peça não remonta nada
     static AREAS_SNAP: Mutex<Vec<RECT>> = Mutex::new(Vec::new());
+    /// as áreas das peças coladas na mesa: só o quadro novo da mesa interessa a elas
+    static AREAS_MESA: Mutex<Vec<RECT>> = Mutex::new(Vec::new());
     static ST_FRAME_BY: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
     static READY: Mutex<Vec<(isize, Option<Arc<WinCap>>)>> = Mutex::new(Vec::new());
 
@@ -189,6 +191,14 @@ pub mod rg {
         tex: Option<ID3D11Texture2D>,
         screen: Option<ID2D1Bitmap1>,
         target: Option<ID2D1Bitmap1>,
+        /// o fundo das peças coladas na mesa (os widgets): sem as janelas dos apps. Antes cada quadro do app que cobria
+        /// os widgets redesenhava todos eles
+        screen_mesa: Option<ID2D1Bitmap1>,
+        target_mesa: Option<ID2D1Bitmap1>,
+        composed_mesa: Vec<RECT>,
+        dirty_mesa: Vec<RECT>,
+        /// com o que o fundo da mesa foi montado: o papel de parede, as capturas da mesa e o lugar das peças
+        chave_mesa: Vec<(usize, RECT)>,
         tex_w: u32,
         tex_h: u32,
         mon: RECT,
@@ -586,7 +596,10 @@ pub mod rg {
                             }
                             let m = *MON.lock().unwrap();
                             let (ox, oy) = (wr.left - m.left, wr.top - m.top);
-                            let areas = AREAS_SNAP.lock().unwrap();
+                            let mut areas = AREAS_SNAP.lock().unwrap().clone();
+                            if c.mesa {
+                                areas.extend(AREAS_MESA.lock().unwrap().iter());
+                            }
                             touches = areas.is_empty(); // ainda sem montagem: não sabe as áreas, monta
                             'fora: for i in 0..dr.Size().unwrap_or(0) {
                                 let Ok(r) = dr.GetAt(i) else { continue };
@@ -704,13 +717,14 @@ pub mod rg {
             c.3
         }
     }
-    /// Área do fundo que as peças usam (coordenadas da tela principal): cada janela de vidro mais a margem
-    fn glass_areas() -> Vec<RECT> {
+    /// Área do fundo que as peças usam (coordenadas da tela principal): cada janela de vidro
+    /// mais a margem; `mesa`: só as coladas na mesa, ou só as outras
+    fn glass_areas(mesa: bool) -> Vec<RECT> {
         let r_ = rg();
         let all = RECT { left: 0, top: 0, right: r_.tex_w as i32, bottom: r_.tex_h as i32 };
         let mut v: Vec<RECT> = Vec::new();
         for e in st().entries.values() {
-            if !e.real || !unsafe { IsWindowVisible(e.hwnd).as_bool() } || covered_by_fullscreen(e.hwnd) {
+            if e.mesa != mesa || !e.real || !unsafe { IsWindowVisible(e.hwnd).as_bool() } || covered_by_fullscreen(e.hwnd) {
                 continue;
             }
             let r = offset(win_rect(e.hwnd), -r_.mon.left, -r_.mon.top);
@@ -728,12 +742,12 @@ pub mod rg {
         areas.iter().any(|a| inter(r, a) == Some(*r))
     }
     /// a peça está numa parte do fundo que já foi montada?
-    fn composed(h: HWND) -> bool {
+    fn composed(h: HWND, mesa: bool) -> bool {
         let r_ = rg();
         let all = RECT { left: 0, top: 0, right: r_.tex_w as i32, bottom: r_.tex_h as i32 };
         match inter(&offset(win_rect(h), -r_.mon.left, -r_.mon.top), &all) {
             None => true,
-            Some(r) => inside(&r, &r_.composed),
+            Some(r) => inside(&r, if mesa { &r_.composed_mesa } else { &r_.composed }),
         }
     }
 
@@ -850,7 +864,7 @@ pub mod rg {
                 BOOL::from(!mesa) // a mesa é a última
             }
             unsafe {
-                let mut cx = Cx { out: Vec::new(), me: GetCurrentProcessId(), covered: CreateRectRgn(0, 0, 0, 0), tmp: CreateRectRgn(0, 0, 0, 0), after_mesa: false, areas: glass_areas(), mon: r.mon };
+                let mut cx = Cx { out: Vec::new(), me: GetCurrentProcessId(), covered: CreateRectRgn(0, 0, 0, 0), tmp: CreateRectRgn(0, 0, 0, 0), after_mesa: false, areas: glass_areas(false), mon: r.mon };
                 let _ = EnumWindows(Some(cb), LPARAM(&mut cx as *mut _ as isize));
                 let _ = DeleteObject(cx.covered);
                 let _ = DeleteObject(cx.tmp);
@@ -984,26 +998,65 @@ pub mod rg {
     /// Monta o fundo em tex: o papel de parede, a mesa e as janelas na ordem (só na área das peças)
     /// muda a cada montagem do fundo (e quando a tela montada é recriada): o desenho de uma peça só muda com ela
     static MONTAGEM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    /// uma textura do tamanho da tela: (textura, para ler, para desenhar)
+    fn cria_fundo(r: &Rg) -> Result<(ID3D11Texture2D, ID2D1Bitmap1, ID2D1Bitmap1)> {
+        let (Some(d3d), Some(util)) = (r.d3d.as_ref(), r.util.as_ref()) else { return Err(Error::from(E_FAIL)) };
+        let nd = D3D11_TEXTURE2D_DESC {
+            Width: r.tex_w,
+            Height: r.tex_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let mut tex: Option<ID3D11Texture2D> = None;
+            d3d.CreateTexture2D(&nd, None, Some(&mut tex))?;
+            let tex = tex.ok_or(Error::from(E_FAIL))?;
+            let sf: IDXGISurface = tex.cast()?;
+            let mk = |opt, alpha| D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: opt, colorContext: std::mem::ManuallyDrop::new(None) };
+            let ler = util.CreateBitmapFromDxgiSurface(&sf, Some(&mk(D2D1_BITMAP_OPTIONS_NONE, D2D1_ALPHA_MODE_IGNORE)))?;
+            let desenhar = util.CreateBitmapFromDxgiSurface(&sf, Some(&mk(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED)))?;
+            Ok((tex, ler, desenhar))
+        }
+    }
+    fn chave_da_mesa(r: &Rg) -> Vec<(usize, RECT)> {
+        let mut v: Vec<(usize, RECT)> = st().entries.values().filter(|e| e.mesa && e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() } && !covered_by_fullscreen(e.hwnd)).map(|e| (e.hwnd.0 as usize, win_rect(e.hwnd))).collect();
+        v.sort_by_key(|x| x.0);
+        v.extend(r.caps.iter().filter(|c| c.mesa).map(|c| (Arc::as_ptr(c) as usize, bounds(c.hwnd()))));
+        v.push((r.papel_key + r.finge_mesa_preta as usize, r.papel_tela));
+        v
+    }
     fn compose() {
         MONTAGEM.fetch_add(1, Ordering::SeqCst);
         let r = rg();
         let (Some(target), Some(util)) = (r.target.clone(), r.util.clone()) else { return };
-        let areas = glass_areas();
+        let areas = glass_areas(false);
+        let areas_mesa = glass_areas(true);
         r.composed = areas.clone();
+        r.composed_mesa = areas_mesa.clone();
+        r.dirty_mesa.clear();
+        if areas_mesa.is_empty() {
+            r.chave_mesa.clear(); // ninguém usa (tela cheia, widgets desligados): na volta monta de novo
+        }
         *AREAS_SNAP.lock().unwrap() = areas.clone();
+        *AREAS_MESA.lock().unwrap() = areas_mesa.clone();
         let mon = r.mon;
         for c in &r.caps {
             // quem está atrás de alguma peça: só o quadro novo dessas monta o fundo de novo
             let b = offset(bounds(c.hwnd()), -mon.left, -mon.top);
-            c.relevant.store(areas.iter().any(|a| inter(&b, a).is_some()), Ordering::Relaxed);
+            c.relevant.store(areas.iter().any(|a| inter(&b, a).is_some()) || (c.mesa && areas_mesa.iter().any(|a| inter(&b, a).is_some())), Ordering::Relaxed);
         }
-        if areas.is_empty() {
+        if areas.is_empty() && areas_mesa.is_empty() {
             return;
         }
         let toca = |c: &WinCap, area: &RECT| inter(&offset(bounds(c.hwnd()), -mon.left, -mon.top), area).is_some();
         if !ALL_DIRTY.load(Ordering::SeqCst) {
             // só quadros novos de janelas longe das peças: nada a montar
-            let any = r.caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && areas.iter().any(|a| toca(c, a)));
+            let any = r.caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && (areas.iter().any(|a| toca(c, a)) || (c.mesa && !areas_mesa.is_empty())));
             if !any {
                 for c in &r.caps {
                     c.fresh.store(false, Ordering::Relaxed);
@@ -1018,15 +1071,40 @@ pub mod rg {
         let mut keep = 0usize;
         let all = ALL_DIRTY.swap(false, Ordering::SeqCst);
         r.last_dirty.clear();
-        let hr = unsafe {
-            util.SetTarget(&target);
+        if all {
+            for c in &caps {
+                *c.rect.lock().unwrap() = win_rect(c.hwnd()); // também as que nenhuma área desenha
+            }
+        }
+        // o fundo da mesa só é montado quando a mesa ou uma das peças dela mudou, não quando um app muda
+        let chave = chave_da_mesa(r);
+        let mut passos = vec![(target, areas, false)];
+        if !areas_mesa.is_empty() && (chave != r.chave_mesa || caps.iter().any(|c| c.mesa && c.fresh.load(Ordering::Relaxed))) {
+            if r.target_mesa.is_none() {
+                if let Ok((_, ler, desenhar)) = cria_fundo(r) {
+                    (r.screen_mesa, r.target_mesa) = (Some(ler), Some(desenhar));
+                }
+            }
+            if let Some(t) = r.target_mesa.clone() {
+                r.chave_mesa = chave;
+                r.dirty_mesa = areas_mesa.clone();
+                passos.push((t, areas_mesa, true));
+            }
+        }
+        let mut hr: Result<()> = Ok(());
+        for (target, areas, so_mesa) in &passos {
+            let so_mesa = *so_mesa;
+            let um = unsafe {
+            util.SetTarget(target);
             util.BeginDraw();
             util.SetTransform(&mat::ident());
-            for area in &areas {
-                if !all && !caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && toca(c, area)) {
+            for area in areas {
+                if !all && !so_mesa && !caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && toca(c, area)) {
                     continue; // só quadro novo: esta área só se alguma janela atrás dela mudou
                 }
-                r.last_dirty.push(*area);
+                if !so_mesa {
+                    r.last_dirty.push(*area);
+                }
                 util.PushAxisAlignedClip(&rf(area.left as f32, area.top as f32, area.right as f32, area.bottom as f32), D2D1_ANTIALIAS_MODE_ALIASED);
                 util.Clear(Some(&col(0.0, 0.0, 0.0, 1.0)));
                 if let Some(p) = &r.papel {
@@ -1035,6 +1113,9 @@ pub mod rg {
                     util.DrawBitmap(p, Some(&rf(x, y, x + sz.width as f32, y + sz.height as f32)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
                 }
                 for (i, c) in caps.iter().enumerate() {
+                    if so_mesa && !c.mesa {
+                        continue;
+                    }
                     let Some(frame) = locks[i].frame.as_ref() else { continue };
                     if !toca(c, area) {
                         *c.rect.lock().unwrap() = win_rect(c.hwnd()); // janela fora da área das peças
@@ -1074,13 +1155,15 @@ pub mod rg {
                 }
                 util.PopAxisAlignedClip();
             }
-            for c in &caps {
-                c.fresh.store(false, Ordering::Relaxed);
-            }
-            let hr = util.EndDraw(None, None);
+            let um = util.EndDraw(None, None);
             util.SetTarget(None);
-            hr
-        };
+            um
+            };
+            hr = hr.and(um);
+        }
+        for c in &caps {
+            c.fresh.store(false, Ordering::Relaxed);
+        }
         drop(locks);
         {
             // nenhuma janela entregou quadro (captura recusada: VM, área remota, política): o fundo ficaria PRETO. Depois
@@ -1200,7 +1283,7 @@ pub mod rg {
             refresh_windows();
         }
         // uma peça apareceu ou cresceu para fora da área montada
-        if glass_areas().iter().any(|a| !inside(a, &r.composed)) {
+        if glass_areas(false).iter().any(|a| !inside(a, &r.composed)) || glass_areas(true).iter().any(|a| !inside(a, &r.composed_mesa)) {
             CAP_DIRTY.store(true, Ordering::SeqCst);
             ALL_DIRTY.store(true, Ordering::SeqCst);
         }
@@ -1225,12 +1308,12 @@ pub mod rg {
             ST_COMPOSES.fetch_add(1, Ordering::Relaxed);
             crate::ui::diag::trecho("vidro real: montagem", compose);
             let mon = r.mon;
-            let dirty = r.last_dirty.clone();
+            let (dirty, dirty_mesa) = (r.last_dirty.clone(), r.dirty_mesa.clone());
             let ks: Vec<isize> = st().entries.iter().filter(|(_, e)| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() }).map(|(k, _)| *k).collect();
             for k in ks {
                 let Some(e) = st().entries.get_mut(&k) else { continue };
                 let wr = offset(win_rect(e.hwnd), -mon.left, -mon.top);
-                if dirty.iter().any(|a| inter(&wr, a).is_some()) {
+                if if e.mesa { &dirty_mesa } else { &dirty }.iter().any(|a| inter(&wr, a).is_some()) {
                     r.busy = false; // redraw pode pedir uma montagem nova: aqui não
                     r.busy = true;
                     redraw(e); // o fundo atrás desta peça mudou
@@ -1348,28 +1431,13 @@ pub mod rg {
                 *MON.lock().unwrap() = r.mon;
                 r.tex_w = (r.mon.right - r.mon.left) as u32;
                 r.tex_h = (r.mon.bottom - r.mon.top) as u32;
-                let nd = D3D11_TEXTURE2D_DESC {
-                    Width: r.tex_w,
-                    Height: r.tex_h,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-                    ..Default::default()
-                };
-                let mut tex: Option<ID3D11Texture2D> = None;
-                r.d3d.as_ref().unwrap().CreateTexture2D(&nd, None, Some(&mut tex))?;
-                let tex = tex.ok_or(Error::from(E_FAIL))?;
-                let sf: IDXGISurface = tex.cast()?;
-                let util = r.util.as_ref().unwrap();
-                let mk = |opt, alpha| D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: opt, colorContext: std::mem::ManuallyDrop::new(None) };
                 MONTAGEM.fetch_add(1, Ordering::SeqCst);
-                r.screen = Some(util.CreateBitmapFromDxgiSurface(&sf, Some(&mk(D2D1_BITMAP_OPTIONS_NONE, D2D1_ALPHA_MODE_IGNORE)))?);
-                r.target = Some(util.CreateBitmapFromDxgiSurface(&sf, Some(&mk(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED)))?);
-                r.tex = Some(tex);
             }
+            let (tex, ler, desenhar) = cria_fundo(r)?;
+            (r.tex, r.screen, r.target) = (Some(tex), Some(ler), Some(desenhar));
+            // o da mesa nasce de novo, do tamanho certo, quando algum widget precisar
+            (r.screen_mesa, r.target_mesa) = (None, None);
+            r.chave_mesa.clear();
             Ok(())
         })();
         match res {
@@ -1725,11 +1793,14 @@ pub mod rg {
             return; // atrás do app em tela cheia: ninguém vê; redesenha quando ele sair
         }
         // peça nova ou que se mexeu para fora da área montada: monta o fundo de novo (a montagem redesenha todas)
-        if !r.busy && unsafe { IsWindowVisible(e.hwnd).as_bool() } && !composed(e.hwnd) {
+        if !r.busy && unsafe { IsWindowVisible(e.hwnd).as_bool() } && !composed(e.hwnd, e.mesa) {
             CAP_DIRTY.store(true, Ordering::SeqCst);
             ALL_DIRTY.store(true, Ordering::SeqCst);
             poll(true);
             return;
+        }
+        if e.mesa && r.screen_mesa.is_none() {
+            return; // o fundo da mesa ainda não foi montado: a montagem redesenha
         }
         let wr = win_rect(e.hwnd);
         e.last_rect = wr;
@@ -1739,6 +1810,10 @@ pub mod rg {
         let Ok(si) = e.surf.as_ref().unwrap().cast::<ICompositionDrawingSurfaceInterop>() else { return };
         let mut off = POINT::default();
         let Ok(dc) = (unsafe { si.BeginDraw::<ID2D1DeviceContext>(None, &mut off) }) else { return };
+        // o draw_piece lê o r.screen
+        if e.mesa {
+            std::mem::swap(&mut r.screen, &mut r.screen_mesa);
+        }
         unsafe {
             dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
             let (wx, wy) = ((wr.left - r.mon.left) as f32, (wr.top - r.mon.top) as f32);
@@ -1772,6 +1847,9 @@ pub mod rg {
                 }
             }
             let _ = si.EndDraw();
+        }
+        if e.mesa {
+            std::mem::swap(&mut r.screen, &mut r.screen_mesa);
         }
     }
 

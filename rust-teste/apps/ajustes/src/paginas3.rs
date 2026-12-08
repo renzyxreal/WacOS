@@ -147,6 +147,54 @@ pub fn personalizar_dock() -> Page {
     }))])));
     p
 }
+/// liga e desliga o widget e, ao lado, o tamanho dele (widget.<id>.on e .tam); o Shell segue na hora
+fn widget_row(nome: &str, id: &'static str, on: &'static str, tam: &'static str, tem_grande: bool) -> Row {
+    const T: [&str; 3] = ["p", "m", "g"];
+    let mut r = toggle(nome, move || setting(&format!("widget.{id}.on"), on) != "0", move |v| set_setting(&format!("widget.{id}.on"), if v { "1" } else { "0" }), "");
+    r.options = ["Pequeno", "Médio", "Grande"][..if tem_grande { 3 } else { 2 }].iter().map(|s| s.to_string()).collect();
+    r.get_idx = Some(Rc::new(move || T.iter().position(|t| *t == setting(&format!("widget.{id}.tam"), tam)).unwrap_or(0) as i32));
+    r.set_idx = Some(Rc::new(move |i| set_setting(&format!("widget.{id}.tam"), T[i.clamp(0, 2) as usize])));
+    r
+}
+/// Ajustes > Widgets
+pub fn widgets() -> Page {
+    let mut p = Page::default();
+    if crate::tahoe_on() {
+        // vazio: o "Estilo de ícones e widgets" da Aparência
+        const E: [&str; 4] = ["", "padrao", "transparente", "tingido"];
+        let est = popup("Estilo", &["Igual aos ícones", "Padrão", "Transparente", "Tingido"], || E.iter().position(|e| *e == setting("estilo_widgets", "")).unwrap_or(0) as i32, |i| set_setting("estilo_widgets", E[i.clamp(0, 3) as usize]));
+        p.groups.push(g0(vec![est]));
+    }
+    p.groups.push(g(vec![
+        widget_row("Tempo", "tempo", "1", "m", true),
+        widget_row("Relógio", "relogio", "1", "p", true),
+        widget_row("Calendário", "calendario", "1", "p", true),
+        widget_row("Relógio Mundial", "mundial", "1", "m", true),
+        widget_row("Nascer do Sol", "sol", "1", "p", false),
+        widget_row("Relógio Digital", "digital", "0", "p", true),
+        widget_row("Fase da Lua", "lua", "0", "p", false),
+        widget_row("Notas", "notas", "0", "p", true),
+        widget_row("Tocando Agora", "musica", "0", "m", true),
+        widget_row("Sistema", "sistema", "0", "m", true),
+        widget_row("Bateria", "bateria", "0", "p", true),
+        widget_row("Lembretes", "lembretes", "0", "p", true),
+        widget_row("Hoje", "hoje", "0", "m", true),
+        widget_row("Apps", "apps", "0", "p", true),
+        widget_row("Timers", "timers", "0", "p", false),
+        widget_row("Controles", "controles", "0", "p", false),
+        widget_row("Notícias", "noticias", "0", "g", true),
+        widget_row("Foto", "foto", "0", "p", true),
+    ], "Widgets na Mesa", "Para mudar o tamanho na mesa, puxe o widget por um lado ou por um canto."));
+    p.groups.push(g(vec![
+        flag("Data", "widget.mini_data.on", "0", ""),
+        flag("Disco", "widget.mini_disco.on", "0", ""),
+        flag("Lixeira", "widget.mini_lixeira.on", "0", ""),
+        flag("Sol", "widget.mini_sol.on", "0", ""),
+        flag("Bluetooth", "widget.mini_bluetooth.on", "0", ""),
+        flag("Foto", "widget.mini_foto.on", "0", ""),
+    ], "Mini Widgets", ""));
+    p
+}
 pub fn personalizar_mesa() -> Page {
     let mut p = Page::default();
     let tam = def(slider("Tamanho dos ícones", 16.0, 128.0, || num_setting("mesa_icone_tamanho", 64.0), set_num("mesa_icone_tamanho"), "Pequeno", "Grande"), 64.0);
@@ -165,18 +213,7 @@ pub fn personalizar_mesa() -> Page {
         flag("Discos rígidos", "mesa_discos_internos", "0", ""),
         flag("Discos externos", "mesa_discos_externos", "0", "Pendrives, cartões de memória, HDs externos, CDs e DVDs."),
     ], "Mostrar estes itens na mesa", ""));
-    p.groups.push(g(vec![
-        flag("Tempo", "widget.tempo.on", "1", ""),
-        flag("Relógio", "widget.relogio.on", "1", ""),
-        flag("Calendário", "widget.calendario.on", "1", ""),
-        flag("Relógio Mundial", "widget.mundial.on", "1", ""),
-        flag("Nascer do Sol", "widget.sol.on", "1", ""),
-        flag("Relógio Digital", "widget.digital.on", "0", ""), // novo: desligado por padrão
-        flag("Fase da Lua", "widget.lua.on", "0", ""), // GitLab #17: desligados por padrão
-        flag("Notas", "widget.notas.on", "0", ""),
-        flag("Lembretes", "widget.lembretes.on", "0", ""),
-        flag("Tocando Agora", "widget.musica.on", "0", ""),
-    ], "Widgets na Mesa", ""));
+    p.groups.push(g(vec![link("Widgets", || crate::select_side_id("widgets"), 0, 0)], "", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["mesa_icone_tamanho", "mesa_espaco", "mesa_texto"] {
             set_setting(k, "");
@@ -1454,6 +1491,7 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera", "central"),
         it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
         it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas", "dock"),
+        it("Widgets", 0xF246, C_TEAL, widgets, 1, "widgets mesa relógio tempo calendário notícias tamanho estilo", "widgets"),
         it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
         it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
         it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice", "spotlight"),

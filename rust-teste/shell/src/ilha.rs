@@ -2131,6 +2131,18 @@ fn timer_start(minutes: f64) {
     log!("ilha: timer de {minutes:.0} min");
     update();
 }
+/// o widget de timers: começa o timer; false com a Ilha desligada
+pub fn timer_do_widget(minutes: f64) -> bool {
+    if !s().on {
+        return false;
+    }
+    timer_start(minutes);
+    true
+}
+/// (total, quanto falta) do timer em ms; zero sem nenhum
+pub fn timer_estado() -> (f64, f64) {
+    (s().t_total, if s().on { timer_left() } else { 0.0 })
+}
 fn timer_stop() {
     let st = s();
     st.t_run = false;

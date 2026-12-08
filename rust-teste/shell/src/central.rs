@@ -1423,6 +1423,55 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, r: R
     br.SetColor(&cl);
     dc.DrawText(&w(s), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
+/// processador e memória (widget Sistema): o pacote de símbolos não tem; no peso dos SF Symbols. false: não é daqui
+unsafe fn sym_proprio(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, r: RectF) -> bool {
+    let (cx, cy, hh) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left).min(r.bottom - r.top));
+    let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+    static TRACO: Global<Option<ID2D1StrokeStyle>> = Global::new(None);
+    if TRACO.get().is_none() {
+        *TRACO.get() = ui::d2d().CreateStrokeStyle(&props, None).ok().and_then(|s| s.cast().ok());
+    }
+    let ss = TRACO.get().clone();
+    let wd = hh * 0.08;
+    // coordenadas de -0,5 a 0,5 na caixa do símbolo
+    let p = |x: f32, y: f32| pt(cx + x * hh, cy + y * hh);
+    let caixa = |l: f32, t: f32, r: f32, b: f32, rad: f32| comum::rr(rf(cx + l * hh, cy + t * hh, cx + r * hh, cy + b * hh), rad * hh, rad * hh);
+    let linha = |v: &[(f32, f32)]| {
+        let Ok(g) = ui::d2d().CreatePathGeometry() else { return };
+        let Ok(sk) = g.Open() else { return };
+        sk.BeginFigure(p(v[0].0, v[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+        for q in &v[1..] {
+            sk.AddLine(p(q.0, q.1));
+        }
+        sk.EndFigure(D2D1_FIGURE_END_OPEN);
+        if sk.Close().is_ok() {
+            dc.DrawGeometry(&g, br, wd, ss.as_ref());
+        }
+    };
+    match name {
+        "proprio.cpu" => {
+            dc.DrawRoundedRectangle(&caixa(-0.30, -0.30, 0.30, 0.30, 0.09), br, wd, None);
+            dc.FillRoundedRectangle(&caixa(-0.14, -0.14, 0.14, 0.14, 0.04), br);
+            for q in [-0.16, 0.0, 0.16] {
+                for (a, b) in [(-0.46, -0.36), (0.36, 0.46)] {
+                    linha(&[(q, a), (q, b)]);
+                    linha(&[(a, q), (b, q)]);
+                }
+            }
+        }
+        "proprio.memoria" => {
+            dc.DrawRoundedRectangle(&caixa(-0.48, -0.26, 0.48, 0.18, 0.07), br, wd, None);
+            for q in [-0.28, 0.0, 0.28] {
+                dc.FillRoundedRectangle(&caixa(q - 0.08, -0.14, q + 0.08, 0.06, 0.03), br);
+            }
+            for q in [-0.36, -0.18, 0.0, 0.18, 0.36] {
+                linha(&[(q, 0.24), (q, 0.32)]);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
 pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor) {
     br.SetColor(&cl);
     // Bluetooth e Calculadora: desenhados aqui com a altura e o peso dos símbolos SF (issue #8)
@@ -1448,6 +1497,9 @@ pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nam
             dc.DrawLine(pt(cx + q - arm, cy + q), pt(cx + q + arm, cy + q), br, wd, ss.as_ref());
             dc.DrawLine(pt(cx + hh * 0.30, cy - hh * 0.40), pt(cx - hh * 0.30, cy + hh * 0.40), br, wd, ss.as_ref());
         }
+        return;
+    }
+    if name.starts_with("proprio.") && sym_proprio(dc, br, name, r) {
         return;
     }
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
@@ -2304,7 +2356,7 @@ fn paint_tahoe() {
     }
 }
 /// vidro "clear" da Central do macOS 26, medido na tela (seções 52 e 60): 31 % de um cinza 0,29 por cima do desfoque
-fn tahoe_tint() -> Cor {
+pub(crate) fn tahoe_tint() -> Cor {
     if ui::dark() {
         col(0.29, 0.29, 0.30, 0.31)
     } else {
@@ -4023,6 +4075,20 @@ pub fn ilha_atualiza(w: isize, msg: u32) {
         let inicio = GetTickCount64();
         brilho_lido(ler_brilho(), inicio);
         let _ = PostMessageW(HWND(w as *mut c_void), msg, WPARAM(0), LPARAM(0));
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    });
+}
+/// os rádios, se ainda não foram lidos (o widget Controles); a leitura é numa thread
+pub fn le_radios() {
+    if shell::foto() || !with_st(|s| s.radio.contains(&-2)) {
+        return;
+    }
+    let cw = c().wnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        load_radios(cw);
         if ci.is_ok() {
             CoUninitialize();
         }

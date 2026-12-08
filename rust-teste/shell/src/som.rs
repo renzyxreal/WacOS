@@ -429,6 +429,17 @@ pub fn volume_pedir(v: f32) {
         }
     });
 }
+/// o volume (0 a 1) e o mudo da saída atual, para quem já está numa thread (o widget Controles)
+pub fn volume_agora() -> Option<(f32, bool)> {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let r = endpoint().and_then(|e| Some((e.GetMasterVolumeLevelScalar().ok()?, e.GetMute().ok()?.as_bool())));
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        r
+    }
+}
 fn set_volume(v: f32) {
     let st = s();
     let v = v.clamp(0.0, 1.0);

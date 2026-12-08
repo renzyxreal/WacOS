@@ -1478,6 +1478,16 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
                 draw_toggle(c, rr_, on, t, r.enabled);
                 a().hits.push(hit(H::Toggle, rr_, gi_, ri_));
                 right -= if a().tahoe { 50.0 } else { 40.0 };
+                if on && !r.options.is_empty() {
+                    // Widgets: o tamanho, ao lado do botão
+                    let i = r.get_idx.as_ref().map(|g| g()).unwrap_or(0).max(0) as usize;
+                    let v = r.options.get(i).cloned().unwrap_or_default();
+                    let (w_, x) = (text_width(&v, &body), right - 14.0);
+                    draw_up_down(c, x, cy, tx2);
+                    text(c, &v, rf(x - 12.0 - w_, rr_.top, x - 8.0, rr_.bottom), &body, tx2);
+                    a().hits.push(hit(H::Popup, rf(x - 20.0 - w_, rr_.top, x + 10.0, rr_.bottom), gi_, ri_));
+                    right = x - 24.0 - w_;
+                }
             }
             Kind::Popup => {
                 let v = r.value.as_ref().map(|f| f()).unwrap_or_else(|| {
@@ -1864,7 +1874,7 @@ fn draw_sheet(c: &Ctx, pal: &Pal) {
 // ◀ ▶ segmentados, "Mostrar Todos" e a busca em pílula. "Mostrar Todos" é a grade de painéis em faixas por categoria com
 // os ícones do 10.5 (icones\leopard\pref <id>.png); cada painel é um formulário com rótulos alinhados à direita.
 const LEO_CATS: [(&str, &[&str]); 4] = [
-    ("Pessoal", &["aparencia", "fundo", "protetor", "dock", "central", "ilha", "geral", "spotlight"]),
+    ("Pessoal", &["aparencia", "fundo", "protetor", "dock", "widgets", "central", "ilha", "geral", "spotlight"]),
     ("Hardware", &["telas", "som", "energia", "teclado", "mouse", "trackpad", "impressoras", "bluetooth"]),
     ("Internet e Rede", &["rede", "wifi", "contas", "nuvem", "jogos"]),
     ("Sistema", &["usuarios", "privacidade", "senha", "bloqueio", "acessibilidade", "inteligencia", "notificacoes", "foco", "tempo", "experimental"]),
@@ -1959,6 +1969,13 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
                 leo_text(c, &tr(&r.label), rf(col_x + 20.0, cy - 10.0, rr_.right, cy + 10.0), &lf, ink, false);
                 detail(col_x + 20.0);
                 a().hits.push(hit(H::Toggle, rf(col_x - 4.0, rr_.top, rr_.right.min(col_x + 30.0 + text_width(&r.label, &lf)), rr_.top + 26.0), gi_, ri_));
+                if on && !r.options.is_empty() {
+                    let i = r.get_idx.as_ref().map(|g| g()).unwrap_or(0).max(0) as usize;
+                    let b = rf(col_x + 150.0, cy - 10.0, col_x + 250.0, cy + 10.0);
+                    leo_popup_box(c, b, cy);
+                    text(c, r.options.get(i).map_or("", |v| v), rf(b.left + 9.0, b.top, b.right - 23.0, b.bottom), &lf, ink);
+                    a().hits.push(hit(H::Popup, b, gi_, ri_));
+                }
             }
             Kind::Popup => {
                 right_label();

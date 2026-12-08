@@ -2916,6 +2916,7 @@ pub fn hwnd() -> HWND {
 }
 /// volume/mudo (ou, com device, a saída padrão) mudou, ou o menu Som abriu/fechou: redesenha
 pub fn sound_changed(device: bool) {
+    crate::widgets::som_mudou();
     if s().bar.0.is_null() {
         return;
     }

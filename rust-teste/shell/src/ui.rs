@@ -2045,8 +2045,33 @@ pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
 pub fn load_photo(path: &str, max_side: u32) -> Option<Img> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let wf = wz(path);
-        let dec = wic.CreateDecoderFromFilename(pc(&wf), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let dec = wic.CreateDecoderFromFilename(pc(&wz(path)), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        foto_de(&wic, &dec, max_side)
+    }
+}
+/// o mesmo, de um arquivo que está só na memória
+pub fn load_photo_mem(b: &[u8], max_side: u32) -> Option<Img> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let st = wic.CreateStream().ok()?;
+        st.InitializeFromMemory(b).ok()?; // não copia: `b` vive até o fim da função
+        let dec = wic.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        foto_de(&wic, &dec, max_side)
+    }
+}
+/// quando a foto foi tirada (EXIF)
+pub fn foto_tirada_em(path: &str) -> Option<FILETIME> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let dec = wic.CreateDecoderFromFilename(pc(&wz(path)), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let q = dec.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?;
+        let mut v = PROPVARIANT::default();
+        q.GetMetadataByName(w!("System.Photo.DateTaken"), &mut v).ok()?;
+        comum::windows::Win32::System::Com::StructuredStorage::PropVariantToFileTime(&v, comum::windows::Win32::System::Variant::PSTF_UTC).ok()
+    }
+}
+unsafe fn foto_de(wic: &IWICImagingFactory, dec: &IWICBitmapDecoder, max_side: u32) -> Option<Img> {
+    {
         let fr = dec.GetFrame(0).ok()?;
         let (mut fw, mut fh) = (0, 0);
         let _ = fr.GetSize(&mut fw, &mut fh);

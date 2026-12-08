@@ -151,6 +151,7 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("Apple Intelligence e Siri", "copilot fala voz assistente voice speech assistant", "inteligencia"),
     ("Central de Controle", "barra de menus relógio ícones control center menu bar clock tray icons", "central"),
     ("Mesa e Dock", "dock tamanho ampliação ocultar janelas desktop dock size magnification autohide windows", "dock"),
+    ("Widgets", "widgets mesa relógio tempo tamanho estilo desktop widgets size style clock weather", "widgets"),
     ("Telas", "monitor brilho resolução escala night shift display screen brightness resolution scale night", "telas"),
     ("Protetor de Tela", "proteção de tela screen saver screensaver", "protetor"),
     ("Spotlight", "pesquisa busca índice search index", "spotlight"),
