@@ -464,7 +464,7 @@ fn read(dlg: HWND) -> Request {
                     desc = t[..o].trim_end().to_string();
                 }
             }
-            r.types.push((if desc.is_empty() { t.clone() } else { desc }, spec.replace(',', ";")));
+            r.types.push((if desc.is_empty() { t.clone() } else { desc }, crate::file_filter::normalize(&spec)));
         }
         r.ty = cb(CB_GETCURSEL, 0, 0).max(0) as i32;
     }
