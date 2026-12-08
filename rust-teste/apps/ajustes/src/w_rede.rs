@@ -12,7 +12,6 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::NetworkManagement::IpHelper::*;
 use comum::windows::Win32::NetworkManagement::WiFi::*;
 use comum::windows::Win32::Networking::WinSock::*;
-use comum::windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use comum::windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use comum::*;
 
@@ -23,6 +22,8 @@ use crate::{open_uri, rebuild};
 
 #[derive(Clone, Default)]
 pub struct Detalhe {
+    pub id: String,
+    pub prefix: u8,
     pub nome: String,
     pub descricao: String,
     pub up: bool,
@@ -72,6 +73,7 @@ pub fn detalhe_de(nome: &str) -> Option<Detalhe> {
                 continue;
             }
             let mut d = Detalhe { nome: fname, ..Default::default() };
+            d.id = if ad.AdapterName.is_null() { String::new() } else { ad.AdapterName.to_string().unwrap_or_default() };
             d.descricao = if ad.Description.is_null() { String::new() } else { ad.Description.to_string().unwrap_or_default() };
             d.up = ad.OperStatus == comum::windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
             d.wifi = ad.IfType == 71;
@@ -86,6 +88,7 @@ pub fn detalhe_de(nome: &str) -> Option<Detalhe> {
                             d.ipv6.push(t);
                         }
                     } else {
+                        if d.ipv4.is_empty() { d.prefix = (*u).OnLinkPrefixLength; }
                         d.ipv4.push(t);
                     }
                 }
@@ -149,70 +152,75 @@ pub fn detalhe(nome: &str) -> Page {
     lit("Velocidade", velocidade(d.velocidade));
     lit("Hardware", d.descricao.clone());
     p.groups.push(g0(rows));
-    p.groups.push(g(vec![
-        wc::so_windows("IP, DNS e conexão limitada", if d.wifi { "ms-settings:network-wifi" } else { "ms-settings:network-ethernet" }, "Endereço manual, DNS criptografado e conexão limitada (pede administrador)"),
-    ], "", ""));
+    p.groups.push(crate::network_config::group(&d));
     p
 }
 
 // ---- proxy
-const IS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-fn avisa_proxy() {
-    unsafe {
-        let Ok(m) = LoadLibraryW(w!("wininet.dll")) else { return };
-        if let Some(f) = GetProcAddress(m, s!("InternetSetOptionW")) {
-            let set: unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> BOOL = std::mem::transmute(f);
-            let _ = set(std::ptr::null_mut(), 39, std::ptr::null_mut(), 0); // INTERNET_OPTION_SETTINGS_CHANGED
-            let _ = set(std::ptr::null_mut(), 37, std::ptr::null_mut(), 0); // INTERNET_OPTION_REFRESH
+fn proxy_error() {
+    app2d::message_box(&tr("Não foi possível salvar o proxy. Verifique os valores e as políticas do sistema."), &tr("Proxies"), comum::windows::Win32::UI::WindowsAndMessaging::MB_OK | comum::windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR);
+}
+fn save_proxy(config: crate::proxy_config::Config) {
+    if crate::modo_foto() { return; }
+    if !config.valid() { proxy_error(); rebuild(); return; }
+    if wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") && config.save().is_err() { proxy_error(); }
+    rebuild();
+}
+fn proxy_switch(label: &str, flag: u32) -> Row {
+    toggle(label, move || crate::proxy_config::Config::read().map(|c| c.enabled(flag)).unwrap_or(false), move |on| {
+        match crate::proxy_config::Config::read() {
+            Ok(mut config) => { config.enable(flag, on); save_proxy(config); }
+            Err(_) => { proxy_error(); rebuild(); }
         }
-    }
+    }, "")
+}
+fn proxy_field(label: &'static str, help: &'static str, field: u32, current: &str) -> Row {
+    button(label, "Editar…", move || {
+        let Ok(config) = crate::proxy_config::Config::read() else { proxy_error(); return };
+        let text = match field { 2 => config.server, 3 => config.bypass, _ => config.script };
+        crate::ask_text(&tr(label), &tr(help), "OK", false, std::rc::Rc::new(move |text: String| {
+            let Ok(mut config) = crate::proxy_config::Config::read() else { proxy_error(); return };
+            let text = text.trim().to_string();
+            match field {
+                2 => { config.server = text; if config.server.is_empty() { config.enable(crate::proxy_config::MANUAL, false); } }
+                3 => config.bypass = text,
+                _ => { config.script = text; if config.script.is_empty() { config.enable(crate::proxy_config::SCRIPT, false); } }
+            }
+            save_proxy(config);
+        }), &text);
+    }, current)
 }
 fn proxy_on() -> bool {
-    wc::dword_or(HKEY_CURRENT_USER, IS, "ProxyEnable", 0) != 0
+    crate::proxy_config::Config::read().map(|c| c.enabled(crate::proxy_config::MANUAL)).unwrap_or(false)
 }
 pub fn proxies() -> Page {
+    use crate::proxy_config::*;
     let mut p = Page::default();
+    let config = match Config::read() {
+        Ok(config) => config,
+        Err(_) => { p.groups.push(g0(vec![note("Não foi possível ler a configuração do proxy.")])); return p; }
+    };
     p.groups.push(g0(vec![
-        toggle("Proxy da web (HTTP e HTTPS)", proxy_on, |on| {
-            if on && wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default().is_empty() {
-                rebuild();
-                return;
-            }
-            if !wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") {
-                rebuild();
-                return;
-            }
-            wc::set_dword(HKEY_CURRENT_USER, IS, "ProxyEnable", on as u32);
-            avisa_proxy();
-            rebuild();
-        }, ""),
-        button("Servidor do proxy", "Editar…", || {
-            let atual = wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default();
-            crate::ask_text(&tr("Servidor do proxy"), &tr("Endereço e porta, por exemplo 192.168.0.10:8080"), "OK", false, std::rc::Rc::new(|t: String| {
-                let t = t.trim().to_string();
-                if !wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") {
-                    return;
-                }
-                wc::set_sz(HKEY_CURRENT_USER, IS, "ProxyServer", &t);
-                avisa_proxy();
-                rebuild();
-            }), &atual);
-        }, &wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default()),
-        { let mut r = value_s("Não usar o proxy para", &wc::sz(HKEY_CURRENT_USER, IS, "ProxyOverride").unwrap_or_default()); r.literal_value = true; r },
-        { let mut r = value_s("Configuração automática (PAC)", &wc::sz(HKEY_CURRENT_USER, IS, "AutoConfigURL").unwrap_or_default()); r.literal_value = true; r },
+        proxy_switch("Detectar automaticamente", DISCOVER),
+        proxy_switch("Configuração automática (PAC)", SCRIPT),
+        proxy_field("Endereço do script", "URL HTTP ou HTTPS do arquivo PAC", 4, &config.script),
     ]));
-    p.groups.push(g0(vec![wc::so_windows("Detectar automaticamente e script de configuração", "ms-settings:network-proxy", "")]));
+    p.groups.push(g0(vec![
+        proxy_switch("Proxy da web (HTTP e HTTPS)", MANUAL),
+        proxy_field("Servidor do proxy", "Endereço e porta, por exemplo 192.168.0.10:8080", 2, &config.server),
+        proxy_field("Não usar o proxy para", "Separe os endereços com ponto e vírgula; use <local> para nomes locais.", 3, &config.bypass),
+    ]));
     p
 }
 /// o grupo novo da página Rede
 pub fn grupo_rede() -> Group {
     g(vec![
         link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
-        wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
-        wc::so_windows("Compartilhamento de Internet", "ms-settings:network-mobilehotspot", "Hotspot móvel"),
-        wc::so_windows("Uso de Dados", "ms-settings:datausage", ""),
-        wc::so_windows("Discagem e Celular", "ms-settings:network-cellular", ""),
-        wc::so_windows("Configurações de Rede Avançadas", "ms-settings:network-advancedsettings", "Adaptadores, compartilhamento e redefinição de rede (pedem administrador)"),
+        link("Modo Avião", || push_page("Modo Avião", crate::mobile_network::airplane), 0xE709, C_BLUE),
+        link("Compartilhamento de Internet", || push_page("Compartilhamento de Internet", crate::network_panels::hotspot), 0xE701, C_BLUE),
+        link("Uso de Dados", || push_page("Uso de Dados", crate::network_panels::usage), 0xE9D9, C_BLUE),
+        link("Dados celulares", || push_page("Dados celulares", crate::mobile_network::cellular), 0xE870, C_BLUE),
+        link("Adaptadores de Rede", || push_page("Adaptadores de Rede", crate::network_panels::adapters), 0xE839, C_BLUE),
     ], "Mais", "")
 }
 fn ligado(on: bool) -> String {

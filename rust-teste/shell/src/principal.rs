@@ -2728,3 +2728,23 @@ pub fn rodar(args: &[String]) -> i32 {
     }
     0
 }
+
+pub fn replace_running()->Result<()> {
+    unsafe {
+        let Ok(window)=FindWindowW(w!("ShellMensagens"),None) else{return Ok(());};
+        let mut pid=0;GetWindowThreadProcessId(window,Some(&mut pid));
+        if pid==0||pid==GetCurrentProcessId(){return Ok(());}
+        let process=OpenProcess(PROCESS_SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,false,pid)?;
+        let result=(||->Result<()> {
+            let mut path=[0u16;32768];let mut size=path.len() as u32;
+            QueryFullProcessImageNameW(process,PROCESS_NAME_WIN32,PWSTR(path.as_mut_ptr()),&mut size)?;
+            let name=std::path::PathBuf::from(String::from_utf16_lossy(&path[..size as usize]));
+            let name=name.file_name().unwrap_or_default().to_string_lossy();
+            if !name.eq_ignore_ascii_case("WacOSShell.exe")&&!name.eq_ignore_ascii_case("SequoiaShell.exe") {return Err(Error::from_hresult(E_ACCESSDENIED));}
+            PostMessageW(window,WM_HOTKEY,WPARAM(1),LPARAM(0))?;
+            if WaitForSingleObject(process,20000)!=WAIT_OBJECT_0{return Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)));}
+            Ok(())
+        })();
+        let _=CloseHandle(process);result
+    }
+}

@@ -448,6 +448,7 @@ fn layout_cc() -> (Vec<Slot>, f32) {
     layout_cc_for(&layout_ids())
 }
 fn panel_w() -> f32 {
+    if BT_PANEL.load(Ordering::Relaxed) { return PW; }
     if tahoe() {
         T_W
     } else {
@@ -455,6 +456,7 @@ fn panel_w() -> f32 {
     }
 }
 fn panel_h() -> f32 {
+    if BT_PANEL.load(Ordering::Relaxed) { return bt_panel_height(); }
     if tahoe() {
         let (_, h) = layout_cc();
         let base = h + if c().editing { EDIT_ROWS as f32 * (T_CAP + T_G) } else { 0.0 } + T_G + T_EDIT + T_M;
@@ -1226,6 +1228,9 @@ fn read_fast() {
         loop {
             let n = FAST_PEDIDOS.load(Ordering::Relaxed);
             read_fast_agora();
+            if GetTickCount64().saturating_sub(RADIO_READ_AT.load(Ordering::Relaxed)) >= 5000 {
+                load_radios(w);
+            }
             let _ = PostMessageW(HWND(w as *mut c_void), WM_CC_UPDATE, WPARAM(0), LPARAM(0));
             if FAST_PEDIDOS.fetch_sub(n, Ordering::Relaxed) == n {
                 break;
@@ -1238,19 +1243,23 @@ fn read_fast() {
 }
 static RADIOS: Mutex<[Option<Radio>; 2]> = Mutex::new([None, None]);
 /// Wi-Fi/Bluetooth ligados ou não (Windows.Devices.Radios)
+static RADIO_READ_AT: AtomicU64 = AtomicU64::new(0);
 fn load_radios(w: isize) {
+    RADIO_READ_AT.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+    use comum::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
     let r = (|| -> Result<()> {
-        let _ = Radio::RequestAccessAsync()?.get();
         for r in Radio::GetRadiosAsync()?.get()? {
             let k = match r.Kind()? {
                 RadioKind::WiFi => 0,
                 RadioKind::Bluetooth => 1,
                 _ => continue,
             };
+            let on = r.State()? == RadioState::On;
             if RADIOS.lock().unwrap()[k].is_some() {
+                with_st(|s| s.radio[k] = on as i32);
                 continue;
             }
-            let on = r.State()? == RadioState::On;
             with_st(|s| s.radio[k] = on as i32);
             let _ = r.StateChanged(&TypedEventHandler::new(move |s: &Option<Radio>, _| {
                 if let Some(s) = s {
@@ -1266,32 +1275,69 @@ fn load_radios(w: isize) {
         }
         Ok(())
     })();
-    let _ = r;
+    if let Err(e) = &r {
+        log!("Bluetooth radio enumeration: {e}");
+    }
+    let fallback = unsafe {
+        let params = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+        let mut radio = HANDLE::default();
+        if let Ok(find) = BluetoothFindFirstRadio(&params, &mut radio) {
+            let _ = BluetoothFindRadioClose(find);
+            let _ = CloseHandle(radio);
+            let params = BLUETOOTH_DEVICE_SEARCH_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32, fReturnConnected: TRUE, ..Default::default() };
+            let mut info = BLUETOOTH_DEVICE_INFO { dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32, ..Default::default() };
+            if let Ok(find) = BluetoothFindFirstDevice(&params, &mut info) {
+                let _ = BluetoothFindDeviceClose(find);
+                Some(if info.fConnected.as_bool() { 1 } else { -3 })
+            } else { Some(-3) }
+        } else {
+            None
+        }
+    };
     let rs = RADIOS.lock().unwrap();
     with_st(|s| {
         for k in 0..2 {
             if rs[k].is_none() {
-                s.radio[k] = -1;
+                s.radio[k] = radio_fallback(k == 1, fallback, r.is_ok());
             }
         }
     });
+    drop(rs);
+    if initialized { unsafe { RoUninitialize() }; }
+    unsafe { let _ = PostMessageW(HWND(w as *mut c_void), WM_CC_UPDATE, WPARAM(0), LPARAM(0)); }
 }
+fn radio_fallback(bluetooth: bool, native: Option<i32>, enumerated: bool) -> i32 {
+    if bluetooth && native.is_some() { native.unwrap() } else if enumerated { -1 } else { -3 }
+}
+static RADIO_CHANGING: AtomicBool = AtomicBool::new(false);
 fn set_radio(k: usize, on: bool) {
-    with_st(|s| s.radio[k] = on as i32);
-    if shell::foto() {
+    if shell::foto() || RADIO_CHANGING.swap(true, Ordering::Relaxed) {
         return;
     }
     let w = c().wnd.0 as isize;
     std::thread::spawn(move || {
-        let r = RADIOS.lock().unwrap()[k].clone();
-        if let Some(r) = r {
-            if let Ok(op) = r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }) {
-                let _ = op.get();
+        use comum::windows::Devices::Radios::RadioAccessStatus;
+        use comum::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+        let result = (|| -> Result<()> {
+            let radio = RADIOS.lock().unwrap()[k].clone().ok_or_else(|| Error::from_hresult(E_ACCESSDENIED))?;
+            if Radio::RequestAccessAsync()?.get()? != RadioAccessStatus::Allowed {
+                return Err(Error::from_hresult(E_ACCESSDENIED));
             }
+            if radio.SetStateAsync(if on { RadioState::On } else { RadioState::Off })?.get()? != RadioAccessStatus::Allowed {
+                return Err(Error::from_hresult(E_ACCESSDENIED));
+            }
+            let state = radio.State()?;
+            with_st(|s| s.radio[k] = (state == RadioState::On) as i32);
+            Ok(())
+        })();
+        if let Err(e) = result {
+            log!("Radio toggle: {e}");
+            *BT_ERROR.lock().unwrap() = Some(tr("Não foi possível alterar o estado do rádio. Verifique as permissões nos Ajustes."));
         }
-        unsafe {
-            let _ = PostMessageW(HWND(w as *mut c_void), WM_CC_UPDATE, WPARAM(0), LPARAM(0));
-        }
+        if initialized { unsafe { RoUninitialize() }; }
+        RADIO_CHANGING.store(false, Ordering::Relaxed);
+        unsafe { let _ = PostMessageW(HWND(w as *mut c_void), WM_CC_UPDATE, WPARAM(0), LPARAM(0)); }
     });
 }
 /// a capa do que está tocando (WIC a partir do stream do WinRT), BGRA pré-multiplicado
@@ -1682,6 +1728,7 @@ fn paint() {
     if !cs.open && !cs.closing && cs.foto.is_none() {
         return;
     }
+    if BT_PANEL.load(Ordering::Relaxed) { paint_bluetooth(); return; }
     if tahoe() {
         paint_tahoe();
         return;
@@ -1789,6 +1836,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         1 => tr("Ativado"),
         0 => tr("Desativado"),
         -1 => tr("Indisponível"),
+        -3 => tr("Estado desconhecido"),
         _ => "…".into(),
     };
     let air_sub = match st.airdrop {
@@ -1925,6 +1973,12 @@ fn place() {
         if baixo > 0 {
             y = mi.rcMonitor.top.max(mi.rcMonitor.bottom - baixo - hpx - (6.0 * k).round() as i32);
         }
+        if BT_PANEL.load(Ordering::Relaxed) {
+            if let Some(at)=*BT_ANCHOR.lock().unwrap(){
+                x=(at.x-wpx/2).clamp(mi.rcMonitor.left+8,(mi.rcMonitor.right-wpx-8).max(mi.rcMonitor.left+8));
+                y=(at.y+(6.0*k) as i32).min(mi.rcWork.bottom-hpx-6).max(mi.rcMonitor.top);
+            }
+        }
         let _ = SetWindowPos(cs.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
         let _ = SetWindowPos(cs.back, cs.wnd, x, y, wpx, hpx, SWP_NOACTIVATE | if liquid::leopard() { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW });
         if tahoe() && shell::setting("central_veu", "0") == "1" {
@@ -1935,7 +1989,7 @@ fn place() {
         }
     }
     if cs.glass {
-        if tahoe() {
+        if tahoe() && !BT_PANEL.load(Ordering::Relaxed) {
             backdrop::set(cs.back, 0.0, 0.0, 0.0, colors().tint);
         } else {
             backdrop::set(cs.back, wpx as f32, hpx as f32, panel_r() * k, colors().tint);
@@ -1950,7 +2004,7 @@ fn detail_h() -> f32 {
     let mut h = DET_TOP;
     match cs.detail {
         Some(Det::Wifi) => h += if ssid_vazio { 0.0 } else { DET_HEAD + DET_ROW } + 22.0 + cs.nets.len().clamp(1, 6) as f32 * DET_ROW,
-        Some(Det::Bt) => h += DET_HEAD + cs.bts.len().clamp(1, 6) as f32 * DET_ROW,
+        Some(Det::Bt) => h += DET_HEAD + (cs.bts.len().clamp(1, 6) + 1) as f32 * DET_ROW,
         Some(Det::Foco) => h += 4.0 * DET_ROW,
         Some(Det::Tela) => h += if mons_visiveis() { mons().len() as f32 * (DET_HEAD + 30.0) } else { 30.0 } + 12.0 + 69.0,
         Some(Det::Som) => h += 30.0 + DET_HEAD + cs.det_outs.len().max(1) as f32 * DET_ROW,
@@ -1963,11 +2017,249 @@ static DET_LIST: Mutex<(Vec<String>, Vec<BtDevice>)> = Mutex::new((Vec::new(), V
 /// PR #178: Bluetooth com a bateria (a Central mostra, a barra de menus pode mostrar a dos escolhidos)
 #[derive(Clone, Default)]
 pub struct BtDevice {
+    pub id: Option<String>,
     pub address: u64,
     pub name: String,
     pub connected: bool,
+    pub paired: bool,
+    pub audio: bool,
     /// -1: sem leitura
     pub battery: i32,
+}
+static BT_SCAN: AtomicBool = AtomicBool::new(false);
+static BT_CANCEL: AtomicBool = AtomicBool::new(false);
+static BT_ANCHOR: Mutex<Option<POINT>> = Mutex::new(None);
+static BT_PANEL: AtomicBool = AtomicBool::new(false);
+static BT_OFFSET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static BT_PROMPT: Mutex<Option<BtPairPrompt>> = Mutex::new(None);
+static BT_PIN: Mutex<String> = Mutex::new(String::new());
+static BT_PREVIEW: AtomicBool = AtomicBool::new(false);
+static BT_DISCONNECTING: AtomicBool = AtomicBool::new(false);
+static BT_ACTION: AtomicU64 = AtomicU64::new(0);
+static BT_ERROR: Mutex<Option<String>> = Mutex::new(None);
+#[derive(Clone)]
+struct BtPairPrompt {
+    text: String,
+    input: bool,
+    reply: std::sync::mpsc::SyncSender<Option<String>>,
+}
+const WM_CC_PAIR: u32 = WM_APP + 73;
+const BT_VISIBLE: usize = 7;
+fn bt_answer(pin: Option<String>) {
+    let prompt={let mut prompt=BT_PROMPT.lock().unwrap();
+        if prompt.as_ref().is_some_and(|p|p.input)&&pin.as_ref().is_some_and(String::is_empty){return;}
+        prompt.take()
+    };
+    if let Some(prompt)=prompt{let _=prompt.reply.send(pin);}
+    if c().open {place();paint();}
+}
+fn bt_panel_height()->f32 {
+    156.0+c().bts.len().clamp(1,BT_VISIBLE) as f32*48.0
+        +if BT_PROMPT.lock().unwrap().is_some(){150.0}else{0.0}
+        +if BT_ERROR.lock().unwrap().is_some(){52.0}else{0.0}
+}
+fn paint_bluetooth() {
+    let hit=|id:HitId,r:RectF,arg:i32|c().hits.push(Hit{id,r,arg});
+    let cs=c();let k=sc();let height=bt_panel_height();let p=colors();let mo=motion();let radius=panel_r();
+    let (widthpx,heightpx)=((PW*k).round() as i32,(height*k).round() as i32);
+    if let Some(fp)=cs.foto{cs.s.foto_pos=fp;}
+    let Some(dc)=ui::gpu_begin(&mut cs.s,widthpx,heightpx,k)else{return;};
+    unsafe {
+        tglass_end(1.0,false);
+        let Ok(br)=dc.CreateSolidColorBrush(&p.tint,None)else{ui::gpu_end(&mut cs.s);return;};
+        let (title,small)=if liquid::leopard(){(leo_fmt(13.0,true,false),leo_fmt(11.0,false,false))}else{(cs.tf_bold.clone().unwrap(),cs.tf_small.clone().unwrap())};
+        cs.hits.clear();push_opacity(&dc,mo.fade,None);
+        let full=rf(0.0,0.0,PW,height);
+        if cs.foto.is_some()&&!liquid::leopard(){backdrop::foto_vidro(&dc,full,radius,p.tint);}
+        else if !cs.glass||liquid::leopard(){dc.FillRoundedRectangle(&comum::rr(full,radius,radius),&br);}
+        br.SetColor(&p.tile_line);dc.DrawRoundedRectangle(&comum::rr(rf(0.5,0.5,PW-0.5,height-0.5),radius,radius),&br,1.0,None);
+        text(&dc,&br,"Bluetooth",rf(16.0,10.0,PW-70.0,40.0),&title,p.text);
+        let on=with_st(|s|s.radio[1]==1);
+        br.SetColor(&if on{col(0.0,0.48,1.0,1.0)}else{p.off});dc.FillRoundedRectangle(&comum::rr(rf(PW-56.0,16.0,PW-16.0,38.0),11.0,11.0),&br);
+        br.SetColor(&col(1.0,1.0,1.0,1.0));dc.FillEllipse(&ell(pt(if on{PW-27.0}else{PW-45.0},27.0),9.0,9.0),&br);
+        hit(HitId::DetSwitch,rf(PW-60.0,10.0,PW-10.0,44.0),-1);
+        let mut y=48.0;
+        if let Some(prompt)=BT_PROMPT.lock().unwrap().clone(){
+            for line in prompt.text.lines().take(3){text(&dc,&br,line,rf(16.0,y,PW-16.0,y+18.0),&small,p.text);y+=18.0;}
+            if prompt.input {
+                br.SetColor(&p.tile);dc.FillRoundedRectangle(&comum::rr(rf(16.0,y,PW-16.0,y+26.0),5.0,5.0),&br);
+                text(&dc,&br,&format!("{}|",BT_PIN.lock().unwrap()),rf(22.0,y,PW-20.0,y+26.0),&title,p.text);y+=30.0;
+            }
+            for (label,arg,left,right) in [("Cancelar",-4,16.0,144.0),("Emparelhar",-3,152.0,PW-16.0)]{
+                let r=rf(left,y,right,y+30.0);br.SetColor(&p.tile);dc.FillRoundedRectangle(&comum::rr(r,7.0,7.0),&br);
+                text(&dc,&br,&tr(label),rf(left+12.0,y,right-8.0,y+30.0),&small,p.text);hit(HitId::DetRow,r,arg);
+            }
+            y=198.0;
+        }
+        text(&dc,&br,&tr("Dispositivos"),rf(16.0,y,PW-16.0,y+22.0),&small,p.text2);y+=24.0;
+        let devices=cs.bts.clone();let busy=BT_ACTION.load(Ordering::Relaxed)!=0;
+        let offset=BT_OFFSET.load(Ordering::Relaxed).min(devices.len().saturating_sub(BT_VISIBLE));BT_OFFSET.store(offset,Ordering::Relaxed);
+        if devices.is_empty(){text(&dc,&br,&tr(if BT_LOADING.load(Ordering::Relaxed){"Procurando…"}else{"Nenhum dispositivo"}),rf(16.0,y,PW-16.0,y+48.0),&small,p.text2);y+=48.0;}
+        for (i,d) in devices.iter().enumerate().skip(offset).take(BT_VISIBLE){
+            let r=rf(8.0,y,PW-8.0,y+48.0);let enabled=!busy&&(!d.paired||d.audio);
+            if inside(&r,cs.hover)&&enabled{br.SetColor(&p.tile);dc.FillRoundedRectangle(&comum::rr(r,8.0,8.0),&br);}
+            br.SetColor(&if d.connected{col(0.0,0.48,1.0,1.0)}else{p.off});dc.FillEllipse(&ell(pt(28.0,y+24.0),14.0,14.0),&br);
+            sym(&dc,&br,if d.audio{"headphones"}else{"proprio.bluetooth"},if d.audio{0xE7F6}else{0xE702},rf(20.0,y+16.0,36.0,y+32.0),if d.connected{col(1.0,1.0,1.0,1.0)}else{p.off_glyph});
+            text(&dc,&br,&d.name,rf(50.0,y+2.0,PW-48.0,y+24.0),&title,p.text);
+            text(&dc,&br,&bt_status(d),rf(50.0,y+23.0,PW-16.0,y+44.0),&small,p.text2);
+            if d.connected&&d.battery>=0{let r=rf(PW-40.0,y+9.0,PW-18.0,y+20.0);br.SetColor(&p.text2);dc.DrawRoundedRectangle(&comum::rr(r,2.0,2.0),&br,1.0,None);dc.FillRectangle(&rf(PW-17.0,y+12.0,PW-15.0,y+17.0),&br);br.SetColor(&if d.battery<=20{col(1.0,0.3,0.25,1.0)}else{p.text});dc.FillRectangle(&rf(r.left+2.0,r.top+2.0,r.left+2.0+18.0*d.battery as f32/100.0,r.bottom-2.0),&br);}
+            if enabled {hit(HitId::DetRow,r,i as i32);}y+=48.0;
+        }
+        if let Some(error)=BT_ERROR.lock().unwrap().as_ref(){for line in error.lines().take(2){text(&dc,&br,line,rf(16.0,y,PW-16.0,y+22.0),&small,p.text2);y+=22.0;}y+=8.0;}
+        let loading=BT_LOADING.load(Ordering::Relaxed);
+        text(&dc,&br,&tr(if loading{"Procurando…"}else{"Procurar dispositivos…"}),rf(16.0,y+4.0,PW-16.0,y+36.0),&small,p.text);
+        if !loading&&!busy{hit(HitId::DetRow,rf(8.0,y,PW-8.0,y+38.0),-2);}y+=38.0;
+        br.SetColor(&p.tile_line);dc.DrawLine(pt(16.0,y),pt(PW-16.0,y),&br,1.0,None);
+        text(&dc,&br,&tr("Ajustes de Bluetooth…"),rf(16.0,y+3.0,PW-16.0,y+35.0),&small,p.text);hit(HitId::DetSet,rf(8.0,y,PW-8.0,y+36.0),-1);
+        dc.PopLayer();
+    }
+    ui::gpu_end(&mut cs.s);
+    if cs.foto.is_none(){ui::gpu_scale(&cs.s,mo.scale,widthpx as f32*0.8,0.0);if cs.glass{backdrop::fade(cs.back,mo.fade,mo.scale,widthpx as f32*0.8,0.0);}}
+}
+fn bt_status(d: &BtDevice) -> String {
+    if BT_ACTION.load(Ordering::Relaxed) == d.address {
+        tr(if !d.paired {"Emparelhando…"}else if BT_DISCONNECTING.load(Ordering::Relaxed) { "Desconectando…" } else { "Conectando…" })
+    } else if d.connected {
+        if d.battery >= 0 { format!("{} · {}%", tr("Conectado"), d.battery) } else { format!("{} · {}", tr("Conectado"), tr("Carga indisponível")) }
+    } else {
+        tr(if d.paired { "Emparelhado" } else { "Emparelhar" })
+    }
+}
+fn bt_scan() {
+    if BT_LOADING.load(Ordering::Relaxed) || shell::foto() { return; }
+    *BT_ERROR.lock().unwrap() = None;
+    BT_OFFSET.store(0, Ordering::Relaxed);
+    BT_SCAN.store(true, Ordering::Relaxed);
+    load_detail(Det::Bt);
+    paint();
+}
+fn show_bluetooth_panel(at:Option<POINT>) {
+    *BT_ANCHOR.lock().unwrap()=at;
+    BT_PANEL.store(true, Ordering::Relaxed);
+    BT_OFFSET.store(0, Ordering::Relaxed);
+    c().detail = Some(Det::Bt);
+    if !c().open { c().closed_at = 0; toggle(); }
+    load_detail(Det::Bt);
+    place(); paint();
+}
+pub fn bluetooth_menu(_owner: HWND, at: POINT) {
+    unsafe { CC_MON.store(MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY).0 as isize, Ordering::Relaxed); }
+    if c().open && BT_PANEL.load(Ordering::Relaxed) {close();}else{show_bluetooth_panel(Some(at));}
+}
+pub fn bluetooth_preview() -> i32 {
+    use comum::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use comum::windows::Win32::UI::HiDpi::*;
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let initialized = OleInitialize(None).is_ok();
+        if let Ok(exe) = std::env::current_exe() { shell::log_abrir(&exe.with_file_name("bluetooth.log").to_string_lossy()); }
+        shell::load_settings();
+        comum::idioma::set(comum::idioma::from_code(&shell::setting("idioma", "en")));
+        let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
+        shell::set_inst(instance);
+        if !ui::init() { return 1; }
+        backdrop::reload();
+        BT_PREVIEW.store(true, Ordering::Relaxed);
+        if !create(instance) || !crate::alertas::create_local(instance) { return 1; }
+        show_bluetooth_panel(None);
+        let _ = SetWindowTextW(c().wnd, w!("Bluetooth"));
+        let mut message = MSG::default();
+        while c().open || BT_ACTION.load(Ordering::Relaxed) != 0 || crate::alertas::is_open() {
+            if GetMessageW(&mut message, None, 0, 0).0 <= 0 { break; }
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if initialized { OleUninitialize(); }
+    }
+    0
+}
+fn bt_wait<T: RuntimeType+'static>(operation:comum::windows::Foundation::IAsyncOperation<T>,seconds:u64)->Result<T> {
+    use comum::windows::Foundation::AsyncStatus;
+    let start=std::time::Instant::now();
+    while operation.Status()?==AsyncStatus::Started {
+        if start.elapsed().as_secs()>=seconds {let _=operation.Cancel();return Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)));}
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    operation.GetResults()
+}
+fn bt_pair(address:u64,id:Option<String>,window:isize,name:String)->Result<()> {
+    use comum::windows::Devices::{Bluetooth::BluetoothDevice,Enumeration::*};
+    let info=if let Some(id)=id {
+        let device=bt_wait(comum::windows::Devices::Bluetooth::BluetoothLEDevice::FromIdAsync(&HSTRING::from(id))?,5)?;
+        let info=device.DeviceInformation()?;let _=device.Close();info
+    }else{let device=bt_wait(BluetoothDevice::FromBluetoothAddressAsync(address)?,5)?;let info=device.DeviceInformation()?;let _=device.Close();info};
+    let pairing=info.Pairing()?;
+    if pairing.IsPaired()? {return Ok(());}
+    let custom=pairing.Custom()?;
+    let token=custom.PairingRequested(&TypedEventHandler::new(move |_:&Option<DeviceInformationCustomPairing>,args:&Option<DevicePairingRequestedEventArgs>| {
+        let Some(args)=args else{return Ok(());};
+        if BT_CANCEL.load(Ordering::Relaxed){return Ok(());}
+        let kind=args.PairingKind()?;
+        if kind==DevicePairingKinds::ConfirmOnly{return args.Accept();}
+        let pin=args.Pin()?.to_string();
+        let deferral=args.GetDeferral()?;
+        let (reply,receive)=std::sync::mpsc::sync_channel(1);
+        let prompt=Box::new(BtPairPrompt{text:format!("{name}\n{}\n{pin}",tr(if kind==DevicePairingKinds::ProvidePin{"Digite o PIN do dispositivo:"}else{"Confirme este código no dispositivo:"})),input:kind==DevicePairingKinds::ProvidePin,reply});
+        let ptr=Box::into_raw(prompt);
+        unsafe {if PostMessageW(HWND(window as *mut c_void),WM_CC_PAIR,WPARAM(0),LPARAM(ptr as isize)).is_err(){drop(Box::from_raw(ptr));deferral.Complete()?;return Ok(());}}
+        let args=args.clone();
+        std::thread::spawn(move || {
+            use comum::windows::Win32::System::WinRT::*;
+            let init=unsafe{RoInitialize(RO_INIT_MULTITHREADED).is_ok()};
+            if let Ok(Some(pin))=receive.recv_timeout(std::time::Duration::from_secs(45)) {
+                if kind==DevicePairingKinds::ProvidePin {let _=args.AcceptWithPin(&HSTRING::from(pin));}else{let _=args.Accept();}
+            }
+            let _=deferral.Complete();
+            BT_PROMPT.lock().unwrap().take();
+            unsafe{let _=PostMessageW(HWND(window as *mut c_void),WM_CC_UPDATE,WPARAM(1),LPARAM(0));}
+            drop(args);drop(deferral);
+            if init {unsafe{RoUninitialize()};}
+        });
+        Ok(())
+    }))?;
+    let result=(||->Result<()> {
+        let result=bt_wait(custom.PairAsync(DevicePairingKinds::ConfirmOnly|DevicePairingKinds::ConfirmPinMatch|DevicePairingKinds::DisplayPin|DevicePairingKinds::ProvidePin)?,60)?;
+        match result.Status()? {DevicePairingResultStatus::Paired|DevicePairingResultStatus::AlreadyPaired=>Ok(()),status=>Err(Error::new(HRESULT(0x80004005u32 as i32),&format!("Bluetooth: {status:?}")))}
+    })();
+    let _=custom.RemovePairingRequested(token);result
+}
+fn bt_toggle(device: BtDevice) {
+    if (device.paired && !device.audio) || shell::foto() || device.address == 0 || BT_ACTION.compare_exchange(0, device.address, Ordering::Relaxed, Ordering::Relaxed).is_err() { return; }
+    *BT_ERROR.lock().unwrap() = None;
+    BT_CANCEL.store(false,Ordering::Relaxed);
+    let window = c().wnd.0 as isize;
+    let connect = !device.connected;
+    BT_DISCONNECTING.store(!connect, Ordering::Relaxed);
+    paint();
+    std::thread::spawn(move || {
+        use comum::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+        let result = (|| -> Result<()> {
+            if !device.paired { bt_pair(device.address, device.id.clone(), window, device.name.clone())?; }
+            if !device.audio { return Ok(()); }
+            let mut endpoint = None;
+            for _ in 0..20 {
+                endpoint = crate::bluetooth_audio::set_connected(device.address, connect).ok();
+                if endpoint.is_some() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            let endpoint = endpoint.ok_or_else(|| Error::from_hresult(E_NOTIMPL))?;
+            for _ in 0..20 {
+                if (unsafe { endpoint.GetState()? } == DEVICE_STATE_ACTIVE) == connect { return Ok(()); }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)))
+        })();
+        if let Err(e) = result {
+            log!("Bluetooth connect: {e}");
+            *BT_ERROR.lock().unwrap() = Some(format!("{}\n{}", device.name, tr("Não foi possível conectar. Coloque o dispositivo no modo de emparelhamento ou abra os Ajustes de Bluetooth.")));
+        }
+        load_detail_agora(Det::Bt);
+        BT_ACTION.store(0, Ordering::Relaxed);
+        if initialized { unsafe { RoUninitialize() }; }
+        unsafe { let _ = PostMessageW(HWND(window as *mut c_void), WM_CC_UPDATE, WPARAM(1), LPARAM(0)); }
+    });
 }
 static BT_LOADING: AtomicBool = AtomicBool::new(false);
 /// quando a lista do Bluetooth foi pedida (GetTickCount64)
@@ -2030,7 +2322,7 @@ fn read_windows_bt_batteries(devices: &mut Vec<BtDevice>) {
                     let mut name = [0u16; 256];
                     size = std::mem::size_of_val(&name) as u32;
                     if CM_Get_DevNode_PropertyW(node, &name_key, &mut ty, Some(name.as_mut_ptr() as *mut u8), &mut size, 0) == CR_SUCCESS && ty == DEVPROP_TYPE_STRING && name[0] != 0 {
-                        devices.push(BtDevice { address, name: from_w(&name), connected: true, battery: level as i32 });
+                        devices.push(BtDevice { id: None, address, name: from_w(&name), connected: true, paired: true, audio: false, battery: level as i32 });
                     }
                 }
             }
@@ -2109,7 +2401,7 @@ fn add_bluetooth_devices(devices: &mut Vec<BtDevice>) {
                         if name.is_empty() {
                             return Ok(());
                         }
-                        devices.push(BtDevice { address, name, connected: true, battery: -1 });
+                        devices.push(BtDevice { id: None, address, name, connected: true, paired: true, audio: false, battery: -1 });
                         devices.len() - 1
                     }
                 };
@@ -2169,12 +2461,13 @@ fn load_detail_agora(kind: Det) {
             DET_LIST.lock().unwrap().0 = v.into_iter().map(|e| e.0).filter(|n| *n != ss).collect();
         } else if kind == Det::Bt {
             let mut r: Vec<BtDevice> = Vec::new();
-            let sp = BLUETOOTH_DEVICE_SEARCH_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32, fReturnAuthenticated: TRUE, fReturnRemembered: TRUE, fReturnConnected: TRUE, ..Default::default() };
+            let scan = BT_SCAN.swap(false, Ordering::Relaxed);
+            let sp = BLUETOOTH_DEVICE_SEARCH_PARAMS { fReturnUnknown: TRUE, fIssueInquiry: BOOL::from(scan), cTimeoutMultiplier: 4, dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32, fReturnAuthenticated: TRUE, fReturnRemembered: TRUE, fReturnConnected: TRUE, ..Default::default() };
             let mut di = BLUETOOTH_DEVICE_INFO { dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32, ..Default::default() };
             if let Ok(f) = BluetoothFindFirstDevice(&sp, &mut di) {
                 loop {
-                    if di.fRemembered.as_bool() || di.fAuthenticated.as_bool() {
-                        r.push(BtDevice { address: di.Address.Anonymous.ullLong, name: from_w(&di.szName), connected: di.fConnected.as_bool(), battery: -1 });
+                    if di.Address.Anonymous.ullLong != 0 {
+                        r.push(BtDevice { id: None, address: di.Address.Anonymous.ullLong, name: from_w(&di.szName), connected: di.fConnected.as_bool(), paired: di.fRemembered.as_bool() || di.fAuthenticated.as_bool(), audio: (di.ulClassofDevice >> 8) & 0x1f == 4, battery: -1 });
                     }
                     di.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
                     if BluetoothFindNextDevice(f, &mut di).is_err() {
@@ -2184,10 +2477,14 @@ fn load_detail_agora(kind: Det) {
                 let _ = BluetoothFindDeviceClose(f);
             }
             read_windows_bt_batteries(&mut r);
+            if scan { let _ = add_nearby_le(&mut r); }
             if !shell::foto() {
                 add_bluetooth_devices(&mut r); // (WinRT: só fora da foto, que roda na thread da interface)
             }
-            r.sort_by(|a, b| b.connected.cmp(&a.connected));
+            if r.iter().any(|d| d.connected) {
+                with_st(|s| s.radio[1] = 1);
+            }
+            r.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.paired.cmp(&a.paired)).then(a.name.cmp(&b.name)));
             DET_LIST.lock().unwrap().1 = r;
         }
     }
@@ -2210,7 +2507,10 @@ fn load_detail(kind: Det) {
     }
     let w = c().wnd.0 as isize;
     std::thread::spawn(move || {
+        use comum::windows::Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED};
+        let initialized=unsafe{RoInitialize(RO_INIT_MULTITHREADED).is_ok()};
         load_detail_agora(kind);
+        if initialized{unsafe{RoUninitialize()};}
         carregando.store(false, Ordering::Relaxed);
         unsafe {
             let _ = PostMessageW(HWND(w as *mut c_void), WM_CC_UPDATE, WPARAM(1), LPARAM(0));
@@ -2393,6 +2693,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         1 => tr("Ativado"),
         0 => tr("Desativado"),
         -1 => tr("Indisponível"),
+        -3 => tr("Estado desconhecido"),
         _ => "…".into(),
     };
     let air_sub = match st.airdrop {
@@ -2627,10 +2928,16 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
                     y += DET_ROW;
                 }
                 for (i, b) in bts.iter().take(6).enumerate() {
-                    let ligado = st.radio[1] == 1;
-                    let label = if ligado && b.connected && b.battery >= 0 { format!("{}%  {}", b.battery, b.name) } else { b.name.clone() };
-                    row(&label, "headphones", 0xE702, b.connected && ligado, blue, i as i32, false, &mut y);
+                    let cy = y + DET_ROW / 2.0;
+                    br.SetColor(&if b.connected { blue } else { col(1.0, 1.0, 1.0, 0.18) });
+                    dc.FillEllipse(&ell(pt(l_ + 13.0, cy), 13.0, 13.0), &br);
+                    sym(dc, &br, if b.audio { "headphones" } else { "proprio.bluetooth" }, 0xE702, rf(l_ + 6.0, cy - 7.0, l_ + 20.0, cy + 7.0), white);
+                    text(dc, &br, &b.name, rf(l_ + 34.0, y, r_, y + 18.0), &tf_row, white);
+                    text(dc, &br, &bt_status(b), rf(l_ + 34.0, y + 17.0, r_, y + DET_ROW), &tf_small, white2);
+                    hit(HitId::DetRow, rf(full.left + 4.0, y, full.right - 4.0, y + DET_ROW), i as i32);
+                    y += DET_ROW;
                 }
+                row(&tr(if BT_LOADING.load(Ordering::Relaxed) { "Procurando…" } else { "Procurar dispositivos…" }), "plus", 0xE710, false, blue, -2, false, &mut y);
                 tail(&tr("Ajustes de Bluetooth…"), &mut y);
             }
             Det::Foco => {
@@ -3353,6 +3660,7 @@ fn hide_now() {
         let _ = ShowWindow(cs.back, SW_HIDE);
     }
     veil_hide();
+    BT_PANEL.store(false, Ordering::Relaxed);
 }
 fn close() {
     let cs = c();
@@ -3363,6 +3671,8 @@ fn close() {
         cs.editing = false;
         gal_hide();
     }
+    BT_CANCEL.store(true,Ordering::Relaxed);
+    bt_answer(None);
     cs.open = false;
     cs.detail = None; // da próxima vez abre na grade
     menubar::sound_changed(false); // a cápsula do ícone da barra sai
@@ -3420,6 +3730,9 @@ fn drag_to(x: f32) {
 }
 fn open_settings(page: &str) {
     close();
+    if BT_PREVIEW.load(Ordering::Relaxed) {
+        if let Ok(exe)=std::env::current_exe(){let settings=exe.with_file_name("WacOSSettings.exe");if settings.is_file(){let _=std::process::Command::new(settings).args(["--nova-janela",&format!("--pagina={page}")]).spawn();return;}}
+    }
     shell::open_settings(page);
 }
 fn set_tema_escuro(escuro: bool) {
@@ -3445,13 +3758,14 @@ fn set_tema_escuro(escuro: bool) {
 fn click(p: Ponto) {
     let cs = c();
     let Some(hit) = cs.hits.iter().rev().find(|h| inside(&h.r, p)).copied() else {
+        if BT_PANEL.load(Ordering::Relaxed) { close(); return; }
         if cs.detail.is_some() {
             close_detail();
             paint();
         }
         return;
     };
-    if let (Some(det), true) = (cs.detail, tahoe()) {
+    if let (Some(det), true) = (cs.detail, tahoe() || BT_PANEL.load(Ordering::Relaxed)) {
         let st0 = snapshot();
         match hit.id {
             HitId::DetSwitch => {
@@ -3478,7 +3792,13 @@ fn click(p: Ponto) {
                             open_settings("wifi");
                         }
                     }
-                    Det::Bt => open_settings("bluetooth"),
+                    Det::Bt => {
+                        if hit.arg == -3 {bt_answer(Some(BT_PIN.lock().unwrap().clone()));}
+                        else if hit.arg == -4 {bt_answer(None);}
+                        else if hit.arg == -2 {bt_scan();} else if let Some(device) = cs.bts.get(hit.arg as usize).cloned() {
+                            bt_toggle(device);
+                        }
+                    },
                     Det::Foco => {
                         // um modo: liga o Foco (notificações silenciadas) nele; o mesmo de novo desliga
                         let on = foco_modo(st0.focus) != hit.arg;
@@ -3563,6 +3883,10 @@ fn click(p: Ponto) {
                 HitId::Display => Det::Tela,
                 _ => Det::Som,
             };
+            if det == Det::Bt {
+                show_bluetooth_panel(None);
+                return;
+            }
             if tahoe() {
                 open_detail(det, hit.r);
                 paint();
@@ -3732,7 +4056,20 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             ui::frame_ack(h, WM_CC_FRAME);
             return LRESULT(0);
         }
+        WM_CC_PAIR => {
+            let prompt=*Box::from_raw(l.0 as *mut BtPairPrompt);
+            if BT_CANCEL.load(Ordering::Relaxed){let _=prompt.reply.send(None);return LRESULT(0);}
+            *BT_PROMPT.lock().unwrap() = Some(prompt);
+            BT_PIN.lock().unwrap().clear();
+            BT_PANEL.store(true, Ordering::Relaxed);
+            cs.detail=Some(Det::Bt);
+            place();paint();
+            return LRESULT(0);
+        }
         WM_CC_UPDATE => {
+            if !BT_PANEL.load(Ordering::Relaxed) {
+                if let Some(error)=BT_ERROR.lock().unwrap().take(){crate::alertas::informar("Bluetooth",&error,"");}
+            }
             if w.0 == 1 && cs.detail.is_some() {
                 pega_detail();
                 place();
@@ -3825,6 +4162,18 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             }
             return LRESULT(0);
         }
+        WM_MOUSEWHEEL if BT_PANEL.load(Ordering::Relaxed) => {
+            let delta=(w.0 >> 16) as u16 as i16;
+            let offset=BT_OFFSET.load(Ordering::Relaxed);
+            BT_OFFSET.store(if delta>0{offset.saturating_sub(1)}else{(offset+1).min(cs.bts.len().saturating_sub(BT_VISIBLE))},Ordering::Relaxed);paint();return LRESULT(0);
+        }
+        WM_CHAR if BT_PANEL.load(Ordering::Relaxed) => {
+            if BT_PROMPT.lock().unwrap().as_ref().is_some_and(|p|p.input){
+                let mut pin=BT_PIN.lock().unwrap();
+                if w.0==8{pin.pop();}else if let Some(ch)=char::from_u32(w.0 as u32){if ch.is_ascii_graphic()&&pin.len()<16{pin.push(ch);}}
+                drop(pin);paint();
+            }return LRESULT(0);
+        }
         WM_MOUSEWHEEL => {
             // rolar em cima do painel muda o volume
             let v = with_st(|s| s.volume);
@@ -3833,7 +4182,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             paint();
             return LRESULT(0);
         }
+        WM_CLOSE if BT_PREVIEW.load(Ordering::Relaxed) => { close(); return LRESULT(0); }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if BT_PANEL.load(Ordering::Relaxed) {
+                if w.0==VK_ESCAPE.0 as usize {if BT_PROMPT.lock().unwrap().is_some(){bt_answer(None);}else{close();}return LRESULT(0);}
+                if w.0==VK_RETURN.0 as usize && BT_PROMPT.lock().unwrap().is_some(){bt_answer(Some(BT_PIN.lock().unwrap().clone()));return LRESULT(0);}
+            }
+            if BT_PREVIEW.load(Ordering::Relaxed) && w.0 == VK_ESCAPE.0 as usize { close(); return LRESULT(0); }
             // 07/12/2026: igual à Central de Notificações — com o painel em foco o gancho não vê o Win, que abria o
             // Iniciar do Windows. O Win chega aqui: o gancho fica sabendo e o painel sai da frente na hora
             if crate::win_painel::tecla(h, w.0 as u16, close) {
@@ -3856,7 +4211,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_ACTIVATE => {
             let to = HWND(l.0 as *mut c_void);
-            if w.0 & 0xFFFF == WA_INACTIVE as usize && !crate::win_painel::segurando() && !cs.menu && !(cs.editing && (to == gal().w || to == gal().back)) {
+            if w.0 & 0xFFFF == WA_INACTIVE as usize && !crate::win_painel::segurando() && !BT_PREVIEW.load(Ordering::Relaxed) && !cs.menu && !(cs.editing && (to == gal().w || to == gal().back)) {
                 close();
             }
             return LRESULT(0);
@@ -3891,7 +4246,7 @@ pub fn create(hi: HINSTANCE) -> bool {
     unsafe {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: w!("ShellCentral"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(noact_proc), hInstance: hi, lpszClassName: w!("ShellCentralFundo"), ..Default::default() });
-        cs.wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("ShellCentral"), w!("Central de Controle"), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+        cs.wnd = CreateWindowExW(WS_EX_TOPMOST | (if BT_PREVIEW.load(Ordering::Relaxed) { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW }) | WS_EX_NOREDIRECTIONBITMAP, w!("ShellCentral"), w!("Central de Controle"), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         cs.back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("ShellCentralFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         if cs.wnd.0.is_null() || cs.back.0.is_null() {
             return false;
@@ -4145,7 +4500,8 @@ pub fn foto(tela_w: f32, detalhe: Option<&str>, editando: bool) {
             "som" => Some(Det::Som),
             _ => None,
         };
-        if let (Some(det), true) = (det, tahoe()) {
+        if det==Some(Det::Bt) {BT_PANEL.store(true,Ordering::Relaxed);}
+        if let (Some(det), true) = (det, tahoe() || BT_PANEL.load(Ordering::Relaxed)) {
             cs.detail = Some(det);
             if det == Det::Som {
                 cs.det_outs = outputs();
@@ -4200,4 +4556,91 @@ mod testes_brilho {
         t.join().unwrap();
         assert!(v.len() <= 20 && v.last() == Some(&1.0), "{v:?}");
     }
+}
+
+#[cfg(test)]
+mod bluetooth_tests {
+    use super::*;
+    #[test]
+    fn native_adapter_survives_denied_winrt_access() {
+        assert_eq!(radio_fallback(true, Some(1), false), 1);
+        assert_eq!(radio_fallback(true, None, false), -3);
+        assert_eq!(radio_fallback(true, None, true), -1);
+        assert_eq!(radio_fallback(false, Some(1), false), -3);
+    }
+    #[test]
+    fn panel_scroll_and_pin_stay_inside_bluetooth() {
+        BT_PANEL.store(true,Ordering::Relaxed);
+        c().bts=(1..=10).map(|address|BtDevice{address,..Default::default()}).collect();
+        let volume=with_st(|s|s.volume);
+        unsafe {proc_(HWND::default(),WM_MOUSEWHEEL,WPARAM(((-120i16 as u16) as usize)<<16),LPARAM(0));}
+        assert_eq!(BT_OFFSET.load(Ordering::Relaxed),1);
+        assert_eq!(with_st(|s|s.volume),volume);
+        let (reply,receive)=std::sync::mpsc::sync_channel(1);
+        *BT_PROMPT.lock().unwrap()=Some(BtPairPrompt{text:String::new(),input:true,reply});
+        BT_PIN.lock().unwrap().clear();
+        bt_answer(Some(String::new()));assert!(receive.try_recv().is_err());
+        unsafe {
+            for ch in "1234".chars(){proc_(HWND::default(),WM_CHAR,WPARAM(ch as usize),LPARAM(0));}
+            proc_(HWND::default(),WM_CHAR,WPARAM(8),LPARAM(0));
+            proc_(HWND::default(),WM_KEYDOWN,WPARAM(VK_RETURN.0 as usize),LPARAM(0));
+        }
+        assert_eq!(receive.recv().unwrap(),Some("123".into()));
+        let (reply,receive)=std::sync::mpsc::sync_channel(1);
+        *BT_PROMPT.lock().unwrap()=Some(BtPairPrompt{text:String::new(),input:false,reply});
+        unsafe{proc_(HWND::default(),WM_KEYDOWN,WPARAM(VK_ESCAPE.0 as usize),LPARAM(0));}
+        assert_eq!(receive.recv().unwrap(),None);
+        c().bts.clear();BT_PANEL.store(false,Ordering::Relaxed);BT_OFFSET.store(0,Ordering::Relaxed);
+    }
+    #[test]
+    #[ignore = "discovers nearby Bluetooth devices"]
+    fn discover_local_devices() {
+        use comum::windows::Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED};
+        let initialized=unsafe{RoInitialize(RO_INIT_MULTITHREADED).is_ok()};
+        let start=std::time::Instant::now();BT_SCAN.store(true,Ordering::Relaxed);
+        load_detail_agora(Det::Bt);
+        println!("Bluetooth discovery: {} devices, {:?}",DET_LIST.lock().unwrap().1.len(),start.elapsed());
+        if initialized{unsafe{RoUninitialize()};}
+    }
+    #[test]
+    #[ignore = "reads local Bluetooth hardware"]
+    fn read_local_devices() {
+        load_radios(0);
+        load_detail_agora(Det::Bt);
+        let radios = with_st(|s| s.radio);
+        let devices = DET_LIST.lock().unwrap();
+        println!("Bluetooth state: {}; devices: {}; connected: {}", radios[1], devices.1.len(), devices.1.iter().filter(|d| d.connected).count());
+        if devices.1.iter().any(|d| d.connected) { assert_eq!(radios[1], 1); }
+        use comum::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+        for d in devices.1.iter().filter(|d| d.connected && d.audio) {
+            let (_, adapter) = crate::bluetooth_audio::find(d.address).expect("connected headphones must map to their audio endpoint");
+            use comum::windows::Win32::Media::KernelStreaming::*;
+            unsafe {
+                let control: IKsControl = adapter.Activate(CLSCTX_ALL, None).expect("Bluetooth audio driver control");
+                let property = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 {
+                    Set: KSPROPSETID_BtAudio, Id: KSPROPERTY_ONESHOT_RECONNECT.0 as u32, Flags: KSPROPERTY_TYPE_BASICSUPPORT,
+                } } };
+                let (mut support, mut returned) = (0u32, 0);
+                control.KsProperty(&property, std::mem::size_of_val(&property) as u32, &mut support as *mut _ as _, 4, &mut returned).expect("Bluetooth reconnect property support");
+                assert_ne!(support & KSPROPERTY_TYPE_GET, 0);
+            }
+        }
+        if initialized { unsafe { RoUninitialize() }; }
+    }
+}
+
+fn add_nearby_le(devices:&mut Vec<BtDevice>)->Result<()> {
+    use comum::windows::Devices::{Bluetooth::BluetoothLEDevice, Enumeration::DeviceInformation};
+    let selector=BluetoothLEDevice::GetDeviceSelectorFromPairingState(false)?;
+    let start=std::time::Instant::now();
+    for info in bt_wait(DeviceInformation::FindAllAsyncAqsFilter(&selector)?,5)? {
+        if start.elapsed().as_secs()>=10{break;}
+        let name=info.Name()?.to_string();
+        if name.is_empty(){continue;}
+        let Ok(device)=BluetoothLEDevice::FromIdAsync(&info.Id()?).and_then(|op|bt_wait(op,2)) else{continue;};
+        let address=device.BluetoothAddress();let _=device.Close();let Ok(address)=address else{continue;};
+        if address!=0&&!devices.iter().any(|d|d.address==address){devices.push(BtDevice{id:Some(info.Id()?.to_string()),address,name,connected:false,paired:false,audio:false,battery:-1});}
+    }
+    Ok(())
 }

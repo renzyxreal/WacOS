@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 use std::collections::BTreeSet;
+use chrono::TimeZone;
 
 use comum::app2d::{self, *};
 use comum::windows::core::*;
@@ -12,7 +13,6 @@ use comum::windows::Win32::Globalization::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Gdi::HDC;
 use comum::windows::Win32::System::Diagnostics::Debug::MessageBeep;
-use comum::windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -970,26 +970,60 @@ fn nav(dir: i32) {
     invalidate();
 }
 
-fn ics_time(v: &str) -> (i64, bool) {
-    let all_day = v.len() == 8;
-    if v.len() < 8 {
-        return (0, all_day);
-    }
-    let n = |a: usize, b: usize| v.get(a..b).and_then(|x| x.parse::<u16>().ok()).unwrap_or(0);
-    let mut s = SYSTEMTIME { wYear: n(0, 4), wMonth: n(4, 6), wDay: n(6, 8), ..Default::default() };
-    if v.len() >= 15 {
-        s.wHour = n(9, 11);
-        s.wMinute = n(11, 13);
-    }
-    if v.ends_with('Z') {
-        let mut loc = SYSTEMTIME::default();
-        unsafe {
-            let _ = SystemTimeToTzSpecificLocalTime(None, &s, &mut loc);
-        }
-        s = loc;
-    }
-    (to_min(&s), all_day)
+fn ics_set(line: &str) -> Option<rrule::RRuleSet> {
+    let (key, value) = line.split_once(':')?;
+    let zone = key.split(';').find_map(|p| p.strip_prefix("TZID="));
+    let (zone, value) = match value.strip_suffix('Z') {
+        Some(value) => (rrule::Tz::UTC, value),
+        None => (match zone {
+            Some(zone) => zone.trim_matches('"').parse::<chrono_tz::Tz>().ok()?.into(),
+            None => rrule::Tz::LOCAL,
+        }, value),
+    };
+    let date = if value.len() == 8 {
+        chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()?.and_hms_opt(0, 0, 0)?
+    } else {
+        chrono::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?
+    };
+    Some(rrule::RRuleSet::new(zone.from_local_datetime(&date).earliest()?))
 }
+
+fn ics_minutes(date: chrono::DateTime<rrule::Tz>) -> i64 {
+    date.timestamp().div_euclid(60)
+}
+
+#[cfg(test)]
+mod ics_tests {
+    use super::*;
+
+    #[test]
+    fn recurring_event_keeps_new_york_time_across_dst() {
+        let set = ics_set("DTSTART;TZID=America/New_York:20270313T090000").unwrap();
+        let set = set.set_from_string("RRULE:FREQ=DAILY;COUNT=3").unwrap();
+        let dates: Vec<_> = set.all(512).dates.into_iter().map(ics_minutes).collect();
+        assert_eq!(dates.len(), 3);
+        assert_eq!(dates[1] - dates[0], 23 * 60);
+        assert_eq!(dates[2] - dates[1], 24 * 60);
+    }
+
+    #[test]
+    fn duration_survives_recurrence_import() {
+        let set=ics_set("DTSTART;TZID=America/New_York:20270313T090000").unwrap();
+        let start=ics_minutes(*set.get_dt_start());
+        assert_eq!(ics_end(start,0,ics_duration("PT90M"),false)-start,90);
+        assert_eq!(ics_end(start,start+30,ics_duration("PT90M"),false)-start,30);
+    }
+
+    #[test]
+    fn all_day_rule_respects_exdate() {
+        let set = ics_set("DTSTART;VALUE=DATE:20270313").unwrap();
+        let set = set.set_from_string("RRULE:FREQ=DAILY;COUNT=3\nEXDATE;VALUE=DATE:20270314").unwrap();
+        let dates = set.all(512).dates;
+        assert_eq!(dates.len(), 2);
+        assert_eq!(dates[1].format("%Y%m%d").to_string(), "20270315");
+    }
+}
+
 fn ics_duration(value: &str) -> Option<(i64, i64)> {
     let mut value = value.strip_prefix('+').unwrap_or(value).strip_prefix('P')?;
     let (mut days, mut seconds) = (0i64, 0i64);
@@ -1015,6 +1049,18 @@ fn ics_duration(value: &str) -> Option<(i64, i64)> {
     Some((days, seconds / 60))
 }
 
+fn ics_end(start:i64, mut end:i64, duration:Option<(i64,i64)>, all_day:bool)->i64 {
+    if end==0 {
+        if let Some((days,minutes))=duration {
+            if days<=365_000&&minutes<=525_600_000 {
+                let time=from_min(start);let day=from_min(add_days(start,days as i32));
+                end=to_min(&SYSTEMTIME{wHour:time.wHour,wMinute:time.wMinute,..day})+minutes;
+            }
+        }
+    }
+    if end>start{end}else if all_day{add_days(start,1)}else{start+60}
+}
+
 fn import_ics() {
     let Some(path) = pick_file(false, &[("iCalendar (.ics)", "*.ics")], None, None) else { return };
     let mut un: Vec<String> = Vec::new();
@@ -1026,8 +1072,9 @@ fn import_ics() {
         }
     }
     let mut n = 0;
-    let mut cur = Ev::default();
     let mut duration = None;
+    let mut cur = Ev::default();
+    let (mut starts, mut ends, mut rules) = (None, None, Vec::new());
     let mut dentro = false;
     for l in &un {
         let (key, val) = match l.find(':') {
@@ -1038,35 +1085,50 @@ fn import_ics() {
         if l == "BEGIN:VEVENT" {
             cur = Ev { cal: 1, ..Default::default() };
             duration = None;
+            starts = None;
+            ends = None;
+            rules.clear();
             dentro = true;
         } else if l == "END:VEVENT" && dentro {
             dentro = false;
-            if cur.start != 0 {
-                cur.id = a().next_id;
-                a().next_id += 1;
-                if cur.end == 0 {
-                    if let Some((days, minutes)) = duration {
-                        if days <= 365_000 && minutes <= 525_600_000 {
-                            let time = from_min(cur.start);
-                            let day = from_min(add_days(cur.start, days as i32));
-                            cur.end = to_min(&SYSTEMTIME { wHour: time.wHour, wMinute: time.wMinute, ..day }) + minutes;
-                        }
+            if let Some(start) = starts.take() {
+                let set = ics_set(start);
+                let Some(set) = set else { continue };
+                cur.start = ics_minutes(*set.get_dt_start());
+                cur.end = ends.and_then(ics_set).map_or(0, |end| ics_minutes(*end.get_dt_start()));
+                cur.end = ics_end(cur.start, cur.end, duration, cur.all_day);
+                let span = cur.end - cur.start;
+                let mut dates = vec![cur.start];
+                if !rules.is_empty() {
+                    if let Ok(parsed) = set.clone().set_from_string(&rules.join("\n")) {
+
+                        let first = *parsed.get_dt_start();
+                        dates = parsed.rdate(first).all(512).dates.into_iter().map(ics_minutes).collect();
                     }
                 }
-                if cur.end == 0 || cur.end <= cur.start {
-                    cur.end = if cur.all_day { add_days(cur.start, 1) } else { cur.start + 60 };
+                let days = (chrono::Local.timestamp_opt(cur.end * 60, 0).single(), chrono::Local.timestamp_opt(cur.start * 60, 0).single());
+                let all_day_span = match days {
+                    (Some(end), Some(start)) => (end.date_naive() - start.date_naive()).num_days().max(1),
+                    _ => 1,
+                };
+                for start in dates {
+                    cur.id = a().next_id;
+                    a().next_id += 1;
+                    cur.start = start;
+                    cur.end = if cur.all_day { add_days(start, all_day_span as i32) } else { start + span };
+                    a().ev.push(cur.clone());
+                    n += 1;
                 }
-                a().ev.push(cur.clone());
-                n += 1;
             }
         } else if dentro && k == "DTSTART" {
-            let (t, ad) = ics_time(val);
-            cur.start = t;
-            cur.all_day = ad || key.contains("VALUE=DATE");
+            starts = Some(l.as_str());
+            cur.all_day = val.len() == 8;
         } else if dentro && k == "DTEND" {
-            cur.end = ics_time(val).0;
+            ends = Some(l.as_str());
         } else if dentro && k == "DURATION" {
             duration = ics_duration(val);
+        } else if dentro && matches!(k, "RRULE" | "EXDATE" | "RDATE") {
+            rules.push(l.as_str());
         } else if dentro && k == "SUMMARY" {
             let mut t = String::new();
             let mut it = val.chars();

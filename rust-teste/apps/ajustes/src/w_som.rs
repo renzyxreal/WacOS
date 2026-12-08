@@ -1,5 +1,4 @@
-//! Som: o volume de cada app (o Mixer de Volume do Windows, Sistema > Som > Mixer de volume), pelas sessões de áudio
-//! do dispositivo de saída padrão (IAudioSessionManager2 + ISimpleAudioVolume).
+//! Som: volume das sessões em todas as saídas ativas.
 #![allow(dead_code)]
 
 use std::ffi::c_void;
@@ -25,22 +24,25 @@ fn sessoes_com() -> Vec<(String, IAudioSessionControl2)> {
     let mut r = Vec::new();
     unsafe {
         let Ok(e) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return r };
-        let Ok(d) = e.GetDefaultAudioEndpoint(eRender, eConsole) else { return r };
-        let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return r };
-        let Ok(en) = m.GetSessionEnumerator() else { return r };
-        for i in 0..en.GetCount().unwrap_or(0) {
-            let Ok(s) = en.GetSession(i) else { continue };
-            let Ok(s2) = s.cast::<IAudioSessionControl2>() else { continue };
-            if s2.GetState().map(|x| x == AudioSessionStateExpired).unwrap_or(true) {
-                continue;
-            }
-            let chave = s2.GetSessionInstanceIdentifier().ok().map(|p| {
-                let t = from_w(p.as_wide());
-                CoTaskMemFree(Some(p.0 as *const c_void));
-                t
-            });
-            if let Some(k) = chave {
-                r.push((k, s2));
+        let Ok(devices) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return r };
+        let default = e.GetDefaultAudioEndpoint(eRender, eConsole).ok();
+        for d in default.into_iter().chain((0..devices.GetCount().unwrap_or(0)).filter_map(|i|devices.Item(i).ok())) {
+            let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(en) = m.GetSessionEnumerator() else { continue };
+            for i in 0..en.GetCount().unwrap_or(0) {
+                let Ok(s) = en.GetSession(i) else { continue };
+                let Ok(s2) = s.cast::<IAudioSessionControl2>() else { continue };
+                if s2.GetState().map(|x| x == AudioSessionStateExpired).unwrap_or(true) {
+                    continue;
+                }
+                let chave = s2.GetSessionInstanceIdentifier().ok().map(|p| {
+                    let t = from_w(p.as_wide());
+                    CoTaskMemFree(Some(p.0 as *const c_void));
+                    t
+                });
+                if let Some(k) = chave {
+                    if !r.iter().any(|(key, _)| key == &k) { r.push((k, s2)); }
+                }
             }
         }
     }
@@ -124,6 +126,6 @@ pub fn grupo() -> Group {
     if gr.rows.is_empty() {
         gr.rows.push(note("Nenhum aplicativo está usando o som agora."));
     }
-    gr.rows.push(wc::so_windows("Saída e entrada por aplicativo", "ms-settings:apps-volume", "Escolha um alto-falante ou microfone diferente para cada app"));
+    gr.rows.push(link("Saída e entrada por aplicativo", || push_page("Áudio por aplicativo", crate::app_audio::page), 0xE767, C_BLUE));
     gr
 }

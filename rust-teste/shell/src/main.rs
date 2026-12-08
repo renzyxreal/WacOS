@@ -26,6 +26,7 @@ mod dashboard;
 mod desempenho; // medições de quadros, timers e CPU (diag_desempenho=1)
 mod dica;
 mod dialogs;
+mod file_filter;
 mod dock;
 mod encaixe;
 mod espacos;
@@ -61,6 +62,7 @@ mod ponteiro;
 mod principal;
 mod progresso;
 mod quicklook;
+mod quicklook_text;
 mod tray;
 mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod anim;
@@ -72,6 +74,7 @@ mod brilho;
 mod cantos;
 mod cantos_tela; // cantos arredondados na tela (Discord), cantos_tela
 mod central;
+mod bluetooth_audio;
 mod composicao;
 mod leve;
 mod neve; // a neve da barra de menus e do Dock (neve=1)
@@ -124,6 +127,18 @@ fn instala_panico() {
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--replace-shell") {
+        if let Err(e)=principal::replace_running(){
+            unsafe{comum::windows::Win32::UI::WindowsAndMessaging::MessageBoxW(None,&comum::windows::core::HSTRING::from(e.to_string()),comum::windows::core::w!("WacOS"),comum::windows::Win32::UI::WindowsAndMessaging::MB_OK);}
+            return;
+        }
+    }
+    if args.iter().any(|arg| arg == "--bluetooth-panel") {
+        std::process::exit(central::bluetooth_preview());
+    }
+    if let Some(path) = args.iter().find_map(|arg| arg.strip_prefix("--quick-look=")) {
+        std::process::exit(quicklook::preview(path));
+    }
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
     }

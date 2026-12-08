@@ -15,6 +15,7 @@ mod modelo;
 mod paginas;
 mod paginas2;
 mod paginas3;
+mod wallpaper_grid;
 mod mouse;
 mod sistema;
 mod storage;
@@ -29,11 +30,24 @@ mod w_mapa;
 mod w_notif;
 mod w_priv;
 mod w_rede;
+mod proxy_config;
+mod network_config;
+mod network_panels;
+mod mobile_network;
+mod network_security;
+mod vpn;
+mod firewall;
+mod app_audio;
+mod bluetooth;
+mod bluetooth_audio;
+mod night_shift;
 mod w_som;
 mod w_tela;
 mod w_teste;
 mod w_update;
 
+mod display_config;
+mod display_arrangement;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -376,6 +390,7 @@ pub fn rebuild() {
         // a foto refaz a página na hora
     }
 }
+pub fn scroll_top() { a().scroll = 0.0; a().scroll_target = 0.0; invalidate(); }
 pub fn redraw() {
     invalidate();
 }
@@ -1089,6 +1104,9 @@ fn update_side_visible() {
 
 // ================= Layout do conteúdo
 fn row_height(r: &Row, w_: f32) -> f32 {
+    if let Some(height) = &r.height_for_width {
+        return height(w_);
+    }
     if r.kind == Kind::Custom || r.height > 0.0 {
         return r.height;
     }
@@ -2113,7 +2131,7 @@ fn leo_page(c: &Ctx, sw: f32, sh: f32, top: f32) {
             y += th + 8.0;
         }
         for (ri, r) in g.rows.iter().enumerate() {
-            let rh = leo_row_h(r, x1 - col_x);
+            let rh = r.height_for_width.as_ref().map_or_else(|| leo_row_h(r, x1 - col_x), |height| height(x1 - x0));
             let rr_ = rf(x0, y, x1, y + rh);
             if rr_.bottom > top - 60.0 && rr_.top < sh + 60.0 {
                 leo_row(c, r, rr_, x0, col_x, gi, ri);
@@ -3135,6 +3153,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let p = pcli();
                 let lbtn = w_.0 & 1 != 0;
+                if display_arrangement::moving(p,lbtn) { return LRESULT(0); }
                 if a().drag.0 >= 0 && lbtn {
                     let (g_, r_, tr_) = a().drag;
                     slider_to(&hit(H::Slider, tr_, g_, r_), p.x);
@@ -3201,6 +3220,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
+                if display_arrangement::release(true) { return LRESULT(0); }
                 if a().barra_pega >= 0.0 {
                     a().barra_pega = -1.0;
                     let _ = ReleaseCapture();
@@ -3217,6 +3237,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            WM_CAPTURECHANGED | WM_CANCELMODE if display_arrangement::release(false) => { return LRESULT(0); }
             WM_CAPTURECHANGED | WM_CANCELMODE if a().drag.0 >= 0 => {
                 finish_slider(false);
                 return LRESULT(0);
@@ -3472,6 +3493,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_EXITSIZEMOVE => guarda_janela(h),
             WM_CLOSE => {
+                display_arrangement::cancel();
                 guarda_janela(h);
                 let _ = DestroyWindow(h);
                 return LRESULT(0);
@@ -3528,8 +3550,16 @@ fn foto(pasta: &str, so: Option<String>) {
         a().hist_at = 0;
         a().scroll = 0.0;
         a().scroll_target = 0.0;
+        if so.is_some() { bluetooth::prepare_capture(id); }
         show_page();
         if so.is_some() {
+            network_panels::prepare_capture(id);
+            mobile_network::prepare_capture(id);
+            vpn::prepare_capture(id);
+            firewall::prepare_capture(id);
+            app_audio::prepare_capture(id);
+            bluetooth::prepare_capture(id);
+            night_shift::prepare_capture(id);
             w_mapa::abre_sub(id);
         }
         let nome = format!("{:02}-{id}", n + 1);
@@ -3604,9 +3634,32 @@ fn instala_panico() {
         }
     }));
 }
+fn own_settings_window()->Option<HWND> {
+    use comum::windows::Win32::System::Threading::*;
+    let expected=std::env::current_exe().ok()?.canonicalize().ok()?;
+    unsafe {
+        let mut previous=HWND::default();
+        while let Ok(window)=FindWindowExW(None,previous,w!("AjustesJanela"),None) {
+            previous=window;
+            let mut pid=0;GetWindowThreadProcessId(window,Some(&mut pid));
+            let Ok(process)=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid)else{continue;};
+            let mut path=[0u16;32768];let mut size=path.len() as u32;
+            let result=QueryFullProcessImageNameW(process,PROCESS_NAME_WIN32,PWSTR(path.as_mut_ptr()),&mut size);
+            let _=CloseHandle(process);
+            if result.is_ok() {
+                let path=std::path::PathBuf::from(String::from_utf16_lossy(&path[..size as usize]));
+                if path.canonicalize().ok().is_some_and(|path|path.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy())){return Some(window);}
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a|a=="--display-guard-test") { std::process::exit(display_config::guard_test()); }
+    if let Some(arg) = args.iter().find_map(|a|a.strip_prefix("--display-watchdog=")) { std::process::exit(display_config::watchdog(arg)); }
     if let Some(out) = args.iter().find_map(|x| x.strip_prefix("--teste-ajustes=")) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -3621,7 +3674,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // uma janela só: se já está aberta, só leva para a página pedida
         if foto_dir.is_none() && !new_window {
-            if let Some(other) = find_window("AjustesJanela") {
+            if let Some(other) = own_settings_window() {
                 let pw: Vec<u16> = page.encode_utf16().collect();
                 let cd = COPYDATASTRUCT { dwData: 0x414A5354, cbData: (pw.len() * 2) as u32, lpData: pw.as_ptr() as *mut c_void };
                 let _ = AllowSetForegroundWindow(ASFW_ANY);

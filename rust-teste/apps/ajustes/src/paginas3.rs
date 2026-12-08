@@ -380,44 +380,9 @@ pub unsafe fn draw_cover(c: &Ctx, b: &ID2D1Bitmap, area: RectF, rad: f32) {
 }
 pub fn telas() -> Page {
     let mut p = Page::default();
-    let mut name = "Tela".to_string();
-    unsafe {
-        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        let mut k = 0;
-        while EnumDisplayDevicesW(PCWSTR::null(), k, &mut dd, 0).as_bool() {
-            k += 1;
-            if dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0 {
-                let mut mon = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-                if EnumDisplayDevicesW(PCWSTR(dd.DeviceName.as_ptr()), 0, &mut mon, 0).as_bool() && mon.DeviceString[0] != 0 {
-                    name = from_w(&mon.DeviceString);
-                }
-                break;
-            }
-        }
-    }
+    p.groups.extend(crate::display_arrangement::groups());
+    p.refresh_when_idle = Some(Rc::new(crate::display_arrangement::refresh));
     let mode = sys::current_resolution();
-    let wall = sys::wallpaper();
-    // monitor com a imagem de fundo na tela e o pé, como no macOS 26; nome embaixo
-    let head = custom(150.0, move |c, rr| unsafe {
-        let cx = (rr.left + rr.right) / 2.0;
-        let ar = if mode.h > 0 { mode.w as f32 / mode.h as f32 } else { 1.6 };
-        let h = 78.0;
-        let w_ = 220f32.min(h * ar);
-        let scr = rf(cx - w_ / 2.0, rr.top + 14.0, cx + w_ / 2.0, rr.top + 14.0 + h);
-        fill_rr(c, scr, 5.0, col(0.08, 0.08, 0.09, 1.0));
-        let inn = inflate(scr, -3.0);
-        if let Some(b) = bitmap_from_file(&wall, 480) {
-            draw_cover(c, &b, inn, 0.0);
-        } else {
-            c.br.SetColor(&c.accent);
-            c.rt.FillRectangle(&inn, &c.br);
-        }
-        fill_rr(c, rf(cx - 22.0, scr.bottom, cx + 22.0, scr.bottom + 6.0), 1.5, col(0.55, 0.55, 0.57, 1.0)); // pé
-        text(c, &name, rf(rr.left, scr.bottom + 14.0, rr.right, scr.bottom + 34.0), &c.center, c.text);
-        c.br.SetColor(&if c.dark { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.08) });
-        c.rt.FillRectangle(&rf(rr.left - 20.0, rr.bottom - 1.0, rr.right + 20.0, rr.bottom), &c.br);
-    });
-    p.groups.push(plain(head));
     // resoluções numa lista dentro da caixa (a atual destacada); "Mostrar todas" abre as de outras proporções
     let all = *ALL_RES.get();
     let cur_ar = if mode.h > 0 { mode.w as f32 / mode.h as f32 } else { 0.0 };
@@ -742,17 +707,13 @@ pub fn fundo() -> Page {
         *SECS.get() = Some((build_secs(), now));
     }
     let secs = SECS.get().as_ref().unwrap().0.clone();
-    const TW: f32 = 104.0;
-    const TH: f32 = 64.0;
-    const LABEL: f32 = 20.0;
-    const GAP: f32 = 12.0;
-    const HEAD: f32 = 30.0;
+    use crate::wallpaper_grid::{Grid, GAP, HEAD, LABEL};
     for s in secs {
         let per_row = 4usize;
         let open = OPEN_SECS.get().contains(&s.title);
         let count = if open { s.items.len() } else { s.items.len().min(per_row) };
         let (items, title, cur2) = (s.items.clone(), s.title.clone(), cur.clone());
-        let grid = custom(HEAD + count.div_ceil(per_row) as f32 * (TH + LABEL + GAP) + 10.0, move |c, rr| unsafe {
+        let mut grid = custom(0.0, move |c, rr| unsafe {
             text(c, &title, rf(rr.left + 2.0, rr.top, rr.right - 160.0, rr.top + 24.0), &c.bold, c.text);
             if items.len() > 4 {
                 let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -760,9 +721,8 @@ pub fn fundo() -> Page {
                 let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
             }
             let top = rr.top + HEAD;
-            let per = (((rr.right - rr.left + GAP) / (TW + GAP)) as usize).max(1);
-            let tw = (rr.right - rr.left - (per - 1) as f32 * GAP) / per as f32;
-            let th = tw * TH / TW;
+            let layout = Grid::new(rr.right - rr.left);
+            let (per, tw, th) = (layout.columns, layout.width, layout.height);
             for (i, it) in items.iter().take(count).enumerate() {
                 let x = rr.left + (i % per) as f32 * (tw + GAP);
                 let y = top + (i / per) as f32 * (th + LABEL + GAP);
@@ -788,6 +748,7 @@ pub fn fundo() -> Page {
                 text(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
             }
         });
+        grid.height_for_width = Some(Rc::new(move |width| Grid::new(width).total_height(count)));
         let (items, title) = (s.items.clone(), s.title.clone());
         let grid = on_click_at(grid, move |p, rr| {
             if p.y < rr.top + HEAD {
@@ -800,19 +761,8 @@ pub fn fundo() -> Page {
                 }
                 return;
             }
-            let top = rr.top + HEAD;
-            let per = (((rr.right - rr.left + GAP) / (TW + GAP)) as usize).max(1);
-            let tw = (rr.right - rr.left - (per - 1) as f32 * GAP) / per as f32;
-            let th = tw * TH / TW;
-            let colx = ((p.x - rr.left) / (tw + GAP)).floor() as i32;
-            let row = ((p.y - top) / (th + LABEL + GAP)).floor() as i32;
-            if colx < 0 || colx as usize >= per || row < 0 {
-                return;
-            }
-            let i = row as usize * per + colx as usize;
-            if i >= count {
-                return;
-            }
+            let layout = Grid::new(rr.right - rr.left);
+            let Some(i) = layout.item_at(p.x - rr.left, p.y - rr.top, count) else { return };
             if items[i].path == "*adicionar*" {
                 add_photo();
                 return;
