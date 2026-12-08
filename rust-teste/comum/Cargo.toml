@@ -32,6 +32,7 @@ features = [
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
     "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_MobileBroadband",
     "Win32_NetworkManagement_NetManagement",
     "Win32_Graphics_Printing",
     "Win32_Security_Authentication_Identity",

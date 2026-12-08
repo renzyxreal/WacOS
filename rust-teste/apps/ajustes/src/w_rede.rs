@@ -216,10 +216,10 @@ pub fn proxies() -> Page {
 pub fn grupo_rede() -> Group {
     g(vec![
         link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
-        wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
+        link("Modo Avião", || push_page("Modo Avião", crate::mobile_network::airplane), 0xE709, C_BLUE),
         link("Compartilhamento de Internet", || push_page("Compartilhamento de Internet", crate::network_panels::hotspot), 0xE701, C_BLUE),
         link("Uso de Dados", || push_page("Uso de Dados", crate::network_panels::usage), 0xE9D9, C_BLUE),
-        wc::so_windows("Discagem e Celular", "ms-settings:network-cellular", ""),
+        link("Dados celulares", || push_page("Dados celulares", crate::mobile_network::cellular), 0xE870, C_BLUE),
         link("Adaptadores de Rede", || push_page("Adaptadores de Rede", crate::network_panels::adapters), 0xE839, C_BLUE),
     ], "Mais", "")
 }

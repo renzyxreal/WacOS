@@ -32,6 +32,7 @@ mod w_rede;
 mod proxy_config;
 mod network_config;
 mod network_panels;
+mod mobile_network;
 mod w_som;
 mod w_tela;
 mod w_teste;
@@ -3540,6 +3541,7 @@ fn foto(pasta: &str, so: Option<String>) {
         show_page();
         if so.is_some() {
             network_panels::prepare_capture(id);
+            mobile_network::prepare_capture(id);
             w_mapa::abre_sub(id);
         }
         let nome = format!("{:02}-{id}", n + 1);

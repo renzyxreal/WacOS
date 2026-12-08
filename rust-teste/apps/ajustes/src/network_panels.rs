@@ -2,10 +2,10 @@ use std::{sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::{SystemTime, UNIX
 use comum::{*, windows::{core::*, Foundation::DateTime, Networking::{Connectivity::*, NetworkOperators::*}, Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED}}};
 use crate::{modelo::*, paginas::*, w_comum as wc};
 
-type Outcome<T> = std::result::Result<T, String>;
-struct Cache<T> { value: Mutex<Option<T>>, error: Mutex<String>, busy: AtomicBool }
-impl<T> Cache<T> { const fn new() -> Self { Self { value: Mutex::new(None), error: Mutex::new(String::new()), busy: AtomicBool::new(false) } } }
-fn work<T: Send + 'static>(cache: &'static Cache<T>, read: fn() -> Outcome<T>, action: impl FnOnce() -> Outcome<()> + Send + 'static) {
+pub(super) type Outcome<T> = std::result::Result<T, String>;
+pub(super) struct Cache<T> { pub(super) value: Mutex<Option<T>>, pub(super) error: Mutex<String>, pub(super) busy: AtomicBool }
+impl<T> Cache<T> { pub(super) const fn new() -> Self { Self { value: Mutex::new(None), error: Mutex::new(String::new()), busy: AtomicBool::new(false) } } }
+pub(super) fn work<T: Send + 'static>(cache: &'static Cache<T>, read: fn() -> Outcome<T>, action: impl FnOnce() -> Outcome<()> + Send + 'static) {
     if crate::modo_foto() || cache.busy.swap(true, Ordering::SeqCst) { return; }
     std::thread::spawn(move || {
         let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
@@ -21,18 +21,18 @@ fn work<T: Send + 'static>(cache: &'static Cache<T>, read: fn() -> Outcome<T>, a
     });
     crate::rebuild();
 }
-fn begin<T: Send + 'static>(cache: &'static Cache<T>, read: fn() -> Outcome<T>) {
+pub(super) fn begin<T: Send + 'static>(cache: &'static Cache<T>, read: fn() -> Outcome<T>) {
     let empty = cache.value.lock().unwrap().is_none();
     let clean = cache.error.lock().unwrap().is_empty();
     if empty && clean { work(cache, read, || Ok(())); }
 }
-fn footer<T: Send + 'static>(p: &mut Page, cache: &'static Cache<T>, read: fn() -> Outcome<T>) {
+pub(super) fn footer<T: Send + 'static>(p: &mut Page, cache: &'static Cache<T>, read: fn() -> Outcome<T>) {
     let error = cache.error.lock().unwrap().clone();
     if !error.is_empty() { p.groups.push(g0(vec![hint(&error)])); }
     if cache.busy.load(Ordering::SeqCst) { p.groups.push(g0(vec![hint("Atualizando…")])); }
     p.groups.push(g0(vec![button("Atualizar", "Atualizar", move || work(cache, read, || Ok(())), "")]));
 }
-fn hint(text: &str) -> Row {
+pub(super) fn hint(text: &str) -> Row {
     let text = tr(text);
     let mut row = note(&text);
     row.height = (38.0 + (text.chars().count() / 65) as f32 * 18.0).min(146.0);
