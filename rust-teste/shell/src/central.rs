@@ -249,6 +249,8 @@ struct C {
     tf_tile: Option<IDWriteTextFormat>,
     tf_glyph: Option<IDWriteTextFormat>,
     art: Option<ID2D1Bitmap>,
+    /// Reused by all modules in one paint; discarded before using the next render context.
+    sheen: Option<ID2D1LinearGradientBrush>,
     hits: Vec<Hit>,
     drag: Option<HitId>,
     drag_track: RectF,
@@ -298,6 +300,7 @@ fn c() -> &'static mut C {
         tf_tile: None,
         tf_glyph: None,
         art: None,
+        sheen: None,
         hits: Vec::new(),
         drag: None,
         drag_track: rf(0.0, 0.0, 0.0, 0.0),
@@ -1533,6 +1536,37 @@ unsafe fn trimming(f: &IDWriteTextFormat) {
     let dots = ui::dw().CreateEllipsisTrimmingSign(f).ok();
     let _ = f.SetTrimming(&t, dots.as_ref());
 }
+/// A restrained vertical sheen gives Golden Gate modules depth without changing their silhouette.
+/// Keep it separate from the backdrop: that still owns blur, transparency and reduced-effects fallbacks.
+unsafe fn module_sheen(dc: &ID2D1DeviceContext, r: RectF, rad: f32, dark: bool) {
+    if !liquid::golden() { return; }
+    if c().sheen.is_none() {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: col(1.0, 1.0, 1.0, if dark { 0.065 } else { 0.14 }) },
+            D2D1_GRADIENT_STOP { position: 0.48, color: col(1.0, 1.0, 1.0, 0.015) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: col(0.0, 0.0, 0.0, if dark { 0.045 } else { 0.025 }) },
+        ];
+        let Ok(gs) = rt_of(dc).CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let Ok(gradient) = dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: pt(r.left, r.top), endPoint: pt(r.left, r.bottom),
+        }, None, &gs) else { return };
+        c().sheen = Some(gradient);
+    }
+    if let Some(gradient) = c().sheen.as_ref() {
+        gradient.SetStartPoint(pt(r.left, r.top));
+        gradient.SetEndPoint(pt(r.left, r.bottom));
+        dc.FillRoundedRectangle(&comum::rr(r, rad, rad), gradient);
+    }
+}
+/// Row feedback uses the existing pointer position and the exact action bounds; no input behavior changes.
+unsafe fn row_feedback(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, r: RectF, selected: bool) {
+    if !liquid::golden() { return; }
+    let hovered = inside(&r, c().hover);
+    if selected || hovered {
+        br.SetColor(&col(1.0, 1.0, 1.0, if hovered { 0.14 } else { 0.07 }));
+        dc.FillRoundedRectangle(&comum::rr(r, 8.0, 8.0), br);
+    }
+}
 unsafe fn tile(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, r: RectF) {
     let rt = rt_of(dc);
     if liquid::on() {
@@ -2313,6 +2347,8 @@ fn tahoe_tint() -> Cor {
 }
 #[allow(clippy::too_many_lines)]
 unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pieces: &mut Vec<backdrop::Piece>) {
+    // A paint may use a recreated device or the offscreen photo context. Never reuse a device brush across paints.
+    c().sheen = None;
     let cs = c();
     let st = snapshot();
     refresh_art(dc, &st);
@@ -2355,6 +2391,11 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         }
         br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.03 } else { 0.06 }));
         dc.FillRoundedRectangle(&comum::rr(r, rad, rad), &br);
+        module_sheen(dc, r, rad, dark);
+        if liquid::golden() && hov && !cs.editing {
+            br.SetColor(&col(1.0, 1.0, 1.0, 0.045));
+            dc.FillRoundedRectangle(&comum::rr(r, rad, rad), &br);
+        }
         let (lpx, lpy) = if cs.luz.x >= 0.0 { (cs.luz.x, cs.luz.y) } else { (cs.hover.x, cs.hover.y) };
         let (lx, ly) = if hov { (((lpx - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0), ((lpy - r.top) / (r.bottom - r.top).max(1.0)).clamp(0.0, 1.0)) } else { (-1.0, -1.0) };
         let spec = if hov {
@@ -2370,8 +2411,16 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
     };
     let circle_btn = |cc: Ponto, r: f32, on: bool, sy: &str, fb: u16, on_color: Cor| {
         if on {
+            if liquid::golden() {
+                br.SetColor(&col(0.0, 0.0, 0.0, 0.10));
+                dc.FillEllipse(&ell(pt(cc.x, cc.y + 1.0), r, r), &br);
+            }
             br.SetColor(&col(1.0, 1.0, 1.0, 0.98));
             dc.FillEllipse(&ell(cc, r, r), &br);
+            if liquid::golden() {
+                br.SetColor(&col(1.0, 1.0, 1.0, 0.65));
+                dc.DrawEllipse(&ell(cc, r - 0.5, r - 0.5), &br, 1.0, None);
+            }
         }
         // tamanho do símbolo (pedido do broco no Discord: "the icons are huge"). Medido nas capturas do macOS 26/27:
         // num botão de 64 o símbolo ocupa ~27 pt (era 0,56 do raio = 36 pt) e no círculo de 36 das cápsulas ~18 pt
@@ -2439,6 +2488,10 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         } else {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.16));
             dc.FillRoundedRectangle(&comum::rr(art, 9.0, 9.0), &br);
+            if liquid::golden() {
+                module_sheen(dc, art, 9.0, dark);
+                sym(dc, &br, "music.note", 0xEC4F, rf(art.left + 14.0, art.top + 12.0, art.right - 14.0, art.bottom - 12.0), white2);
+            }
         }
         let title = if st.has_media && !st.title.is_empty() { st.title.clone() } else { tr("Nada Tocando") };
         text(dc, &br, &title, rf(med.left + 16.0, med.top + 66.0, med.right - 12.0, med.top + 84.0), &tf_bold, white);
@@ -2447,6 +2500,13 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         }
         let (my, mcx) = (med.bottom - 22.0, (med.left + med.right) / 2.0);
         let ctl = if st.has_media { white } else { white2 };
+        for button in [
+            rf(mcx - 54.0, my - 18.0, mcx - 20.0, my + 18.0),
+            rf(mcx - 18.0, my - 18.0, mcx + 18.0, my + 18.0),
+            rf(mcx + 20.0, my - 18.0, mcx + 54.0, my + 18.0),
+        ] {
+            row_feedback(dc, &br, button, false);
+        }
         // não há "backward.fill" no pacote de símbolos: caía no glifo da Segoe (|◁ vazado), diferente do ▶▶ cheio ao
         // lado (Discord). O "forward.fill" espelhado, como na Ilha e no widget de música.
         let mut old = Matrix3x2::default();
@@ -2463,6 +2523,10 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
     let draw_track = |tr_: RectF, kx: f32| {
         br.SetColor(&track_color());
         dc.FillRoundedRectangle(&comum::rr(tr_, 2.5, 2.5), &br);
+        if liquid::golden() {
+            br.SetColor(&col(0.0, 0.0, 0.0, 0.12));
+            dc.DrawRoundedRectangle(&comum::rr(tr_, 2.5, 2.5), &br, 0.5, None);
+        }
         br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
         dc.FillRoundedRectangle(&comum::rr(rf(tr_.left, tr_.top, kx.max(tr_.left + 5.0), tr_.bottom), 2.5, 2.5), &br);
     };
@@ -2549,8 +2613,16 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         let tf_t = TF_T.with(|t| t.clone());
         // as linhas do detalhe (nome, "Ajustes de…", "Nenhuma rede…") à esquerda e no meio da altura, como no Mac:
         // com o formato dos blocos (centrado, em cima) o nome ficava solto no meio (teste ao vivo, 27/11/2026)
-        thread_local!(static TF_ROW: IDWriteTextFormat = ui::fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL));
-        let tf_row = TF_ROW.with(|t| t.clone());
+        thread_local! {
+            static TF_ROW: IDWriteTextFormat = ui::fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL);
+            static TF_ROW_GOLDEN: IDWriteTextFormat = {
+                let f = ui::fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL);
+                // Keep the untrimmed format intact when switching back to Tahoe.
+                unsafe { trimming(&f); }
+                f
+            };
+        }
+        let tf_row = if liquid::golden() { TF_ROW_GOLDEN.with(|t| t.clone()) } else { TF_ROW.with(|t| t.clone()) };
         let titles = ["Wi‑Fi", "Bluetooth", "Foco", "Tela", "Som"];
         text(dc, &br, &tr(titles[det as usize]), rf(l_, full.top + 10.0, r_ - 60.0, full.top + 34.0), &tf_t, white);
         let sw = |on: bool| {
@@ -2571,6 +2643,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         let row = |name: &str, sy: &str, fb: u16, on: bool, on_color: Cor, arg: i32, lock: bool, y: &mut f32| {
             let cy = *y + DET_ROW / 2.0;
             let cc = pt(l_ + 13.0, cy);
+            row_feedback(dc, &br, rf(full.left + 4.0, *y, full.right - 4.0, *y + DET_ROW), on);
             br.SetColor(&if on { on_color } else { col(1.0, 1.0, 1.0, 0.18) });
             dc.FillEllipse(&ell(cc, 13.0, 13.0), &br);
             sym(dc, &br, sy, fb, rf(cc.x - 7.0, cy - 7.0, cc.x + 7.0, cy + 7.0), white);
@@ -2585,6 +2658,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
             br.SetColor(&col(1.0, 1.0, 1.0, 0.14));
             dc.FillRectangle(&rf(l_, *y + 5.0, r_, *y + 5.0 + 1.0 / k), &br);
             *y += DET_SEP;
+            row_feedback(dc, &br, rf(full.left + 4.0, *y, full.right - 4.0, *y + DET_LINK), false);
             text(dc, &br, link, rf(l_, *y, r_, *y + DET_LINK), &tf_row, white);
             hit(HitId::DetSet, rf(full.left + 4.0, *y, full.right - 4.0, *y + DET_LINK), -1);
         };
