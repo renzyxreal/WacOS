@@ -37,6 +37,8 @@ mod network_security;
 mod vpn;
 mod firewall;
 mod app_audio;
+mod bluetooth;
+mod bluetooth_audio;
 mod night_shift;
 mod w_som;
 mod w_tela;
@@ -3544,6 +3546,7 @@ fn foto(pasta: &str, so: Option<String>) {
         a().hist_at = 0;
         a().scroll = 0.0;
         a().scroll_target = 0.0;
+        if so.is_some() { bluetooth::prepare_capture(id); }
         show_page();
         if so.is_some() {
             network_panels::prepare_capture(id);
@@ -3551,6 +3554,7 @@ fn foto(pasta: &str, so: Option<String>) {
             vpn::prepare_capture(id);
             firewall::prepare_capture(id);
             app_audio::prepare_capture(id);
+            bluetooth::prepare_capture(id);
             night_shift::prepare_capture(id);
             w_mapa::abre_sub(id);
         }

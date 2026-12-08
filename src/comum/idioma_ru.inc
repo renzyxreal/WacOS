@@ -1977,3 +1977,9 @@
 { L"Horários personalizados", L"По времени" },
 { L"Pôr do sol", L"Закат" },
 { L"Nascer do sol", L"Восход" },
+
+{ L"Carga indisponível", L"Заряд недоступен" },
+{ L"Emparelhar", L"Создать пару" },
+{ L"PIN…", L"PIN…" },
+{ L"Coloque o dispositivo no modo de emparelhamento.", L"Переведите устройство в режим сопряжения." },
+{ L"Esquecer", L"Забыть устройство" },

@@ -1991,3 +1991,9 @@
 { L"Horários personalizados", L"Custom hours" },
 { L"Pôr do sol", L"Sunset" },
 { L"Nascer do sol", L"Sunrise" },
+
+{ L"Carga indisponível", L"Battery unavailable" },
+{ L"Emparelhar", L"Pair" },
+{ L"PIN…", L"PIN…" },
+{ L"Coloque o dispositivo no modo de emparelhamento.", L"Put your device in pairing mode." },
+{ L"Esquecer", L"Forget" },

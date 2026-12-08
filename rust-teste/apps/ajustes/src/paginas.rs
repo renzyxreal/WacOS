@@ -424,69 +424,7 @@ pub fn wifi() -> Page {
 }
 
 // ================= Bluetooth
-pub fn bluetooth() -> Page {
-    let mut p = Page::default();
-    let st = sys::radio_state(sys::RADIO_BT);
-    if st == -1 {
-        p.groups.push(plain(hero(0xE702, C_BLUE, "Bluetooth", "Nenhum adaptador Bluetooth foi encontrado neste computador.")));
-        return p;
-    }
-    let name = sys::about().computer.clone();
-    let mut t = toggle("Bluetooth", || sys::radio_state(sys::RADIO_BT) == 1, |on| sys::set_radio(sys::RADIO_BT, on), "Conecte acessórios para ouvir música, digitar e jogar.");
-    t.icon = 0xE702;
-    t.icon_color = C_BLUE;
-    let mut top = g0(vec![t]);
-    if st == 1 {
-        top.rows.push(note(&format!("{}{}{}", tr("Este computador está detectável como “"), name, tr("” enquanto os ajustes do Bluetooth estão abertos."))));
-    }
-    p.groups.push(top);
-    if st == 0 {
-        return p;
-    }
-    let mut mine = g(vec![], "Meus Dispositivos", "");
-    for d in sys::bluetooth_devices() {
-        // ícone pelo tipo (classe Bluetooth: periférico = mouse/teclado, áudio = fone), nome e o estado embaixo, (i) à direita
-        let (nm, con, cls) = (d.name.clone(), d.connected, d.cls);
-        let r = custom(52.0, move |c, rr| unsafe {
-            let (major, minor) = ((cls >> 8) & 0x1F, (cls >> 2) & 0x3F);
-            let gl = match major {
-                4 => 0xE7F6,
-                5 => {
-                    if minor & 0x10 != 0 {
-                        0xE765
-                    } else {
-                        0xE962
-                    }
-                }
-                2 => 0xE8EA,
-                _ => 0xE702,
-            };
-            text(c, &g1(gl), rf(rr.left + 10.0, rr.top, rr.left + 36.0, rr.bottom), &c.glyph, c.text2);
-            text(c, &nm, rf(rr.left + 46.0, rr.top + 7.0, rr.right - 50.0, rr.top + 27.0), &c.body, c.text);
-            text(c, if con { "Conectado" } else { "Não Conectado" }, rf(rr.left + 46.0, rr.top + 27.0, rr.right - 50.0, rr.top + 45.0), &c.note, c.text2);
-            let (cx, cy) = (rr.right - 22.0, (rr.top + rr.bottom) / 2.0);
-            c.br.SetColor(&c.text2);
-            c.rt.DrawEllipse(&ell(pt(cx, cy), 9.0, 9.0), &c.br, 1.2, None);
-            text(c, "i", rf(cx - 9.0, cy - 9.0, cx + 9.0, cy + 9.0), &c.center, c.text2);
-        });
-        let nm2 = d.name.clone();
-        mine.rows.push(on_click_at(r, move |_, _| {
-            let (n, c) = (nm2.clone(), con);
-            push(&n.clone(), Rc::new(move || crate::w_rede::bt_detalhe(n.clone(), c)));
-        }));
-    }
-    if mine.rows.is_empty() {
-        mine.rows.push(note("Nenhum dispositivo emparelhado."));
-    }
-    p.groups.push(mine);
-    p.groups.push(g(vec![button("Novo dispositivo", "Adicionar…", || {
-        let s = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
-        shell_open(&format!("{s}\\System32\\DevicePairingWizard.exe"), None);
-    }, "")], "Dispositivos Próximos", ""));
-    p.groups.push(crate::w_rede::grupo_bt());
-    p.groups.push(plain(buttons(vec![("Avançado…", f0(|| open_uri("ms-settings:bluetooth")))])));
-    p
-}
+pub fn bluetooth() -> Page { crate::bluetooth::page() }
 
 // ================= Rede
 fn rede_detalhe(n: &sys::NetIf) -> Page {
