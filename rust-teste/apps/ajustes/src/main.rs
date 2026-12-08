@@ -15,6 +15,7 @@ mod modelo;
 mod paginas;
 mod paginas2;
 mod paginas3;
+mod wallpaper_grid;
 mod mouse;
 mod sistema;
 mod storage;
@@ -1089,6 +1090,9 @@ fn update_side_visible() {
 
 // ================= Layout do conteúdo
 fn row_height(r: &Row, w_: f32) -> f32 {
+    if let Some(height) = &r.height_for_width {
+        return height(w_);
+    }
     if r.kind == Kind::Custom || r.height > 0.0 {
         return r.height;
     }
@@ -2113,7 +2117,7 @@ fn leo_page(c: &Ctx, sw: f32, sh: f32, top: f32) {
             y += th + 8.0;
         }
         for (ri, r) in g.rows.iter().enumerate() {
-            let rh = leo_row_h(r, x1 - col_x);
+            let rh = r.height_for_width.as_ref().map_or_else(|| leo_row_h(r, x1 - col_x), |height| height(x1 - x0));
             let rr_ = rf(x0, y, x1, y + rh);
             if rr_.bottom > top - 60.0 && rr_.top < sh + 60.0 {
                 leo_row(c, r, rr_, x0, col_x, gi, ri);
