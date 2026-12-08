@@ -589,7 +589,7 @@
 { L"App Store", L"App Store" },
 { L"Descobrir", L"Откройте для себя" },
 { L"Arcade", L"Arcade" },
-{ L"Criar", L"Создавайте" },
+{ L"Criar", L"Создать" },
 { L"Trabalhar", L"Работайте" },
 { L"Jogar", L"Играйте" },
 { L"Desenvolver", L"Разрабатывайте" },

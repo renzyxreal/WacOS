@@ -33,6 +33,9 @@ mod proxy_config;
 mod network_config;
 mod network_panels;
 mod mobile_network;
+mod network_security;
+mod vpn;
+mod firewall;
 mod w_som;
 mod w_tela;
 mod w_teste;
@@ -382,6 +385,7 @@ pub fn rebuild() {
         // a foto refaz a página na hora
     }
 }
+pub fn scroll_top() { a().scroll = 0.0; a().scroll_target = 0.0; invalidate(); }
 pub fn redraw() {
     invalidate();
 }
@@ -3542,6 +3546,8 @@ fn foto(pasta: &str, so: Option<String>) {
         if so.is_some() {
             network_panels::prepare_capture(id);
             mobile_network::prepare_capture(id);
+            vpn::prepare_capture(id);
+            firewall::prepare_capture(id);
             w_mapa::abre_sub(id);
         }
         let nome = format!("{:02}-{id}", n + 1);

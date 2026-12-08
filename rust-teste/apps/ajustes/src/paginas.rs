@@ -510,7 +510,7 @@ pub fn rede() -> Page {
         ifs.rows.push(note("Nenhum adaptador de rede encontrado."));
     }
     p.groups.push(ifs);
-    p.groups.push(g(vec![uri("Firewall", "windowsdefender://network", 0xE83D, C_RED), uri("VPN", "ms-settings:network-vpn", 0xE705, C_BLUE)], "Outros Serviços", ""));
+    p.groups.push(g(vec![link("Firewall", || push_page("Firewall", crate::firewall::page), 0xE83D, C_RED), link("VPN", || push_page("VPN", crate::vpn::page), 0xE705, C_BLUE)], "Outros Serviços", ""));
     p.groups.push(crate::w_rede::grupo_rede());
     p
 }
