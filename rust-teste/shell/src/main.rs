@@ -26,6 +26,7 @@ mod dashboard;
 mod desempenho; // medições de quadros, timers e CPU (diag_desempenho=1)
 mod dica;
 mod dialogs;
+mod file_filter;
 mod dock;
 mod encaixe;
 mod espacos;
