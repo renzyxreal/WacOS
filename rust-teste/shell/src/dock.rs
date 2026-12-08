@@ -234,6 +234,9 @@ struct D {
     indicador: i32,
     indicador_grande: bool,
     min_no_icone: bool,
+    /// apps sem o número vermelho (comum::numeros), e nenhum número com o Não Perturbe ligado
+    sem_numero: Vec<String>,
+    foco_sem_numeros: bool,
     rotulos: bool,
     sep_hover: bool,
     resizing: bool,
@@ -387,6 +390,8 @@ fn new_d() -> D {
         indicador: 0,
         indicador_grande: false,
         min_no_icone: false,
+        sem_numero: Vec::new(),
+        foco_sem_numeros: false,
         rotulos: true,
         sep_hover: false,
         resizing: false,
@@ -1838,9 +1843,16 @@ fn now_ft() -> i64 {
         (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64
     }
 }
+fn mostra_numero(a: &App) -> bool {
+    !(d().foco_sem_numeros && foco::calado()) && (d().sem_numero.is_empty() || !d().sem_numero.contains(&numeros::chave(&a.id, &a.exe)))
+}
 fn badge_count(a: &App) -> i32 {
     if a.finder {
         return 0;
+    }
+    if shell::foto() {
+        // --ajuste=foto_numero=discord.exe:2 (a foto não lê as notificações da pessoa)
+        return shell::setting("foto_numero", "").rsplit_once(':').filter(|x| x.0 == numeros::chave(&a.id, &a.exe)).and_then(|x| x.1.parse().ok()).unwrap_or(0);
     }
     let mut title = 0;
     for w in &a.wins {
@@ -2409,7 +2421,7 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             }
             if it.kind == Kind::App {
                 let n = badge_count(&l[it.app as usize]);
-                if n > 0 {
+                if n > 0 && mostra_numero(&l[it.app as usize]) {
                     let m = if mac { (iw.right - iw.left) * 0.10 } else { 0.0 };
                     draw_badge(rt, &br, rf(iw.left + m, iw.top + m, iw.right - m, iw.bottom - m), n);
                 }
@@ -2812,6 +2824,10 @@ fn context_menu(i: usize) {
     }
     opts.sub.push(mi(&tr("Abrir ao Iniciar Sessão"), 11).checked(apps::open_at_login(&a)));
     opts.sub.push(mi(&tr("Mostrar no Finder"), 12));
+    let numero = !d().sem_numero.contains(&numeros::chave(&a.id, &a.exe));
+    if !a.finder {
+        opts.sub.push(mi(&tr("Mostrar número de avisos"), 26).checked(numero));
+    }
     opts.sub.push(MItem::sep());
     opts.sub.push(mi(&tr("Alterar Ícone…"), 18));
     if !custom_icon_path(&a).is_empty() {
@@ -2861,6 +2877,10 @@ fn context_menu(i: usize) {
         22 => apps::renomear(&icon_name(ap), &icon_exe(ap)),
         23 => {
             shell::set_setting("dock_finder", if d().mostra_finder { "0" } else { "1" });
+            reload_settings();
+        }
+        26 => {
+            shell::set_setting(numeros::AJUSTE, &numeros::com(&shell::setting(numeros::AJUSTE, ""), &numeros::chave(&ap.id, &ap.exe), !numero));
             reload_settings();
         }
         19 => apps::restore_icon(&icon_name(ap), &icon_exe(ap)),
@@ -3690,6 +3710,8 @@ fn read_settings() {
     st.indicador = (shell::setting("dock_indicador", "ponto") == "traco") as i32;
     st.indicador_grande = shell::setting("dock_indicador_tamanho", "normal") == "grande";
     st.min_no_icone = shell::setting("dock_minimizar_no_icone", "0") == "1";
+    st.sem_numero = numeros::lista(&shell::setting(numeros::AJUSTE, ""));
+    st.foco_sem_numeros = shell::setting("foco_sem_numeros", "0") == "1";
     st.rotulos = shell::setting("dock_rotulos", "1") != "0";
     st.pos = match shell::setting("dock_posicao", "baixo").as_str() {
         "esquerda" => 1,
@@ -3708,7 +3730,7 @@ fn badges_changed_v() {
     for a in apps::list().iter() {
         let n = badge_count(a);
         if let Some(&f) = d().last_badge.get(&a.id) {
-            if n > f && shell::setting("pulo_notificacao", "1") == "1" {
+            if n > f && !foco::calado() && shell::setting("pulo_notificacao", "1") == "1" {
                 d().nudge.insert(a.id.clone(), unsafe { GetTickCount() });
                 any = true;
             }

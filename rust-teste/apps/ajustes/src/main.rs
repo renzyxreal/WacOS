@@ -3571,7 +3571,7 @@ fn foto(pasta: &str, so: Option<String>) {
         a().hist_at = 0;
         a().leo_all = false;
         show_page();
-        for (t, f) in [("Sobre", sobre as fn() -> Page), ("Atualização de Software", atualizacao), ("Transparência e Efeitos", paginas2::transparencia_efeitos)] {
+        for (t, f) in [("Sobre", sobre as fn() -> Page), ("Atualização de Software", atualizacao), ("Transparência e Efeitos", paginas2::transparencia_efeitos), ("Números no Dock", paginas3::numeros_dock)] {
             push(t, Rc::new(f));
             println!("sub {t}: {:?}", shot(&format!("sub-{}", t.split(' ').next().unwrap().to_lowercase())));
         }

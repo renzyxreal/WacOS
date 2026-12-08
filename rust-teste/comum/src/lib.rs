@@ -10,6 +10,7 @@ pub use windows;
 
 pub mod ado;
 pub mod edicao;
+pub mod foco; // o Não Perturbe do Windows
 pub mod ajustes;
 pub mod ampliacao;
 pub mod barravideo;
@@ -26,6 +27,7 @@ pub mod idioma;
 pub mod leopard;
 pub mod nomes;
 pub mod novoarq; // Novo Arquivo (issue #454)
+pub mod numeros; // apps sem o número vermelho no Dock
 pub mod pressao;
 pub mod rede;
 pub mod semaforo;

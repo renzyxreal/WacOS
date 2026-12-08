@@ -852,6 +852,40 @@ pub fn notificacoes() -> Page {
         flag("Calendário na Central de Notificações", "central_calendario", "1", ""),
         flag("Relógio na Central de Notificações", "central_relogio", "1", ""),
     ], "Central de Notificações", ""));
+    // pedido no Discord (Ren!): esconder o número de um app, como os Avisos do iPhone
+    p.groups.push(g0(vec![link_v("Números no Dock", || push_page("Números no Dock", numeros_dock), 0xEA8F, C_RED, || {
+        let n = numeros::lista(&setting(numeros::AJUSTE, "")).len() as i32;
+        if n == 0 { String::new() } else { cf!(tr("Ocultos: %d"), n) }
+    })]));
+    p
+}
+/// os apps fixos do Dock (dock.txt) e os que já estão sem o número
+pub fn numeros_dock() -> Page {
+    let mut p = Page::default();
+    let mut v: Vec<(String, String)> = Vec::new();
+    for l in app2d::read_lines(&data_path("dock.txt")) {
+        let c: Vec<&str> = l.trim_start_matches('\u{feff}').split('\t').collect();
+        if c.len() < 3 {
+            continue;
+        }
+        let k = numeros::chave(c[0], c.get(3).copied().unwrap_or(""));
+        if !v.iter().any(|x| x.0 == k) {
+            v.push((k, c[2].to_string()));
+        }
+    }
+    for k in numeros::lista(&setting(numeros::AJUSTE, "")) {
+        if !v.iter().any(|x| x.0 == k) {
+            let nome = k.trim_start_matches("aumid:").to_string();
+            v.push((k, nome));
+        }
+    }
+    v.sort_by_key(|x| x.1.to_lowercase());
+    let mut gr = g(vec![], "Mostrar número de avisos", "Desligado, o ícone do app fica sem o número vermelho. As notificações continuam chegando. Para um app que não está na lista, clique nele no Dock com o botão direito e abra Opções.");
+    for (k, nome) in v {
+        let k2 = k.clone();
+        gr.rows.push(toggle(&nome, move || !numeros::lista(&setting(numeros::AJUSTE, "")).contains(&k), move |on| set_setting(numeros::AJUSTE, &numeros::com(&setting(numeros::AJUSTE, ""), &k2, on)), ""));
+    }
+    p.groups.push(gr);
     p
 }
 
@@ -905,6 +939,21 @@ pub fn som() -> Page {
 pub fn foco() -> Page {
     let mut p = Page::default();
     p.groups.push(plain(hero(0xE708, C_INDIGO, "Foco", "O Foco silencia notificações enquanto você trabalha. No Windows ele se chama Não Incomodar e Sessões de Foco.")));
+    foco::ler_ja();
+    p.groups.push(g0(vec![
+        toggle("Não Perturbe", foco::ativo, |on| {
+            if crate::modo_foto() {
+                return;
+            }
+            foco::mudar_ja(on);
+            if let Some(sh) = crate::paginas2::shell_msg_window() {
+                unsafe {
+                    let _ = PostMessageW(sh, reg_msg("ShellFocoMudou"), WPARAM(0), LPARAM(0));
+                }
+            }
+        }, "Sem banners, sons de notificação e pulos no Dock. As notificações ficam na Central de Notificações. Os alarmes e os apps com prioridade no Windows ainda aparecem."),
+        flag1("Esconder os números do Dock durante o Foco", "foco_sem_numeros", "0"),
+    ]));
     p.groups.push(g0(vec![uri("Não Incomodar", "ms-settings:notifications", 0xE708, C_INDIGO), uri("Sessões de Foco", "ms-clock:", 0xE916, C_INDIGO)]));
     p
 }

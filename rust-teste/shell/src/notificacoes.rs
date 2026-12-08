@@ -220,6 +220,8 @@ struct Dados {
 static DADOS: Mutex<Dados> = Mutex::new(Dados { data: Vec::new(), avisos: Vec::new(), logos: BTreeMap::new(), to_remove: Vec::new(), access: -1, wake: false });
 static CV: Condvar = Condvar::new();
 static RAPIDO_ATE: AtomicU32 = AtomicU32::new(0);
+/// quando o toast do Windows apareceu pela última vez (GetTickCount; 0 = nunca)
+static TOAST_EM: AtomicU32 = AtomicU32::new(0);
 static WND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 fn wnd_post(m: u32, l: isize) {
     let w = WND.load(Ordering::Relaxed);
@@ -297,6 +299,7 @@ fn parse(n: &UserNotification) -> Note {
 fn worker() {
     const INTERVALO_MINIMO: Duration = Duration::from_millis(400);
     let l = UserNotificationListener::Current().ok();
+    foco::ler();
     let mut last_sig = String::new();
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut first = true;
@@ -373,6 +376,7 @@ fn worker() {
             seen = notes.iter().map(|n| n.id).collect();
             first = false;
             if !fresh_notes.is_empty() {
+                foco::ler(); // o Não Perturbe pode ter mudado pelo Windows
                 {
                     let mut d = DADOS.lock().unwrap();
                     let mut combined = notes.clone();
@@ -2633,6 +2637,12 @@ fn banner_show(id: u32) {
     if st.open || st.closing || !banners_on() || st.bwnd.0.is_null() {
         return;
     }
+    let em = TOAST_EM.load(Ordering::Relaxed);
+    let toast = em != 0 && unsafe { GetTickCount() }.wrapping_sub(em) < 4000;
+    if !foco::passa(foco::calado(), foco::do_windows(), toast) {
+        log!("notificação: banner calado (Não Perturbe)");
+        return;
+    }
     let nt = DADOS.lock().unwrap().data.iter().find(|x| x.id == id).cloned();
     if let Some(nt) = nt {
         banner_show_note(nt);
@@ -2757,6 +2767,17 @@ fn checar_avisos() {
             if std::fs::write(&tmp, [&[0xEF, 0xBB, 0xBF][..], out.as_bytes()].concat()).is_ok() {
                 let _ = std::fs::rename(&tmp, &path);
             }
+        }
+    }
+    // Não Perturbe: só os alarmes tocam, como no Mac. O resto não é marcado como avisado e aparece quando ele for desligado
+    if due.iter().any(|x| !x.0.starts_with('A')) {
+        if foco::calado() {
+            foco::atualizar(20000); // desligado pelo Windows: vale na próxima volta
+        } else {
+            foco::ler_ja();
+        }
+        if foco::calado() {
+            due.retain(|x| x.0.starts_with('A'));
         }
     }
     if due.is_empty() {
@@ -3027,6 +3048,7 @@ unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, 
     let st = n();
     st.toast_rect = r;
     st.toast_moved = true;
+    TOAST_EM.store(GetTickCount().max(1), Ordering::Relaxed);
     let _ = SetWindowPos(h, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     RAPIDO_ATE.store(GetTickCount().wrapping_add(3000), Ordering::Relaxed); // a leitura vem já, e depressa por 3 s
     wake();
@@ -3096,6 +3118,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_toast), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         jogo::gancho_posicao(on_toast, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
+    foco::ao_mudar(|| wnd_post(WM_NC_DATA, 0)); // os números do Dock podem sumir ou voltar
     std::thread::spawn(|| {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         worker();

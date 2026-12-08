@@ -81,7 +81,6 @@ const DET_ROW: f32 = 32.0;
 const DET_SEP: f32 = 11.0;
 const DET_LINK: f32 = 22.0;
 const DET_HEAD: f32 = 16.0;
-const PUSH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications";
 const CDP: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CDP";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -724,15 +723,12 @@ fn localsend() -> Option<String> {
     }
 }
 pub(crate) fn toasts_do_windows_ligados() -> bool {
-    reg_dw(PUSH, "ToastEnabled", 1) != 0
+    reg_dw("Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications", "ToastEnabled", 1) != 0
 }
-fn reg_set_dw(key: &str, name: &str, v: u32) {
-    if shell::foto() {
-        return;
-    }
-    let (k, n) = (wz(key), wz(name));
-    unsafe {
-        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, pc(&k), pc(&n), REG_DWORD.0, Some(&v as *const _ as *const c_void), 4);
+fn muda_foco(on: bool) {
+    if !shell::foto() {
+        log!("foco: {}", if on { "ligado" } else { "desligado" });
+        foco::mudar(on);
     }
 }
 fn ssid() -> String {
@@ -1200,7 +1196,8 @@ fn read_fast_agora() {
             mute = v.GetMute().map(|m| m.as_bool()).unwrap_or(false);
         }
     }
-    let focus = !toasts_do_windows_ligados();
+    foco::ler();
+    let focus = foco::ativo();
     let air = reg_dw(CDP, "NearShareChannelUserAuthzPolicy", 0) as i32;
     with_st(|st| {
         st.ssid = s;
@@ -3482,7 +3479,7 @@ fn click(p: Ponto) {
                     Det::Foco => {
                         // um modo: liga o Foco (notificações silenciadas) nele; o mesmo de novo desliga
                         let on = foco_modo(st0.focus) != hit.arg;
-                        reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
+                        muda_foco(on);
                         if on {
                             shell::set_setting("foco_modo", &hit.arg.to_string());
                         }
@@ -3612,7 +3609,7 @@ fn click(p: Ponto) {
             return;
         }
         HitId::Focus => {
-            reg_set_dw(PUSH, "ToastEnabled", if st.focus { 1 } else { 0 });
+            muda_foco(!st.focus);
             with_st(|s| s.focus = !st.focus);
         }
         HitId::Mission => {
@@ -4045,9 +4042,7 @@ pub fn ilha_brilho(v: f32) {
 }
 pub fn ilha_foco() {
     let f = with_st(|s| s.focus);
-    if !shell::foto() {
-        reg_set_dw(PUSH, "ToastEnabled", if f { 1 } else { 0 });
-    }
+    muda_foco(!f);
     with_st(|s| s.focus = !f);
 }
 pub fn ilha_escuro() {
