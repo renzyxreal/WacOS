@@ -125,6 +125,9 @@ fn instala_panico() {
 fn main() {
     instala_panico();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--bluetooth-panel") {
+        std::process::exit(central::bluetooth_preview());
+    }
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
     }

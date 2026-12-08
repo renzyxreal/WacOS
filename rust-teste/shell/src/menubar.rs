@@ -2218,6 +2218,9 @@ fn run(id: i32, app: Option<&mut App>) {
     }
 }
 fn show_at(hit: i32, items: &[Item]) -> i32 {
+    show_menu(hit, |owner, at| ctxmenu::show_items(owner, at, items))
+}
+fn show_menu(hit: i32, show: impl FnOnce(HWND, POINT) -> i32) -> i32 {
     s().open = hit;
     s().open_bar = cur();
     render();
@@ -2241,7 +2244,7 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = ShowWindow(s().owner, SW_SHOWNA); // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
         let _ = SetForegroundWindow(s().owner); // o menu fecha se a janela dona não estiver na frente
     }
-    let id = ctxmenu::show_items(s().owner, p, items);
+    let id = show(s().owner, p);
     unsafe {
         let _ = ShowWindow(s().owner, SW_HIDE);
     }
@@ -2454,38 +2457,7 @@ fn click(p: Ponto, right: bool) {
             som::toggle(ir);
         }
         Kind::Bt => {
-            // PR #178: os dispositivos com bateria, para escolher quais aparecem na barra
-            central::refresh_bluetooth_batteries();
-            let devices = central::bluetooth_batteries();
-            let mut escolhidos = shell::setting("barra_baterias_bt", "");
-            let mut items = vec![it(&tr("Bluetooth"), 0).disabled(true)];
-            if !devices.is_empty() {
-                items.push(sep());
-                items.push(it(&tr("Mostrar na barra de menus"), 0).disabled(true));
-                for (i, d) in devices.iter().enumerate() {
-                    let chave = format!("|{}|", d.address);
-                    items.push(it(&format!("{} {}%", d.name, d.battery), i as i32 + 3).checked(escolhidos.contains(&chave)));
-                }
-            }
-            if !escolhidos.is_empty() {
-                items.push(it(&tr("Limpar"), 2));
-            }
-            items.push(sep());
-            items.push(it(&tr("Ajustes de Bluetooth…"), 1));
-            let id = show_at(hit, &items);
-            if id == 1 {
-                shell::open_settings("bluetooth");
-            } else if id == 2 {
-                shell::set_setting("barra_baterias_bt", "");
-            } else if id >= 3 && ((id - 3) as usize) < devices.len() {
-                let chave = format!("|{}|", devices[(id - 3) as usize].address);
-                if let Some(p) = escolhidos.find(&chave) {
-                    escolhidos.replace_range(p..p + chave.len(), "");
-                } else {
-                    escolhidos.push_str(&chave);
-                }
-                shell::set_setting("barra_baterias_bt", &escolhidos);
-            }
+            show_menu(hit, |owner, at| { central::bluetooth_menu(owner, at); 0 });
         }
         Kind::Batt => {
             let st = s().st.clone();

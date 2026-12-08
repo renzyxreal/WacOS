@@ -57,13 +57,13 @@ pub fn find(address: u64) -> Result<(IMMDevice, IMMDevice)> {
     }
 }
 
-pub fn connect(address: u64) -> Result<IMMDevice> {
+pub fn set_connected(address: u64, connected: bool) -> Result<IMMDevice> {
     let (endpoint, adapter) = find(address)?;
     unsafe {
-        if endpoint.GetState()? != DEVICE_STATE_ACTIVE {
+        if (endpoint.GetState()? == DEVICE_STATE_ACTIVE) != connected {
             let control: IKsControl = adapter.Activate(CLSCTX_ALL, None)?;
             let property = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 {
-                Set: KSPROPSETID_BtAudio, Id: KSPROPERTY_ONESHOT_RECONNECT.0 as u32, Flags: KSPROPERTY_TYPE_GET,
+                Set: KSPROPSETID_BtAudio, Id: if connected { KSPROPERTY_ONESHOT_RECONNECT.0 } else { KSPROPERTY_ONESHOT_DISCONNECT.0 } as u32, Flags: KSPROPERTY_TYPE_GET,
             } } };
             let mut returned = 0;
             control.KsProperty(&property, std::mem::size_of_val(&property) as u32, std::ptr::null_mut(), 0, &mut returned)?;

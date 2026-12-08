@@ -1050,3 +1050,4 @@
 { L"Não foi possível alterar o estado do rádio. Verifique as permissões nos Ajustes.", L"Could not change the radio state. Check access in Settings." },
 { L"Não foi possível conectar. Coloque o dispositivo no modo de emparelhamento ou abra os Ajustes de Bluetooth.", L"Could not connect. Put the device in pairing mode or open Bluetooth Settings." },
 { L"Emparelhado", L"Paired" },
+{ L"Desconectando…", L"Disconnecting…" },

@@ -774,3 +774,4 @@
 { L"Não foi possível alterar o estado do rádio. Verifique as permissões nos Ajustes.", L"Не удалось переключить радиомодуль. Проверьте разрешения в настройках." },
 { L"Não foi possível conectar. Coloque o dispositivo no modo de emparelhamento ou abra os Ajustes de Bluetooth.", L"Не удалось подключиться. Включите режим сопряжения на устройстве или откройте настройки Bluetooth." },
 { L"Emparelhado", L"Сопряжено" },
+{ L"Desconectando…", L"Отключение…" },
