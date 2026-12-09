@@ -1001,3 +1001,8 @@
 { L"Usar o Utilitário de Arquivamento", L"Arşiv İzlencesi’ni kullan" },
 { L"Abrir, comprimir e expandir ZIP, 7z e tar no Utilitário de Arquivamento. Desligado, o Finder comprime e expande ZIP sozinho e os outros abrem no app do Windows.", L"ZIP, 7z ve tar dosyalarını Arşiv İzlencesi’nde aç, sıkıştır ve genişlet. Kapalıyken Finder ZIP’i kendisi sıkıştırıp genişletir, diğerleri Windows uygulamasında açılır." },
 { L"Ícones coloridos no painel", L"Panelde renkli simgeler" },
+
+{ L"Estilo da bateria na barra de menus", L"Menü çubuğunda pil görünümü" },
+{ L"Ícone com porcentagem dentro", L"Yüzde simgenin içinde" },
+{ L"Ícone com porcentagem ao lado", L"Yüzde simgenin yanında" },
+{ L"Só o ícone", L"Yalnızca simge" },

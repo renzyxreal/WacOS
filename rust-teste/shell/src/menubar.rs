@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
+use comum::ajustes::{EstiloBateria, BARRA_BATERIA_ESTILO};
 use comum::ctxmenu::Item;
 use comum::windows::core::*;
 use comum::windows::Win32::Devices::Bluetooth::*;
@@ -600,6 +601,7 @@ struct Status {
     wired: bool,
     batt: bool,
     charging: bool,
+    ac_power: bool,
     pct: i32,
     bt: bool,
     sound: bool,
@@ -793,10 +795,16 @@ fn ler_status(st: &mut Status, l: &mut Leitor) {
         }
         // bateria (só em quem tem)
         let mut ps = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut ps).is_ok() && ps.BatteryFlag & 128 == 0 && ps.BatteryFlag != 255 && ps.BatteryLifePercent <= 100 {
+        if crate::foto::exemplo() {
+            st.batt = true;
+            st.pct = 64;
+            st.charging = false;
+            st.ac_power = false;
+        } else if GetSystemPowerStatus(&mut ps).is_ok() && ps.BatteryFlag & 128 == 0 && ps.BatteryFlag != 255 && ps.BatteryLifePercent <= 100 {
             st.batt = true;
             st.pct = ps.BatteryLifePercent as i32;
-            st.charging = ps.ACLineStatus == 1;
+            st.charging = ps.BatteryFlag & 8 != 0;
+            st.ac_power = ps.ACLineStatus == 1;
         } else {
             st.batt = false;
         }
@@ -1335,6 +1343,75 @@ unsafe fn txt(rt: &ID2D1RenderTarget, t: &str, tf: &IDWriteTextFormat, r: RectF,
     let w_ = w(t);
     rt.DrawText(&w_, tf, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
 }
+unsafe fn draw_battery(
+    rt: &ID2D1RenderTarget,
+    br: &ID2D1SolidColorBrush,
+    body: RectF,
+    fg: D2D1_COLOR_F,
+    pct: i32,
+    charging: bool,
+    inside: bool,
+) {
+    let light_ink = fg.r > 0.5;
+    let ink = col(fg.r, fg.g, fg.b, 1.0);
+    let inverse = if light_ink { col(0.08, 0.08, 0.08, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) };
+    let cy = (body.top + body.bottom) * 0.5;
+    let capsule = rr(body, 3.2, 3.2);
+    let low = pct <= 20 && !charging;
+    let accent = if light_ink { col(1.0, 0.44, 0.39, 1.0) } else { col(0.68, 0.12, 0.09, 1.0) };
+    br.SetColor(&col(fg.r, fg.g, fg.b, 0.16));
+    rt.FillRoundedRectangle(&capsule, br);
+    br.SetColor(&if low { accent } else { col(fg.r, fg.g, fg.b, 0.70) });
+    rt.DrawRoundedRectangle(&capsule, br, 1.0, None);
+    rt.FillRoundedRectangle(&rr(rf(body.right + 1.4, cy - 2.3, body.right + 3.0, cy + 2.3), 0.8, 0.8), br);
+
+    let track = rf(body.left + 1.5, body.top + 1.5, body.right - 1.5, body.bottom - 1.5);
+    let edge = track.left + (track.right - track.left) * pct as f32 / 100.0;
+    let filled = rf(track.left, body.top, edge, body.bottom);
+    let empty = rf(edge, body.top, body.right, body.bottom);
+    if pct > 0 {
+        br.SetColor(&if low { accent } else { ink });
+        rt.PushAxisAlignedClip(&filled, D2D1_ANTIALIAS_MODE_ALIASED);
+        rt.FillRoundedRectangle(&rr(track, 2.0, 2.0), br);
+        rt.PopAxisAlignedClip();
+    }
+
+    if inside || charging {
+        let number = pct.to_string();
+        let tf = inside.then(|| ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER));
+        let text_right = body.right - if charging { 6.5 } else { 0.0 };
+        let text_rect = rf(body.left, body.top - 0.5, text_right, body.bottom - 0.5);
+        let bolt_x = if inside { body.right - 6.0 } else { (body.left + body.right - 3.8) * 0.5 };
+        let bolt = if charging {
+            (|| {
+                let g = ui::d2d().CreatePathGeometry().ok()?;
+                let sk = g.Open().ok()?;
+                sk.BeginFigure(pt(bolt_x + 2.6, cy - 4.0), D2D1_FIGURE_BEGIN_FILLED);
+                sk.AddLines(&[pt(bolt_x, cy + 0.5), pt(bolt_x + 1.9, cy + 0.5), pt(bolt_x + 1.1, cy + 4.0), pt(bolt_x + 3.8, cy - 0.8), pt(bolt_x + 1.9, cy - 0.8)]);
+                sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sk.Close().ok()?;
+                Some(g)
+            })()
+        } else {
+            None
+        };
+        // Invertemos o texto e o raio só onde passam sobre a carga.
+        for (clip, color) in [(empty, ink), (filled, inverse)] {
+            if clip.right > clip.left {
+                rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                br.SetColor(&color);
+                if let Some(tf) = &tf {
+                    txt(rt, &number, tf, text_rect, br);
+                }
+                if let Some(bolt) = &bolt {
+                    rt.FillGeometry(bolt, br, None);
+                }
+                rt.PopAxisAlignedClip();
+            }
+        }
+    }
+    br.SetColor(&fg);
+}
 fn bar_size(bar: HWND) -> (f32, f32, f32) {
     if let Some((w_, h)) = s().foto {
         let sc = ui::foto_scale();
@@ -1688,46 +1765,18 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         }
     }
     if st.batt && shell::setting("barra_bateria", "1") == "1" {
-        let name = if st.charging {
-            "battery.100percent.bolt"
-        } else if st.pct > 87 {
-            "battery.100percent"
-        } else if st.pct > 62 {
-            "battery.75percent"
-        } else if st.pct > 37 {
-            "battery.50percent"
-        } else if st.pct > 12 {
-            "battery.25percent"
-        } else {
-            "battery.0percent"
-        };
-        if liquid::golden() {
-            // macOS 27: a porcentagem DENTRO do ícone (corpo cheio 25 × 12, número vazado, raio quando carrega)
-            let bx = slot(29.0, Kind::Batt, 0, &mut r);
-            let cy = hh / 2.0;
-            let body = rf(bx.left, cy - 6.0, bx.left + 25.0, cy + 6.0);
-            rt.FillRoundedRectangle(&comum::rr(body, 4.0, 4.0), &br);
-            rt.FillRoundedRectangle(&comum::rr(rf(body.right + 1.0, cy - 2.5, body.right + 2.8, cy + 2.5), 1.0, 1.0), &br);
-            let tfb = ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-            br.SetColor(&if dark { col(0.15, 0.13, 0.12, 0.92) } else { col(1.0, 1.0, 1.0, 0.95) });
-            let trr = rf(body.left, body.top - 0.5, body.right - if st.charging { 6.0 } else { 0.0 }, body.bottom - 0.5);
-            txt(rt, &st.pct.clamp(0, 100).to_string(), &tfb, trr, &br);
-            if st.charging {
-                let bx0 = body.right - 6.5;
-                if let Ok(g) = ui::d2d().CreatePathGeometry() {
-                    if let Ok(sk) = g.Open() {
-                        sk.BeginFigure(pt(bx0 + 2.6, cy - 4.5), D2D1_FIGURE_BEGIN_FILLED);
-                        sk.AddLines(&[pt(bx0, cy + 0.6), pt(bx0 + 1.9, cy + 0.6), pt(bx0 + 1.1, cy + 4.5), pt(bx0 + 3.8, cy - 0.8), pt(bx0 + 1.9, cy - 0.8)]);
-                        sk.EndFigure(D2D1_FIGURE_END_CLOSED);
-                        let _ = sk.Close();
-                        rt.FillGeometry(&g, &br, None);
-                    }
-                }
-            }
-            br.SetColor(&fg_or_lit());
-        } else {
-            let bx = slot(27.0, Kind::Batt, 0, &mut r);
-            sym(name, bx, 13.0);
+        let estilo = EstiloBateria::ler(&shell::setting(BARRA_BATERIA_ESTILO, ""));
+        let pct = st.pct.clamp(0, 100);
+        let inside = estilo == EstiloBateria::Interno;
+        let body_width = if inside { 25.0 } else { 22.0 };
+        let label = (estilo == EstiloBateria::Separado).then(|| format!("{pct}%"));
+        let icon_width = body_width + 3.5;
+        let extra = label.as_ref().map_or(0.0, |text| 4.0 + ui::text_width(&tf_n, text).ceil());
+        let bx = slot(icon_width + extra, Kind::Batt, 0, &mut r);
+        let body = rf(bx.left, hh / 2.0 - 6.0, bx.left + body_width, hh / 2.0 + 6.0);
+        draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, inside);
+        if let Some(label) = label {
+            txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
         }
     }
     // Som e Bluetooth: no Mac ficam fora da barra por padrão
@@ -2490,7 +2539,7 @@ fn click(p: Ponto, right: bool) {
         Kind::Batt => {
             let st = s().st.clone();
             let b = tr("Bateria: %d%%").replace("%d%%", &format!("{}%", st.pct));
-            let fonte = tr(if st.charging { "Fonte de Energia: Carregador" } else { "Fonte de Energia: Bateria" });
+            let fonte = tr(if st.ac_power { "Fonte de Energia: Carregador" } else { "Fonte de Energia: Bateria" });
             if show_at(hit, &[it(&b, 0).disabled(true), it(&fonte, 0).disabled(true), sep(), it(&tr("Ajustes de Bateria…"), 1)]) != 0 {
                 shell::open_settings("energia");
             }
@@ -2554,7 +2603,7 @@ fn render_if_changed() {
     let st = &s().st;
     let mut sig = format!("{}|{}|{}|{}|{:?}", s().app_name, clock_text(), ui::dark() as i32, s().titles.join(""), barra_cor_fixa());
     sig.push_str(&shell::setting("barra_sigla_teclado", "pais"));
-    sig += &format!("|{}{}{}{}{}{}{}{}|{}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.batt as i32, st.charging as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.pct, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
+    sig += &format!("|{}{}{}{}{}{}{}{}{}|{}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.batt as i32, st.charging as i32, st.ac_power as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.pct, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
     for t in tray::icons() {
         sig += &format!("|{}{}{}", t.icon.0 as isize, t.hidden as i32, is_shown(&t) as i32);
     }

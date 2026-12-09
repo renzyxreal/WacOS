@@ -523,6 +523,7 @@ pub fn energia() -> Page {
     let mut p = Page::default();
     if let Some((pct, charging)) = sys::has_battery() {
         p.groups.push(g0(vec![value_s("Nível da Bateria", &cf!(tr("%d%%%ls"), pct, if charging { tr(" (carregando)") } else { String::new() }))]));
+        p.groups.push(g0(vec![crate::paginas2::estilo_bateria()]));
     }
     p.groups.push(g0(vec![popup("Modo de Energia", &["Economia de Energia", "Equilibrado", "Melhor Desempenho"], sys::power_mode, sys::set_power_mode)]));
     p.groups.push(g0(vec![

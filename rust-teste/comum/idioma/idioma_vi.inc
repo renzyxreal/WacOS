@@ -833,3 +833,8 @@
 { L"Usar o Utilitário de Arquivamento", L"Dùng Tiện ích Lưu trữ" },
 { L"Abrir, comprimir e expandir ZIP, 7z e tar no Utilitário de Arquivamento. Desligado, o Finder comprime e expande ZIP sozinho e os outros abrem no app do Windows.", L"Mở, nén và giải nén ZIP, 7z và tar trong Tiện ích Lưu trữ. Khi tắt, Finder tự nén và giải nén ZIP, các tệp khác mở bằng ứng dụng Windows." },
 { L"Ícones coloridos no painel", L"Biểu tượng màu trong bảng" },
+
+{ L"Estilo da bateria na barra de menus", L"Kiểu hiển thị pin trên thanh menu" },
+{ L"Ícone com porcentagem dentro", L"Biểu tượng có phần trăm bên trong" },
+{ L"Ícone com porcentagem ao lado", L"Biểu tượng có phần trăm bên cạnh" },
+{ L"Só o ícone", L"Chỉ biểu tượng" },

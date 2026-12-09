@@ -766,3 +766,8 @@
 { L"Usar o Utilitário de Arquivamento", L"Использовать «Архиватор»" },
 { L"Abrir, comprimir e expandir ZIP, 7z e tar no Utilitário de Arquivamento. Desligado, o Finder comprime e expande ZIP sozinho e os outros abrem no app do Windows.", L"Открывать, сжимать и распаковывать ZIP, 7z и tar в «Архиваторе». Если выключено, Finder сам сжимает и распаковывает ZIP, а остальные открываются в приложении Windows." },
 { L"Ícones coloridos no painel", L"Цветные значки в панели" },
+
+{ L"Estilo da bateria na barra de menus", L"Вид батареи в строке меню" },
+{ L"Ícone com porcentagem dentro", L"Значок с процентом внутри" },
+{ L"Ícone com porcentagem ao lado", L"Значок с процентом рядом" },
+{ L"Só o ícone", L"Только значок" },

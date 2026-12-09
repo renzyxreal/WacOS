@@ -1203,3 +1203,11 @@
 { L"Usar o Utilitário de Arquivamento", L"استخدام أداة الأرشيف" },
 { L"Abrir, comprimir e expandir ZIP, 7z e tar no Utilitário de Arquivamento. Desligado, o Finder comprime e expande ZIP sozinho e os outros abrem no app do Windows.", L"فتح ملفات ZIP و7z وtar وضغطها وفكها في أداة الأرشيف. عند الإيقاف، يضغط Finder ملفات ZIP ويفكها بنفسه وتفتح الملفات الأخرى في تطبيق Windows." },
 { L"Ícones coloridos no painel", L"أيقونات ملونة في اللوحة" },
+
+{ L"Estilo da bateria na barra de menus", L"نمط عرض البطارية في شريط القائمة" },
+{ L"Ícone com porcentagem dentro", L"الأيقونة والنسبة بداخلها" },
+{ L"Ícone com porcentagem ao lado", L"الأيقونة والنسبة بجانبها" },
+{ L"Só o ícone", L"الأيقونة فقط" },
+{ L"Bateria", L"البطارية" },
+{ L"Mostrar na Barra de Menus", L"إظهار في شريط القائمة" },
+{ L"Não Mostrar na Barra de Menus", L"عدم الإظهار في شريط القائمة" },

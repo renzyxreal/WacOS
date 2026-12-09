@@ -125,6 +125,43 @@ mod testes {
     }
 }
 
+pub const BARRA_BATERIA_ESTILO: &str = "barra_bateria_estilo";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EstiloBateria {
+    Interno,
+    Separado,
+    Icone,
+}
+
+impl EstiloBateria {
+    pub const OPCOES: [Self; 3] = [Self::Interno, Self::Separado, Self::Icone];
+
+    pub fn ler(valor: &str) -> Self {
+        match valor {
+            "separado" => Self::Separado,
+            "icone" => Self::Icone,
+            _ => Self::Interno,
+        }
+    }
+
+    pub fn valor(self) -> &'static str {
+        match self {
+            Self::Interno => "interno",
+            Self::Separado => "separado",
+            Self::Icone => "icone",
+        }
+    }
+
+    pub fn indice(self) -> i32 {
+        match self {
+            Self::Interno => 0,
+            Self::Separado => 1,
+            Self::Icone => 2,
+        }
+    }
+}
+
 /// Lê o ajustes.txt padrão (vazio se não abrir)
 pub fn ler_padrao() -> BTreeMap<String, String> {
     caminho_padrao().and_then(|p| ler(&p).ok()).unwrap_or_default()
