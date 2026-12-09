@@ -3314,6 +3314,14 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             }
             return LRESULT(0);
         }
+        WM_SYSKEYDOWN => {
+            // Alt+Enter: as Propriedades da seleção (chega como SYSKEY por causa do Alt)
+            if is_primary && VIRTUAL_KEY(wp.0 as u16) == VK_RETURN && !selected().is_empty() {
+                let (ps, f) = sel_paths(-1);
+                invoke_verb(h, &f, &ps, "properties");
+                return LRESULT(0);
+            }
+        }
         WM_DESTROY => {
             if is_primary {
                 let _ = RevokeDragDrop(h);
