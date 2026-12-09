@@ -310,10 +310,26 @@ pub fn alheias_no_topo() -> Vec<HWND> {
 /// devolve as alheias por cima, na mesma ordem
 pub fn devolve_alheias(v: &[HWND]) {
     unsafe {
-        for w in v.iter().rev() {
-            if IsWindow(*w).as_bool() && IsWindowVisible(*w).as_bool() {
-                let _ = SetWindowPos(*w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+        let no_topo = |w| IsWindowVisible(w).as_bool() && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let Some(&ancora) = v.iter().rev().find(|&&w| no_topo(w) && !nossa(w)) else { return };
+        // Reposiciona apenas as camadas do Shell. Uma janela que deixou de ser
+        // topmost entre a leitura e a atualização nunca deve ser fixada de novo.
+        let mut nossas = Vec::new();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        while w != ancora {
+            if w.0.is_null() || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                return;
             }
+            if nossa(w) && IsWindowVisible(w).as_bool() {
+                nossas.push(w);
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+        }
+        for w in nossas.into_iter().rev() {
+            if !no_topo(ancora) {
+                break;
+            }
+            let _ = SetWindowPos(w, ancora, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
     }
 }

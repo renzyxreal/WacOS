@@ -1777,66 +1777,68 @@ fn heal(a: &mut App) -> bool {
     true
 }
 /// abrir mexe com o disco e com o ativador: tudo numa thread com uma cópia do app (issue #32)
-// espera_abrir (issues #268 e #254): o app aberto pelo Spotlight/atalho aparecia na frente por um instante e voltava
-// para trás (o Windows devolvia a frente ao app de antes quando o Spotlight sumia, ou o app nem ganhava a frente quando
-// abria por outro processo). Ao abrir: a primeira janela de app que aparecer nos próximos 8 s fica na frente por 1,5 s.
+// A recuperação do Spotlight só devolve a frente a uma janela que já a recebeu
+// durante a abertura. Uma janela apenas mostrada em segundo plano não é candidata.
 static ABRINDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static ABRIU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static ABRIU_EM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ABRINDO_EV: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static ENTRADA_ABRIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+thread_local! {
+    static VIGIA: std::cell::Cell<Option<(usize, HWND, u32, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+fn ultima_entrada() -> Option<u32> {
+    use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
 unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
-    use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-    let h = HWND(ABRIU.load(Ordering::Relaxed) as *mut c_void);
-    let clicou = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
-    if h.0.is_null() || !IsWindow(h).as_bool() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || clicou
-        || GetTickCount64() - ABRIU_EM.load(Ordering::Relaxed) > 3000
-    {
-        let _ = KillTimer(None, id);
-        ABRIU.store(0, Ordering::Relaxed);
+    let Some((timer, h, entrada, inicio)) = VIGIA.get() else { return };
+    if id != timer {
         return;
     }
     let fg = GetForegroundWindow();
-    let (mut pa, mut pf) = (0u32, 0u32);
-    GetWindowThreadProcessId(h, Some(&mut pa));
-    if !fg.0.is_null() {
-        GetWindowThreadProcessId(fg, Some(&mut pf));
-    }
-    if fg == h || pf == pa {
-        return; // na frente (ou outra janela dele, como a principal depois da de abertura)
-    }
-    let mut c = [0u16; 64];
-    let n = if fg.0.is_null() { 0 } else { GetClassNameW(fg, &mut c) };
-    let cls = String::from_utf16_lossy(&c[..n.max(0) as usize]);
-    if !fg.0.is_null() && shell::nossa(fg) && GetAncestor(fg, GA_ROOT) == fg && IsWindowVisible(fg).as_bool() && !cls.starts_with("ShellSpotlight") {
-        return; // um painel nosso aberto depois (menu, Launchpad): fica
-    }
-    log!("apps: o app aberto foi para trás (frente: {cls}); trazendo de volta");
-    let _ = KillTimer(None, id);
-    ABRIU.store(0, Ordering::Relaxed);
-    shell::traz_pra_frente(h);
-}
-unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    let quando = ABRINDO.load(Ordering::Relaxed);
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || quando == 0 {
+    let vigente = GetTickCount64() - inicio <= 3000 && ultima_entrada() == Some(entrada)
+        && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
+    if vigente && fg == h {
         return;
     }
-    if GetTickCount64() - quando > 8000 {
+    let _ = KillTimer(None, id);
+    VIGIA.set(None);
+    if vigente && shell::nossa(fg) && shell::class_name(fg).starts_with("ShellSpotlight") {
+        let _ = SetForegroundWindow(h);
+    }
+}
+unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, evento: u32) {
+    let inicio = ABRINDO.load(Ordering::Relaxed);
+    if inicio == 0 || h.0.is_null() || (evento.wrapping_sub(inicio as u32) as i32) < 0 {
+        return;
+    }
+    let entrada = ENTRADA_ABRIR.load(Ordering::Relaxed);
+    if GetTickCount64() - inicio > 8000 || ultima_entrada() != Some(entrada) {
         ABRINDO.store(0, Ordering::Relaxed);
         return;
     }
-    if GetAncestor(h, GA_ROOT) != h || shell::nossa(h) || !is_taskbar_window(h) {
+    if GetForegroundWindow() != h || GetAncestor(h, GA_ROOT) != h || !is_taskbar_window(h) {
         return;
     }
     ABRINDO.store(0, Ordering::Relaxed);
-    ABRIU.store(h.0 as isize, Ordering::Relaxed);
-    ABRIU_EM.store(GetTickCount64(), Ordering::Relaxed);
-    SetTimer(None, 0, 100, Some(vigia_abriu));
+    let timer = SetTimer(None, 0, 100, Some(vigia_abriu));
+    if timer != 0 {
+        VIGIA.set(Some((timer, h, entrada, GetTickCount64())));
+    }
 }
 pub fn espera_abrir() {
     use comum::windows::Win32::UI::Accessibility::SetWinEventHook;
+    if let Some((id, ..)) = VIGIA.take() {
+        unsafe { let _ = KillTimer(None, id); }
+    }
+    ABRINDO.store(0, Ordering::Relaxed);
+    let Some(entrada) = ultima_entrada() else { return };
+    ENTRADA_ABRIR.store(entrada, Ordering::Relaxed);
     ABRINDO.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
     if ABRINDO_EV.load(Ordering::Relaxed) == 0 {
-        let ev = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
+        let ev = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
         ABRINDO_EV.store(ev.0 as isize, Ordering::Relaxed);
     }
 }

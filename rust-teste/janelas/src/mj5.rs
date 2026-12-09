@@ -680,6 +680,7 @@ pub fn attach(h: HWND, mode: i32) {
             return;
         }
         i.custom = mode == 2;
+        i.recusa = i.custom; // só desenha sobre uma barra própria depois de medir espaço para os botões
         if i.custom {
             // as cores lembradas deste programa: a faixa já abre na cor da barra dele, sem o cinza #202020 inicial
             for ativa in [false, true] {

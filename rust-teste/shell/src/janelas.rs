@@ -369,6 +369,10 @@ fn allowed(h: HWND, pid: u32, is32: &mut bool) -> Permissao {
         if EXCLUDED_EXE.contains(&exe.as_str()) {
             r.ok = false;
         }
+        if jogos::barra_de_documentos(&exe) {
+            r.ok = false;
+            por = "barra de documentos do aplicativo";
+        }
         // os apps do WacOS carregam a DLL eles mesmos (ou desenham a própria barra)
         if exe.contains("wacos") {
             r.ok = false;
@@ -479,13 +483,31 @@ fn hook(h: HWND, tid: u32, is32: bool, onde: &str) {
 }
 fn consider(h: HWND) {
     let st = s();
-    let tipo = if st.proc_.is_some() { candidate(h) } else { 0 };
-    if tipo == 0 {
+    if st.proc_.is_none() {
+        return;
+    }
+    let tipo = candidate(h);
+    let tem_barra = tem_barra_mac(h);
+    if tipo == 0 && !tem_barra {
         return;
     }
     let mut pid = 0u32;
     let tid = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     if tid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return;
+    }
+    if tem_barra {
+        let mut is32 = false;
+        let pm = allowed(h, pid, &mut is32);
+        if jogos::barra_de_documentos(&pm.exe) {
+            unsafe {
+                let undo = RegisterWindowMessageW(w!("MacJanelaDesfazer"));
+                let _ = undo_cb(h, LPARAM(undo as isize));
+            }
+            return;
+        }
+    }
+    if tipo == 0 {
         return;
     }
     if ja_tem(tid) {
@@ -655,14 +677,17 @@ fn put(dst: &mut [u16; 520], s_: &str) {
     dst[..v.len()].copy_from_slice(&v);
     dst[v.len()] = 0;
 }
+fn tem_barra_mac(h: HWND) -> bool {
+    unsafe { !GetPropW(h, w!("MacJanela")).is_invalid() || !GetPropW(h, w!("MacJanelaLeve")).is_invalid() }
+}
 unsafe extern "system" fn undo_cb(h: HWND, l: LPARAM) -> BOOL {
-    if !GetPropW(h, w!("MacJanela")).is_invalid() || !GetPropW(h, w!("MacJanelaLeve")).is_invalid() {
+    if tem_barra_mac(h) {
         let _ = PostMessageW(h, l.0 as u32, WPARAM(0), LPARAM(0));
     }
     TRUE
 }
 unsafe extern "system" fn undo_send_cb(h: HWND, l: LPARAM) -> BOOL {
-    if !GetPropW(h, w!("MacJanela")).is_invalid() || !GetPropW(h, w!("MacJanelaLeve")).is_invalid() {
+    if tem_barra_mac(h) {
         let _ = SendMessageTimeoutW(h, l.0 as u32, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
     }
     TRUE

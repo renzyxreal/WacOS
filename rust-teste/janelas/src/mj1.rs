@@ -168,8 +168,6 @@ pub struct Info {
     /// então nada de grupo movido; com o lado esquerdo ocupado pelo app, os botões vão para a direita (direita)
     pub cromo: bool,
     pub direita: bool,
-    /// a última medida achou à esquerda algo que não anda (só para o shell.log não repetir)
-    pub sobra_avisada: bool,
     /// a briga pela ordem das filhas com o WinUI: quantas vezes a faixa voltou ao topo neste segundo e desde quando
     pub topo_n: u32,
     pub topo_at: u32,
@@ -310,7 +308,6 @@ impl Info {
             cor_foto_ativa: -1,
             cromo: false,
             direita: false,
-            sobra_avisada: false,
             topo_n: 0,
             topo_at: 0,
             topo_avisado: false,
@@ -563,6 +560,12 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
     }
     let (st, ex) = (get_style(h) as u32, get_ex(h) as u32);
     if st & WS_CHILD.0 != 0 {
+        return 0;
+    }
+    // A faixa destas janelas contém abas e comandos do documento, inclusive
+    // quando anunciam WS_CAPTION. Cada aplicativo mantém seus próprios diálogos.
+    static BARRA_DOCUMENTOS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *BARRA_DOCUMENTOS.get_or_init(|| jogos::barra_de_documentos(&exe_name())) {
         return 0;
     }
     // diálogo de progresso (WinRAR, 7-Zip, instaladores: issue #491, a extração congelava): fica o do Windows

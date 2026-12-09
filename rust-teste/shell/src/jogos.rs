@@ -32,6 +32,10 @@ pub fn caminho_de_jogo(c: &str) -> bool {
     ];
     P.iter().any(|p| c.contains(p))
 }
+/// Apps que usam a faixa do título para abas e comandos do documento.
+pub fn barra_de_documentos(exe: &str) -> bool {
+    matches!(exe, "wps.exe" | "et.exe" | "wpp.exe" | "wpspdf.exe" | "tencentdocs.exe")
+}
 /// motores de jogo (classe da janela principal)
 /// janelas com a barra desenhada pelo próprio app que não são Chromium e recebem os botões do Mac experimentais
 /// (barra_mac_propria): WinUI 3 (WhatsApp, Fotos, Paint),

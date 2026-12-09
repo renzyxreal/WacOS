@@ -291,9 +291,10 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     i.gr_w = 0;
     i.chunk_w = 0;
     // sem os três botões do app medidos, a faixa da direita cobriria uma largura chutada: também recusa
-    let mut recusa = i.patch_r <= 0.0;
+    let mut recusa = pr <= 0.0;
     let mut porque: i32 = if recusa { 1 } else { 0 }; // 1 botões do app não medidos, 2 desenho do app debaixo dos botões do Mac
-    if gancho_vivo() {
+    let abas_reservadas = gancho_vivo() && !unsafe { GetPropW(h, w!("MacJanelaAbas")) }.is_invalid();
+    if abas_reservadas {
         medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
     } else {
         // só numa faixa de ±10 pt em volta do centro dos botões
@@ -498,20 +499,6 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
         }
-        // fora do Chromium os botões ficam sempre à esquerda como no Mac (pedido do usuário, 05/12: nunca à direita),
-        // com o que o app desenha ali (ícone e título do WhatsApp) levado para depois deles; quando não há como levar,
-        // a faixa da esquerda cobre o que estiver por baixo em vez de a janela ficar sem os botões do Mac
-        if !i.cromo && !recusa {
-            if i.direita {
-                i.direita = false;
-                place_overlay(i);
-            }
-            if sobra && !i.sobra_avisada {
-                conta(h, "o que está à esquerda não anda: coberto pelos botões");
-            }
-            i.sobra_avisada = sobra;
-            sobra = false;
-        }
         if sobra && !recusa {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
@@ -519,7 +506,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     }
     if congelado {
         (i.chunk_w, i.chunk_dst, i.chunk_src, i.chunk_top, i.chunk_h, i.seta_x, i.seta_y, i.seta_w, i.seta_h, i.gr_w, i.gr_src, i.gr_top, i.gr_h) = geo_antes;
-        recusa = i.recusa;
+        recusa |= i.recusa;
         porque = unsafe { GetPropW(h, w!("MacJanelaRecusa")).0 as i32 };
     }
     let mut img_mudou = false;
@@ -564,7 +551,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         img_mudou |= copia(&mut i.img_seta, x0 + i.seta_x, y0 + i.seta_y, i.seta_w, i.seta_h);
         img_mudou |= copia(&mut i.img_grupo_r, x0 + i.gr_src, y0 + i.gr_top, i.gr_w, i.gr_h);
     }
-    if gancho_vivo() {
+    if abas_reservadas {
         recusa = false; // Chrome com o gancho: o espaço é aberto pelo próprio Chrome
         porque = 0;
     }

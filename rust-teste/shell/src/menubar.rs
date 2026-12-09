@@ -2242,6 +2242,7 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = SetForegroundWindow(s().owner); // o menu fecha se a janela dona não estiver na frente
     }
     let id = ctxmenu::show_items(s().owner, p, items);
+    let devolver_foco = unsafe { GetForegroundWindow() == s().owner };
     unsafe {
         let _ = ShowWindow(s().owner, SW_HIDE);
     }
@@ -2251,7 +2252,7 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
     render();
     if s().trocando {
         s().trocando = false;
-    } else if !s().fg.0.is_null() && unsafe { IsWindow(s().fg).as_bool() } {
+    } else if devolver_foco && !s().fg.0.is_null() && unsafe { IsWindow(s().fg).as_bool() } {
         unsafe {
             let _ = SetForegroundWindow(s().fg);
         }
