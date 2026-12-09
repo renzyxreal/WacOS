@@ -1305,6 +1305,11 @@ pub fn experimental() -> Page {
         "Tira a versão e a compilação do Windows do Sobre. Reabra a janela \"Sobre Este Mac\" para ver a mudança.",
     );
     p.groups.push(g(vec![shell_win, sem_win], "Sistema", ""));
+    // pedido no Discord: a Central com outras proporções (central.rs, amplo)
+    let mut ampla = flag1("Central de Controle ampla", "cc_amplo", "0");
+    ampla.detail = "Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.".into();
+    let tamanho = def(slider("Tamanho da Central de Controle", 75.0, 110.0, || num_setting("cc_tamanho", 100.0), set_num("cc_tamanho"), "75 %", "110 %"), 100.0);
+    p.groups.push(g(vec![tamanho, ampla], "Central de Controle", ""));
     // neve: flocos na barra de menus e um monte na borda do Dock que o ponteiro empurra; para com jogo ou tela cheia
     let mut neve = flag1("Neve na barra de menus e no Dock", "neve", "0");
     neve.detail = "Flocos caem pela barra de menus e um monte de neve fica na borda do Dock: passe o ponteiro para empurrá-lo. Para sozinho com um jogo ou um app em tela cheia.".into();

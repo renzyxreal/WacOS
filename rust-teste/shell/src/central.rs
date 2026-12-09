@@ -64,13 +64,32 @@ const WM_CC_UPDATE: u32 = WM_APP + 71;
 const WM_VEIL_CLICK: u32 = WM_APP + 72;
 const T_POLL: usize = 1;
 // Tahoe (guia macOS26-Theme-Reference, seção 40): 4 colunas de 64 com 12 entre elas
-const T_W: f32 = 308.0;
 const T_M: f32 = 8.0;
-const T_G: f32 = 12.0;
 const T_CAP: f32 = 64.0;
-const T_BAR: f32 = 64.0;
 const T_EDIT: f32 = 24.0;
-const T_CELL: f32 = (T_W - 2.0 * T_M - 3.0 * T_G) / 4.0;
+const T_CELL: f32 = 64.0;
+/// a Central com as proporções da imagem do pedido do Discord (cc_amplo, desligado por padrão: as medidas
+/// de fábrica são as das capturas do macOS): espaço e barras maiores, um ícone por barra e símbolos em dois tons
+fn amplo() -> bool {
+    tahoe() && shell::setting("cc_amplo", "0") == "1"
+}
+fn t_g() -> f32 {
+    if amplo() {
+        15.0
+    } else {
+        12.0
+    }
+}
+fn t_bar() -> f32 {
+    if amplo() {
+        79.0
+    } else {
+        64.0
+    }
+}
+fn t_w() -> f32 {
+    2.0 * T_M + 4.0 * T_CELL + 3.0 * t_g()
+}
 const EDIT_ROWS: i32 = 2;
 // botão do slider (seção 30): 20 × 16 em repouso; apertado cresce para 25 × 20 e vira vidro
 const KN_W: f32 = 20.0;
@@ -177,40 +196,54 @@ static CTLS: &[Ctl] = &[
     Ctl { id: "tocando", name: "Tocando Agora", cat: "Tocando Agora", w: 2, h: 2, sym: "play.fill", fb: 0xE768 },
     Ctl { id: "bluetooth", name: "Bluetooth", cat: "Conectividade", w: 2, h: 1, sym: "proprio.bluetooth", fb: 0xE702 },
     Ctl { id: "airdrop", name: "AirDrop", cat: "Conectividade", w: 2, h: 1, sym: "dot.radiowaves.left.and.right", fb: 0xE72D },
-    // os mesmos controles no tamanho pequeno (um círculo de 1×1), como o Mac deixa escolher ao editar (pedido do
-    // broco no Discord: "bluetooth and airdrop should also be circles"). O padrão continua a cápsula, igual às
-    // capturas do macOS 26/27; quem quiser o círculo troca em Editar Controles
-    Ctl { id: "wifi_p", name: "Wi‑Fi", cat: "Conectividade", w: 1, h: 1, sym: "wifi", fb: 0xE701 },
-    Ctl { id: "bluetooth_p", name: "Bluetooth", cat: "Conectividade", w: 1, h: 1, sym: "proprio.bluetooth", fb: 0xE702 },
-    Ctl { id: "airdrop_p", name: "AirDrop", cat: "Conectividade", w: 1, h: 1, sym: "dot.radiowaves.left.and.right", fb: 0xE72D },
-    Ctl { id: "foco_p", name: "Foco", cat: "Foco", w: 1, h: 1, sym: "moon.fill", fb: 0xE708 },
     Ctl { id: "mission", name: "Mission Control", cat: "Mesa e Finder", w: 1, h: 1, sym: "rectangle.3.group", fb: 0xE7C4 },
-    Ctl { id: "organizador", name: "Organizador Visual", cat: "Mesa e Finder", w: 1, h: 1, sym: "squares.leading.rectangle", fb: 0xE7C4 },
+    Ctl { id: "organizador", name: "Organizador Visual", cat: "Mesa e Finder", w: 1, h: 1, sym: "proprio.organizador", fb: 0xE7C4 },
     Ctl { id: "espelhar", name: "Espelhar Tela", cat: "Tela e Brilho", w: 1, h: 1, sym: "rectangle.on.rectangle", fb: 0xEC15 },
     Ctl { id: "escuro", name: "Modo Escuro", cat: "Tela e Brilho", w: 1, h: 1, sym: "circle.lefthalf.filled", fb: 0xE793 },
-    Ctl { id: "captura", name: "Captura de Tela", cat: "Captura de Tela", w: 1, h: 1, sym: "camera.viewfinder", fb: 0xE722 },
+    Ctl { id: "captura", name: "Captura de Tela", cat: "Captura de Tela", w: 1, h: 1, sym: "camera.fill", fb: 0xE722 },
     Ctl { id: "foco", name: "Foco", cat: "Foco", w: 2, h: 1, sym: "moon.fill", fb: 0xE708 },
     Ctl { id: "tela", name: "Tela", cat: "Tela e Brilho", w: 4, h: 1, sym: "sun.max", fb: 0xE706 },
     Ctl { id: "som", name: "Som", cat: "Sons", w: 4, h: 1, sym: "speaker.wave.3.fill", fb: 0xE767 },
     Ctl { id: "calculadora", name: "Calculadora", cat: "Utilitários", w: 1, h: 1, sym: "proprio.calculadora", fb: 0xE8EF },
     Ctl { id: "bloquear", name: "Bloquear Tela", cat: "Tela Bloqueada", w: 1, h: 1, sym: "lock.fill", fb: 0xE72E },
     Ctl { id: "mesa", name: "Mostrar Mesa", cat: "Mesa e Finder", w: 1, h: 1, sym: "menubar.dock.rectangle", fb: 0xE7F4 },
-    Ctl { id: "launchpad", name: "Apps", cat: "Mesa e Finder", w: 1, h: 1, sym: "square.grid.3x3.fill", fb: 0xF0E2 },
+    Ctl { id: "launchpad", name: "Apps", cat: "Mesa e Finder", w: 1, h: 1, sym: "proprio.apps", fb: 0xF0E2 },
     Ctl { id: "spotlight", name: "Spotlight", cat: "Mesa e Finder", w: 1, h: 1, sym: "magnifyingglass", fb: 0xE721 },
-    Ctl { id: "monitor", name: "Monitor de Atividade", cat: "Utilitários", w: 1, h: 1, sym: "waveform.path.ecg", fb: 0xE9D9 },
-    Ctl { id: "terminal", name: "Terminal", cat: "Utilitários", w: 1, h: 1, sym: "terminal", fb: 0xE756 },
+    Ctl { id: "monitor", name: "Monitor de Atividade", cat: "Utilitários", w: 1, h: 1, sym: "proprio.atividade", fb: 0xE9D9 },
+    Ctl { id: "terminal", name: "Terminal", cat: "Utilitários", w: 1, h: 1, sym: "proprio.terminal", fb: 0xE756 },
     Ctl { id: "lupa", name: "Lupa", cat: "Acessibilidade", w: 1, h: 1, sym: "plus.magnifyingglass", fb: 0xE71E },
     Ctl { id: "teclado", name: "Teclado na Tela", cat: "Teclados", w: 1, h: 1, sym: "keyboard", fb: 0xE765 },
-    Ctl { id: "alarme", name: "Alarme", cat: "Relógio", w: 1, h: 1, sym: "alarm", fb: 0xEA8F },
-    Ctl { id: "cronometro", name: "Cronômetro", cat: "Relógio", w: 1, h: 1, sym: "stopwatch", fb: 0xE916 },
+    Ctl { id: "alarme", name: "Alarme", cat: "Relógio", w: 1, h: 1, sym: "proprio.alarme", fb: 0xEA8F },
+    Ctl { id: "cronometro", name: "Cronômetro", cat: "Relógio", w: 1, h: 1, sym: "proprio.cronometro", fb: 0xE916 },
     Ctl { id: "temporizador", name: "Temporizador", cat: "Relógio", w: 1, h: 1, sym: "timer", fb: 0xE823 },
     Ctl { id: "luznoturna", name: "Night Shift", cat: "Tela e Brilho", w: 1, h: 1, sym: "sun.max", fb: 0xE706 },
     Ctl { id: "hdr", name: "HDR", cat: "Tela e Brilho", w: 1, h: 1, sym: "sparkles", fb: 0xE7F8 },
     Ctl { id: "ajustestela", name: "Ajustes de Tela", cat: "Tela e Brilho", w: 1, h: 1, sym: "display", fb: 0xE7F8 },
-    Ctl { id: "bateria", name: "Modo de Baixo Consumo", cat: "Bateria", w: 1, h: 1, sym: "battery.25", fb: 0xE850 },
+    Ctl { id: "bateria", name: "Modo de Baixo Consumo", cat: "Bateria", w: 1, h: 1, sym: "battery.25percent", fb: 0xE850 },
 ];
-fn find_ctl(id: &str) -> Option<&'static Ctl> {
-    CTLS.iter().find(|c| c.id == id)
+/// o controle sem o tamanho escolhido: "wifi_p" (a cápsula pequena, um círculo) e "escuro_g" (o círculo grande, uma
+/// cápsula com o nome) são o "wifi" e o "escuro"
+fn base(id: &str) -> &str {
+    id.strip_suffix("_p").or_else(|| id.strip_suffix("_g")).unwrap_or(id)
+}
+/// o controle de um id do cc_layout e quantas colunas ele ocupa
+fn find_ctl(id: &str) -> Option<(&'static Ctl, i32)> {
+    let ct = CTLS.iter().find(|c| c.id == base(id))?;
+    if ct.id == id {
+        Some((ct, ct.w))
+    } else if muda_tam(ct) && (ct.w == 2) == id.ends_with("_p") {
+        Some((ct, 3 - ct.w))
+    } else {
+        None
+    }
+}
+/// os que o Editar Controles deixa trocar de tamanho: as cápsulas e os círculos
+fn muda_tam(ct: &Ctl) -> bool {
+    ct.h == 1 && ct.w <= 2
+}
+/// o id do controle com w colunas
+fn id_com(ct: &Ctl, w: i32) -> String {
+    format!("{}{}", ct.id, if w == ct.w { "" } else if w == 1 { "_p" } else { "_g" })
 }
 const DEFAULT_LAYOUT: &str = "wifi|tocando|bluetooth|airdrop|organizador|espelhar|escuro|captura|foco|tela|som";
 #[derive(Clone, Copy, PartialEq)]
@@ -230,6 +263,8 @@ struct Out {
 #[derive(Clone, Copy)]
 struct Slot {
     c: &'static Ctl,
+    /// colunas (o tamanho escolhido)
+    w: i32,
     r: RectF,
     idx: usize,
 }
@@ -277,6 +312,18 @@ struct C {
     pressed_r: RectF,
     press_idx: i32,
     down_pt: Ponto,
+    /// Editar Controles: o controle com o lado sendo puxado e quantas colunas ele tinha
+    redim: Option<(&'static Ctl, i32)>,
+    /// Editar Controles: onde cada controle está agora (eles andam até o lugar novo)
+    pos: Vec<(&'static str, RectF)>,
+    pos_at: f64,
+    mexendo: bool,
+    /// abrir e fechar no compositor: o conteúdo é desenhado uma vez só
+    comp: bool,
+    quadros: u32,
+    /// as peças que o vidro já tem (igual e vidro_ok: não refaz)
+    vidro: Vec<backdrop::Piece>,
+    vidro_ok: bool,
     /// modo foto: onde a Central estaria (px de tela)
     foto: Option<(f32, f32)>,
 }
@@ -326,17 +373,29 @@ fn c() -> &'static mut C {
         pressed_r: rf(0.0, 0.0, 0.0, 0.0),
         press_idx: -1,
         down_pt: pt(0.0, 0.0),
+        redim: None,
+        pos: Vec::new(),
+        pos_at: 0.0,
+        mexendo: false,
+        comp: false,
+        quadros: 0,
+        vidro: Vec::new(),
+        vidro_ok: false,
         foto: None,
     })
 }
 fn tahoe() -> bool {
     liquid::on()
 }
-fn sc() -> f32 {
-    if c().foto.is_some() {
-        return ui::foto_scale();
+/// o tamanho da Central (cc_tamanho, 75 a 110 %; só Tahoe e Golden Gate)
+fn tam() -> f32 {
+    if !tahoe() {
+        return 1.0;
     }
-    ui::scale(c().wnd)
+    shell::setting("cc_tamanho", "100").trim().parse::<f32>().unwrap_or(100.0).clamp(75.0, 110.0) / 100.0
+}
+fn sc() -> f32 {
+    tam() * if c().foto.is_some() { ui::foto_scale() } else { ui::scale(c().wnd) }
 }
 fn inside(r: &RectF, p: Ponto) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
@@ -373,7 +432,7 @@ fn saved_ids() -> Vec<String> {
     let s = shell::setting("cc_layout", DEFAULT_LAYOUT);
     let mut v: Vec<String> = Vec::new();
     for id in s.split('|') {
-        if find_ctl(id).is_some() && !v.iter().any(|x| x == id) {
+        if find_ctl(id).is_some() && !v.iter().any(|x| base(x) == base(id)) {
             v.push(id.into());
         }
     }
@@ -393,10 +452,10 @@ fn save_layout(v: &[String]) {
 fn layout_cc_for(ids: &[String]) -> (Vec<Slot>, f32) {
     let mut occ: Vec<[bool; 4]> = Vec::new();
     let mut bar_row: Vec<bool> = Vec::new();
-    let mut ps: Vec<(&'static Ctl, usize, usize, usize)> = Vec::new();
+    let mut ps: Vec<(&'static Ctl, usize, usize, usize, usize)> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
-        let Some(ct) = find_ctl(id) else { continue };
-        let (w, h) = (ct.w as usize, ct.h as usize);
+        let Some((ct, w)) = find_ctl(id) else { continue };
+        let (w, h) = (w as usize, ct.h as usize);
         let mut row = 0;
         loop {
             let mut placed = false;
@@ -416,7 +475,7 @@ fn layout_cc_for(ids: &[String]) -> (Vec<Slot>, f32) {
                             bar_row[r] = true;
                         }
                     }
-                    ps.push((ct, row, col, i));
+                    ps.push((ct, w, row, col, i));
                     placed = true;
                 }
                 col += 1;
@@ -431,25 +490,29 @@ fn layout_cc_for(ids: &[String]) -> (Vec<Slot>, f32) {
     let mut y = T_M;
     for r in 0..occ.len() {
         ry[r] = y;
-        y += if bar_row[r] { T_BAR } else { T_CAP } + T_G;
+        y += if bar_row[r] { t_bar() } else { T_CAP } + t_g();
     }
     ry[occ.len()] = y;
+    // em pixels inteiros: com a Central em 85 %, por exemplo, as bordas caíam entre dois pixels e borravam
+    let k = sc();
+    let q = |v: f32| (v * k).round() / k;
     let out = ps
         .iter()
-        .map(|&(ct, row, col, idx)| {
-            let x = T_M + col as f32 * (T_CELL + T_G);
-            let w = ct.w as f32 * T_CELL + (ct.w - 1) as f32 * T_G;
-            Slot { c: ct, r: rf(x, ry[row], x + w, ry[row + ct.h as usize] - T_G), idx }
+        .map(|&(ct, cols, row, col, idx)| {
+            let x = T_M + col as f32 * (T_CELL + t_g());
+            let w = cols as f32 * T_CELL + (cols - 1) as f32 * t_g();
+            let (x, y, h) = (q(x), q(ry[row]), ry[row + ct.h as usize] - t_g() - ry[row]);
+            Slot { c: ct, w: cols as i32, r: rf(x, y, x + q(w), y + q(h)), idx }
         })
         .collect();
-    (out, if occ.is_empty() { T_M } else { y - T_G })
+    (out, if occ.is_empty() { T_M } else { y - t_g() })
 }
 fn layout_cc() -> (Vec<Slot>, f32) {
     layout_cc_for(&layout_ids())
 }
 fn panel_w() -> f32 {
     if tahoe() {
-        T_W
+        t_w()
     } else {
         PW
     }
@@ -457,7 +520,7 @@ fn panel_w() -> f32 {
 fn panel_h() -> f32 {
     if tahoe() {
         let (_, h) = layout_cc();
-        let base = h + if c().editing { EDIT_ROWS as f32 * (T_CAP + T_G) } else { 0.0 } + T_G + T_EDIT + T_M;
+        let base = h + if c().editing { EDIT_ROWS as f32 * (T_CAP + t_g()) } else { 0.0 } + t_g() + T_EDIT + T_M;
         return if c().detail.is_some() { base.max(T_M + detail_h() + T_M) } else { base };
     }
     M + CONN_H + G + BLOCK + G + BLOCK + G + BLOCK + G + EDIT + M
@@ -1423,6 +1486,85 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, r: R
     br.SetColor(&cl);
     dc.DrawText(&w(s), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
+/// os símbolos que o pacote não tem (apareciam com o desenho do Windows), no peso dos SF Symbols. false: não é daqui
+unsafe fn sym_proprio(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, r: RectF) -> bool {
+    let (cx, cy, hh) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left).min(r.bottom - r.top));
+    let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+    static TRACO: Global<Option<ID2D1StrokeStyle>> = Global::new(None);
+    if TRACO.get().is_none() {
+        *TRACO.get() = ui::d2d().CreateStrokeStyle(&props, None).ok().and_then(|s| s.cast().ok());
+    }
+    let ss = TRACO.get().clone();
+    let wd = hh * 0.08;
+    // coordenadas de -0,5 a 0,5 na caixa do símbolo
+    let p = |x: f32, y: f32| pt(cx + x * hh, cy + y * hh);
+    let caixa = |l: f32, t: f32, r: f32, b: f32, rad: f32| comum::rr(rf(cx + l * hh, cy + t * hh, cx + r * hh, cy + b * hh), rad * hh, rad * hh);
+    let linha = |v: &[(f32, f32)]| {
+        let Ok(g) = ui::d2d().CreatePathGeometry() else { return };
+        let Ok(sk) = g.Open() else { return };
+        sk.BeginFigure(p(v[0].0, v[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+        for q in &v[1..] {
+            sk.AddLine(p(q.0, q.1));
+        }
+        sk.EndFigure(D2D1_FIGURE_END_OPEN);
+        if sk.Close().is_ok() {
+            dc.DrawGeometry(&g, br, wd, ss.as_ref());
+        }
+    };
+    match name {
+        "proprio.organizador" => {
+            for y in [-0.27, 0.0, 0.27] {
+                dc.FillRoundedRectangle(&caixa(-0.5, y - 0.09, -0.3, y + 0.09, 0.04), br);
+            }
+            dc.DrawRoundedRectangle(&caixa(-0.16, -0.32, 0.46, 0.32, 0.09), br, wd, None);
+        }
+        "proprio.apps" => {
+            for i in 0..9 {
+                let (x, y) = ((i % 3 - 1) as f32 * 0.32, (i / 3 - 1) as f32 * 0.32);
+                dc.FillRoundedRectangle(&caixa(x - 0.12, y - 0.12, x + 0.12, y + 0.12, 0.05), br);
+            }
+        }
+        "proprio.terminal" => {
+            dc.DrawRoundedRectangle(&caixa(-0.46, -0.37, 0.46, 0.37, 0.12), br, wd, None);
+            linha(&[(-0.26, -0.17), (-0.09, -0.02), (-0.26, 0.13)]);
+            linha(&[(0.02, 0.14), (0.22, 0.14)]);
+        }
+        "proprio.alarme" => {
+            dc.DrawEllipse(&ell(p(0.0, 0.04), hh * 0.36, hh * 0.36), br, wd, None);
+            linha(&[(0.0, -0.16), (0.0, 0.05), (0.14, 0.13)]);
+            linha(&[(-0.45, -0.25), (-0.26, -0.42)]);
+            linha(&[(0.45, -0.25), (0.26, -0.42)]);
+            linha(&[(-0.26, 0.32), (-0.35, 0.43)]);
+            linha(&[(0.26, 0.32), (0.35, 0.43)]);
+        }
+        "proprio.cronometro" => {
+            dc.DrawEllipse(&ell(p(0.0, 0.09), hh * 0.37, hh * 0.37), br, wd, None);
+            linha(&[(0.0, 0.09), (0.0, -0.11)]);
+            linha(&[(0.0, -0.30), (0.0, -0.45)]);
+            linha(&[(-0.11, -0.45), (0.11, -0.45)]);
+            linha(&[(0.30, -0.22), (0.37, -0.29)]);
+        }
+        "proprio.atividade" => linha(&[(-0.48, 0.02), (-0.28, 0.02), (-0.14, -0.36), (0.05, 0.38), (0.18, -0.14), (0.25, 0.02), (0.48, 0.02)]),
+        "proprio.cama" => {
+            linha(&[(-0.46, -0.30), (-0.46, 0.32)]);
+            linha(&[(0.46, 0.06), (0.46, 0.32)]);
+            dc.FillRoundedRectangle(&caixa(-0.46, 0.04, 0.48, 0.20, 0.03), br);
+            dc.FillRoundedRectangle(&caixa(-0.36, -0.16, -0.10, 0.0, 0.06), br);
+            dc.FillRoundedRectangle(&caixa(-0.05, -0.20, 0.48, 0.0, 0.08), br);
+        }
+        // não há "backward.fill" no pacote: o "forward.fill" espelhado, como na Ilha
+        "proprio.anterior" => {
+            let mut old = Matrix3x2::default();
+            dc.GetTransform(&mut old);
+            dc.SetTransform(&mat::mul(&mat::scale(-1.0, 1.0, cx, cy), &old));
+            let ok = simbolo::draw(&dc.cast().unwrap(), "forward.fill", r, &br.cast().unwrap());
+            dc.SetTransform(&old);
+            return ok;
+        }
+        _ => return false,
+    }
+    true
+}
 pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor) {
     br.SetColor(&cl);
     // Bluetooth e Calculadora: desenhados aqui com a altura e o peso dos símbolos SF (issue #8)
@@ -1448,6 +1590,9 @@ pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nam
             dc.DrawLine(pt(cx + q - arm, cy + q), pt(cx + q + arm, cy + q), br, wd, ss.as_ref());
             dc.DrawLine(pt(cx + hh * 0.30, cy - hh * 0.40), pt(cx - hh * 0.30, cy + hh * 0.40), br, wd, ss.as_ref());
         }
+        return;
+    }
+    if name.starts_with("proprio.") && sym_proprio(dc, br, name, r) {
         return;
     }
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
@@ -1479,6 +1624,9 @@ pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nam
 fn camadas_secundarias(name: &str) -> &'static [usize] {
     match name {
         "timer" => &[0],
+        "sun.max.fill" if amplo() => &[0, 1, 2, 3, 4, 5, 6, 7], // os raios
+        "rectangle.on.rectangle" if amplo() => &[0],              // a janela de trás
+        "battery.25percent" if amplo() => &[1, 2, 3],             // o contorno
         _ => &[],
     }
 }
@@ -1652,6 +1800,25 @@ fn motion() -> anim::Panel {
     } else {
         anim::painel(c().open, c().open_at, c().close_at, now)
     }
+}
+/// abrir ou fechar entregue ao compositor de uma vez. Antes a Central inteira era redesenhada a cada quadro só para
+/// aparecer e sumir: numa tela de 240 Hz são 4 ms por quadro, e a animação engasgava
+fn anima_compositor(fechar: bool) {
+    const PASSO: f64 = 8.0;
+    let cs = c();
+    let (mut es, mut op) = (Vec::new(), Vec::new());
+    for i in 0..100 {
+        let t = i as f64 * PASSO;
+        let mo = if fechar { anim::painel_cc(false, cs.open_at, cs.close_at, cs.close_at + t) } else { anim::cc_in(t) };
+        es.push(mo.scale);
+        op.push(mo.fade);
+        if mo.done {
+            break;
+        }
+    }
+    let cx = panel_w() * sc() * 0.80;
+    ui::gpu_motion_anim(&cs.s, cx, 0.0, &es, &op, PASSO as f32);
+    backdrop::fade_anim(cs.back, cx, 0.0, &es, &op, PASSO as f32);
 }
 fn push_opacity(dc: &ID2D1DeviceContext, op: f32, clip: Option<RectF>) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: clip.unwrap_or(rf(-1e7, -1e7, 1e7, 1e7)), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -1898,6 +2065,7 @@ fn place() {
     if cs.wnd.0.is_null() {
         return;
     }
+    cs.vidro_ok = false;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     // Discord (build-66): aberta pela barra de outro monitor, abre lá (abria sempre no principal)
     let prim = HMONITOR(CC_MON.load(Ordering::Relaxed) as *mut c_void);
@@ -1907,7 +2075,8 @@ fn place() {
         prim
     };
     // a escala do monitor onde vai abrir: a da janela ainda pode ser a do outro (abria cortada no de 200 %)
-    let k = if cs.foto.is_some() { sc() } else { ui::scale_mon(prim) };
+    let k0 = if cs.foto.is_some() { ui::foto_scale() } else { ui::scale_mon(prim) };
+    let k = tam() * k0;
     let (wpx, hpx) = ((panel_w() * k).round() as i32, (panel_h() * k).round() as i32);
     unsafe {
         let barra = if mi.dwFlags & MONITORINFOF_PRIMARY != 0 { menubar::height() } else { menubar::reserved_on(prim) };
@@ -1915,8 +2084,9 @@ fn place() {
         let mut y = mi.rcMonitor.top + barra + (6.0 * k).round() as i32;
         // Tahoe (seção 40): os módulos começam 12 abaixo da barra e terminam a 14 da borda direita
         if tahoe() {
-            x = mi.rcMonitor.right - wpx - ((14.0 - T_M) * k).round() as i32;
-            y = mi.rcMonitor.top + barra + ((12.0 - T_M) * k).round() as i32;
+            // as folgas até a borda e a barra (k0) não mudam com o tamanho da Central
+            x = mi.rcMonitor.right - wpx - (14.0 * k0 - T_M * k).round() as i32;
+            y = mi.rcMonitor.top + barra + (12.0 * k0 - T_M * k).round() as i32;
         }
         if liquid::leopard() {
             y = mi.rcMonitor.top + barra;
@@ -2274,7 +2444,7 @@ fn press_grow() -> f32 {
 fn paint_tahoe() {
     let cs = c();
     let k = sc();
-    let (w_, h_) = (T_W, panel_h());
+    let (w_, h_) = (t_w(), panel_h());
     let (wpx, hpx) = ((w_ * k).round() as i32, (h_ * k).round() as i32);
     if let Some(fp) = cs.foto {
         cs.s.foto_pos = fp;
@@ -2282,25 +2452,40 @@ fn paint_tahoe() {
     let Some(dc) = ui::gpu_begin(&mut cs.s, wpx, hpx, k) else { return };
     let mo = motion();
     let mut pieces: Vec<backdrop::Piece> = Vec::new();
+    let real = backdrop::real();
+    let comp = cs.comp && real;
+    let fade = if comp { 1.0 } else { mo.fade };
     unsafe {
-        paint_tahoe_on(&dc, k, w_, mo.fade, &mut pieces);
+        paint_tahoe_on(&dc, k, w_, fade, &mut pieces);
     }
     ui::gpu_end(&mut cs.s);
     if cs.foto.is_some() {
         return;
     }
-    let real = backdrop::real();
-    tglass_end(mo.fade, !real);
-    veil_opacity(mo.fade);
+    tglass_end(fade, !real);
     let (cx, cy) = (wpx as f32 * 0.80, 0.0);
-    ui::gpu_scale(&cs.s, mo.scale, cx, cy);
+    if !comp {
+        veil_opacity(mo.fade);
+        ui::gpu_scale(&cs.s, mo.scale, cx, cy);
+    }
     if cs.glass {
         if real {
-            backdrop::set_pieces(cs.back, wpx as f32, hpx as f32, &pieces, tahoe_tint(), 4.5);
+            // com o ponteiro andando ou um controle arrastado as peças são as mesmas: o vidro não precisa ser refeito
+            let iguais = cs.vidro.len() == pieces.len() && cs.vidro.iter().zip(&pieces).all(|(a, b)| a.r == b.r && a.radius == b.radius);
+            if !comp || !cs.vidro_ok || !iguais {
+                backdrop::set_pieces(cs.back, wpx as f32, hpx as f32, &pieces, tahoe_tint(), 4.5);
+                cs.vidro = pieces;
+                cs.vidro_ok = true;
+            }
         } else {
             backdrop::set(cs.back, 0.0, 0.0, 0.0, colors().tint);
         }
-        backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
+        if !comp {
+            backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
+        }
+    }
+    if cs.mexendo {
+        ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
     }
 }
 /// vidro "clear" da Central do macOS 26, medido na tela (seções 52 e 60): 31 % de um cinza 0,29 por cima do desfoque
@@ -2328,6 +2513,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
     let real = backdrop::real();
     let grow = press_grow();
     let em_foto = cs.foto.is_some();
+    let amplo = amplo();
     let (tf_bold, tf_small, tf_tile) = (cs.tf_bold.clone().unwrap(), cs.tf_small.clone().unwrap(), cs.tf_tile.clone().unwrap());
     let rt = rt_of(dc);
     // uma peça de vidro: vidro (Composição; na foto, o fundo desfocado) e contorno (D2D)
@@ -2366,11 +2552,18 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         } else {
             0.0
         };
-        liquid::rim(&rt, r, rad, dark, 1.0, spec, lx, ly);
+        vidro::borda_central(&rt, r, rad, (k * 0.75).round().max(1.0) / k, dark);
+        if spec > 0.0 {
+            vidro::brilho_cantos(&rt, r, rad, 1.0, dark, 1.0, spec, lx, ly);
+        }
     };
     let circle_btn = |cc: Ponto, r: f32, on: bool, sy: &str, fb: u16, on_color: Cor| {
         if on {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.98));
+            dc.FillEllipse(&ell(cc, r, r), &br);
+        } else if r <= 24.0 {
+            // na cápsula, o desligado também tem o círculo (o ícone ficava solto ao lado do texto)
+            br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.18 } else { 0.26 }));
             dc.FillEllipse(&ell(cc, r, r), &br);
         }
         // tamanho do símbolo (pedido do broco no Discord: "the icons are huge"). Medido nas capturas do macOS 26/27:
@@ -2405,18 +2598,19 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         piece(r, (r.bottom - r.top) / 2.0, pieces);
         let cc = pt(r.left + T_CAP / 2.0, (r.top + r.bottom) / 2.0);
         // círculo de 36 pt dentro da cápsula de 64 (capturas do macOS 26 e 27: 14 pt de folga em cima e embaixo; era 42)
-        circle_btn(cc, 18.0, on, sy, fb, on_color);
+        circle_btn(cc, if amplo { 21.0 } else { 18.0 }, on, sy, fb, on_color);
+        let tx = cc.x + if amplo { 31.0 } else { 28.0 };
         if sub.is_empty() {
-            text(dc, &br, title, rf(cc.x + 28.0, r.top, r.right - 10.0, r.bottom), &tf_bold, white);
+            text(dc, &br, title, rf(tx, r.top, r.right - 10.0, r.bottom), &tf_bold, white);
         } else {
-            text(dc, &br, title, rf(cc.x + 28.0, cc.y - 16.0, r.right - 10.0, cc.y + 1.0), &tf_bold, white);
+            text(dc, &br, title, rf(tx, cc.y - 16.0, r.right - 10.0, cc.y + 1.0), &tf_bold, white);
             // vibrancy (seção 1.2): o texto secundário escuro é "plus-lighter"
             if dark {
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-                text(dc, &br, sub, rf(cc.x + 28.0, cc.y + 1.0, r.right - 10.0, cc.y + 16.0), &tf_small, col(1.0, 1.0, 1.0, 0.55));
+                text(dc, &br, sub, rf(tx, cc.y + 1.0, r.right - 10.0, cc.y + 16.0), &tf_small, col(1.0, 1.0, 1.0, 0.55));
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             } else {
-                text(dc, &br, sub, rf(cc.x + 28.0, cc.y + 1.0, r.right - 10.0, cc.y + 16.0), &tf_small, white2);
+                text(dc, &br, sub, rf(tx, cc.y + 1.0, r.right - 10.0, cc.y + 16.0), &tf_small, white2);
             }
         }
         hit(btn, rf(cc.x - 22.0, cc.y - 22.0, cc.x + 22.0, cc.y + 22.0), -1);
@@ -2427,9 +2621,34 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
     let circle_c = |r: RectF, id: HitId, sy: &str, fb: u16, on: bool, on_color: Cor, arg: i32, pieces: &mut Vec<backdrop::Piece>| {
         let cr = (r.right - r.left).min(r.bottom - r.top) / 2.0;
         let cc = pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        piece(rf(cc.x - cr, cc.y - cr, cc.x + cr, cc.y + cr), cr, pieces);
+        piece(r, cr, pieces); // mais largo que alto só no caminho entre a cápsula e o círculo
         circle_btn(cc, if on { cr - 1.0 } else { cr }, on, sy, fb, on_color);
         hit(id, rf(cc.x - cr, cc.y - cr, cc.x + cr, cc.y + cr), arg);
+    };
+    // um círculo no tamanho grande: a cápsula com o nome, em até duas linhas
+    thread_local!(static TF_2: IDWriteTextFormat = {
+        let t = ui::fmt(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        unsafe {
+            let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = t.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            trimming(&t);
+        }
+        t
+    });
+    let tf_2 = TF_2.with(|t| t.clone());
+    let botao = |r: RectF, w: i32, ct: &Ctl, id: HitId, on: bool, on_color: Cor, arg: i32, pieces: &mut Vec<backdrop::Piece>| {
+        if w == 1 {
+            circle_c(r, id, ct.sym, ct.fb, on, on_color, arg, pieces);
+            return;
+        }
+        piece(r, (r.bottom - r.top) / 2.0, pieces);
+        let cc = pt(r.left + T_CAP / 2.0, (r.top + r.bottom) / 2.0);
+        circle_btn(cc, if amplo { 21.0 } else { 18.0 }, on, ct.sym, ct.fb, on_color);
+        let tx = cc.x + if amplo { 28.0 } else { 25.0 };
+        if r.right - 8.0 > tx {
+            text(dc, &br, &tr(ct.name), rf(tx, r.top + 4.0, r.right - 8.0, r.bottom - 4.0), &tf_2, white);
+        }
+        hit(id, r, arg);
     };
     let now_playing = |med: RectF, pieces: &mut Vec<backdrop::Piece>| {
         piece(med, 30.0, pieces);
@@ -2447,13 +2666,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         }
         let (my, mcx) = (med.bottom - 22.0, (med.left + med.right) / 2.0);
         let ctl = if st.has_media { white } else { white2 };
-        // não há "backward.fill" no pacote de símbolos: caía no glifo da Segoe (|◁ vazado), diferente do ▶▶ cheio ao
-        // lado (Discord). O "forward.fill" espelhado, como na Ilha e no widget de música.
-        let mut old = Matrix3x2::default();
-        dc.GetTransform(&mut old);
-        dc.SetTransform(&comum::util::mat::mul(&comum::util::mat::scale(-1.0, 1.0, mcx - 36.0, my), &old));
-        sym(dc, &br, "forward.fill", 0xE893, rf(mcx - 46.0, my - 7.0, mcx - 26.0, my + 7.0), ctl);
-        dc.SetTransform(&old);
+        sym(dc, &br, "proprio.anterior", 0xE892, rf(mcx - 46.0, my - 7.0, mcx - 26.0, my + 7.0), ctl);
         sym(dc, &br, if st.playing { "pause.fill" } else { "play.fill" }, 0xE768, rf(mcx - 8.0, my - 9.0, mcx + 8.0, my + 9.0), ctl);
         sym(dc, &br, "forward.fill", 0xE893, rf(mcx + 26.0, my - 7.0, mcx + 46.0, my + 7.0), ctl);
         hit(HitId::Prev, rf(mcx - 54.0, my - 18.0, mcx - 20.0, my + 18.0), -1);
@@ -2461,27 +2674,36 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         hit(HitId::Next, rf(mcx + 20.0, my - 18.0, mcx + 54.0, my + 18.0), -1);
     };
     let draw_track = |tr_: RectF, kx: f32| {
-        br.SetColor(&track_color());
-        dc.FillRoundedRectangle(&comum::rr(tr_, 2.5, 2.5), &br);
+        // sem o botão em repouso (macOS 27), o trilho quase branco do claro escondia o nível
+        br.SetColor(&if (amplo || liquid::golden()) && !dark { col(1.0, 1.0, 1.0, 0.30) } else { track_color() });
+        let m = (tr_.bottom - tr_.top) / 2.0;
+        dc.FillRoundedRectangle(&comum::rr(tr_, m, m), &br);
         br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
-        dc.FillRoundedRectangle(&comum::rr(rf(tr_.left, tr_.top, kx.max(tr_.left + 5.0), tr_.bottom), 2.5, 2.5), &br);
+        dc.FillRoundedRectangle(&comum::rr(rf(tr_.left, tr_.top, kx.max(tr_.left + 2.0 * m), tr_.bottom), m, m), &br);
     };
     // Tela e Som: blocos largos com trilho fino e ícone nas duas pontas
     #[allow(clippy::too_many_arguments)]
     let bar = |r: RectF, label: &str, head: HitId, track: HitId, v: f32, sl: &str, fl: u16, sr: &str, fr: u16, output: bool, pieces: &mut Vec<backdrop::Piece>| {
-        piece(r, 26.0, pieces);
-        text(dc, &br, label, rf(r.left + 16.0, r.top + 8.0, r.right - 16.0, r.top + 28.0), &tf_bold, white);
-        hit(head, rf(r.left, r.top, r.right - if output { 50.0 } else { 0.0 }, r.top + 28.0), -1);
-        let (cy, right) = (r.top + 43.0, r.right - if output { 48.0 } else { 16.0 });
-        sym(dc, &br, sl, fl, rf(r.left + 14.0, cy - 6.5, r.left + 27.0, cy + 6.5), white);
-        sym(dc, &br, sr, fr, rf(right - 16.0, cy - 8.0, right, cy + 8.0), white);
-        let tr_ = rf(r.left + 36.0, cy - 2.5, right - 26.0, cy + 2.5);
+        piece(r, if amplo { 36.0 } else { 26.0 }, pieces);
+        // (margem, topo do título, centro do trilho, meia altura do trilho)
+        let (mg, ty, dy, mt) = if amplo { (20.0, 13.0, 53.0, 3.15) } else { (16.0, 8.0, 43.0, 2.5) };
+        text(dc, &br, label, rf(r.left + mg, r.top + ty, r.right - mg, r.top + ty + 20.0), &tf_bold, white);
+        hit(head, rf(r.left, r.top, r.right - if output { 50.0 } else { 0.0 }, r.top + ty + 20.0), -1);
+        let (cy, right) = (r.top + dy, r.right - if output { mg + 32.0 } else { mg });
+        let tr_ = if amplo {
+            sym(dc, &br, if sr == "sun.max" { "sun.max.fill" } else { sr }, fr, rf(r.left + 19.0, cy - 9.0, r.left + 37.0, cy + 9.0), white);
+            rf(r.left + 46.0, cy - mt, right - if output { 10.0 } else { 0.0 }, cy + mt)
+        } else {
+            sym(dc, &br, sl, fl, rf(r.left + 14.0, cy - 6.5, r.left + 27.0, cy + 6.5), white);
+            sym(dc, &br, sr, fr, rf(right - 16.0, cy - 8.0, right, cy + 8.0), white);
+            rf(r.left + 36.0, cy - mt, right - 26.0, cy + mt)
+        };
         let kx = tr_.left + KN_W / 2.0 + v.clamp(0.0, 1.0) * (tr_.right - tr_.left - KN_W);
         draw_track(tr_, kx);
         let ki = if track == HitId::Bright { 0 } else { 1 };
         let cs = c();
         // macOS 27: o botão aparece com o ponteiro em cima (fade) e arrastando vira lente (issue #20)
-        let k_vis = if liquid::golden() { cs.k_hover[ki].max(cs.k_press[ki]) } else { 1.0 };
+        let k_vis = if liquid::golden() || amplo { cs.k_hover[ki].max(cs.k_press[ki]) } else { 1.0 };
         if k_vis > 0.001 {
             if k_vis < 0.999 {
                 push_opacity(dc, k_vis, None);
@@ -2521,9 +2743,9 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         }
         hit(track, rf(tr_.left - 2.0, cy - 14.0, tr_.right + 2.0, cy + 14.0), -1);
         if output {
-            let oc = pt(r.right - 26.0, cy);
+            let (oc, or) = if amplo { (pt(r.right - 33.0, cy), 15.5) } else { (pt(r.right - 26.0, cy), 14.0) };
             br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
-            dc.FillEllipse(&ell(oc, 14.0, 14.0), &br);
+            dc.FillEllipse(&ell(oc, or, or), &br);
             sym(dc, &br, "airplay.audio", 0xE7F5, rf(oc.x - 8.0, oc.y - 8.0, oc.x + 8.0, oc.y + 8.0), white);
             hit(HitId::Output, rf(oc.x - 16.0, oc.y - 16.0, oc.x + 16.0, oc.y + 16.0), -1);
         }
@@ -2635,7 +2857,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
             }
             Det::Foco => {
                 let cur = foco_modo(st.focus);
-                let syms = ["moon.fill", "briefcase.fill", "bed.double.fill", "person.crop.circle.fill"];
+                let syms = ["moon.fill", "briefcase.fill", "proprio.cama", "person.crop.circle.fill"];
                 for i in 0..4 {
                     row(&tr(FOCO_MODOS[i]), syms[i], 0xE708, cur == i as i32, col(0.37, 0.36, 0.90, 1.0), i as i32, false, &mut y);
                 }
@@ -2687,34 +2909,59 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         let (mut slots, body_h) = layout_cc();
         if cs.drag_active {
             let did = cs.drag_id.clone();
-            slots.sort_by_key(|s| s.c.id == did); // o arrastado por último (por cima)
+            slots.sort_by_key(|s| s.c.id == base(&did)); // o arrastado por último (por cima)
         }
-        for sl in &slots {
+        // editando, os controles andam até o lugar (ou o tamanho) novo em vez de pular
+        let anda = cs.editing && !em_foto && !anim::reduce_motion();
+        let agora = anim::now();
+        let passo = 1.0 - (-(agora - cs.pos_at).clamp(1.0, 34.0) as f32 / 55.0).exp();
+        cs.pos_at = agora;
+        cs.mexendo = false;
+        if !anda {
+            cs.pos.clear();
+        }
+        let roxo = col(0.37, 0.36, 0.90, 1.0);
+        for sl in &mut slots {
             let id = sl.c.id;
             let mut r = sl.r;
-            if cs.drag_active && id == cs.drag_id {
+            let arrastado = cs.drag_active && id == base(&cs.drag_id);
+            if arrastado {
                 let (hw, hh) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
                 r = rf(cs.drag_pt.x - hw, cs.drag_pt.y - hh, cs.drag_pt.x + hw, cs.drag_pt.y + hh);
             }
+            if anda {
+                match cs.pos.iter_mut().find(|p| p.0 == id) {
+                    Some(p) if !arrastado => {
+                        let v = |a: f32, b: f32| if (b - a).abs() < 0.4 { b } else { a + (b - a) * passo };
+                        p.1 = rf(v(p.1.left, r.left), v(p.1.top, r.top), v(p.1.right, r.right), v(p.1.bottom, r.bottom));
+                        cs.mexendo |= p.1 != r;
+                        r = p.1;
+                    }
+                    Some(p) => p.1 = r,
+                    None => cs.pos.push((id, r)),
+                }
+            }
+            sl.r = r;
+            let ct = sl.c;
             match id {
+                // a cápsula no tamanho pequeno: só o círculo, que liga e desliga
+                "wifi" if sl.w == 1 => circle_c(r, HitId::WifiBtn, ct.sym, ct.fb, st.radio[0] == 1, blue, -1, pieces),
+                "bluetooth" if sl.w == 1 => circle_c(r, HitId::BtBtn, ct.sym, ct.fb, st.radio[1] == 1, blue, -1, pieces),
+                "airdrop" if sl.w == 1 => circle_c(r, HitId::Airdrop, ct.sym, ct.fb, st.airdrop > 0, blue, -1, pieces),
+                "foco" if sl.w == 1 => circle_c(r, HitId::Focus, ct.sym, ct.fb, st.focus, roxo, -1, pieces),
                 "wifi" => capsule(r, HitId::WifiBtn, HitId::Wifi, sl.c.sym, sl.c.fb, "Wi‑Fi", &wifi_sub, st.radio[0] == 1, blue, pieces),
                 "bluetooth" => capsule(r, HitId::BtBtn, HitId::Bt, sl.c.sym, sl.c.fb, "Bluetooth", &bt_sub, st.radio[1] == 1, blue, pieces),
                 "airdrop" => capsule(r, HitId::Airdrop, HitId::Airdrop, sl.c.sym, sl.c.fb, "AirDrop", &air_sub, st.airdrop > 0, blue, pieces),
-                "foco" => capsule(r, HitId::Focus, HitId::FocusText, sl.c.sym, sl.c.fb, &tr("Foco"), "", st.focus, col(0.37, 0.36, 0.90, 1.0), pieces),
-                // tamanho pequeno: só o círculo, que liga e desliga (como o botão da cápsula)
-                "wifi_p" => circle_c(r, HitId::WifiBtn, sl.c.sym, sl.c.fb, st.radio[0] == 1, blue, -1, pieces),
-                "bluetooth_p" => circle_c(r, HitId::BtBtn, sl.c.sym, sl.c.fb, st.radio[1] == 1, blue, -1, pieces),
-                "airdrop_p" => circle_c(r, HitId::Airdrop, sl.c.sym, sl.c.fb, st.airdrop > 0, blue, -1, pieces),
-                "foco_p" => circle_c(r, HitId::Focus, sl.c.sym, sl.c.fb, st.focus, col(0.37, 0.36, 0.90, 1.0), -1, pieces),
+                "foco" => capsule(r, HitId::Focus, HitId::FocusText, sl.c.sym, sl.c.fb, &tr("Foco"), "", st.focus, roxo, pieces),
                 "tocando" => now_playing(r, pieces),
                 "tela" => bar(r, &tr("Tela"), HitId::Display, HitId::Bright, if st.bright >= 0.0 { st.bright } else { 1.0 }, "sun.min", 0xE706, "sun.max", 0xE706, false, pieces),
                 "som" => bar(r, &tr("Som"), HitId::Sound, HitId::Volume, if st.mute { 0.0 } else { st.volume }, "speaker.fill", 0xE74F, "speaker.wave.3.fill", 0xE767, true, pieces),
-                "mission" => circle_c(r, HitId::Mission, sl.c.sym, sl.c.fb, false, blue, -1, pieces),
-                "organizador" => circle_c(r, HitId::Stage, sl.c.sym, sl.c.fb, palco::on(), blue, -1, pieces),
-                "espelhar" => circle_c(r, HitId::Mirror, sl.c.sym, sl.c.fb, false, blue, -1, pieces),
-                "escuro" => circle_c(r, HitId::Dark, sl.c.sym, sl.c.fb, dark, col(0.1, 0.1, 0.12, 1.0), -1, pieces),
-                "captura" => circle_c(r, HitId::Shot, sl.c.sym, sl.c.fb, false, blue, -1, pieces),
-                _ => circle_c(r, HitId::Extra, sl.c.sym, sl.c.fb, false, blue, sl.idx as i32, pieces),
+                "mission" => botao(r, sl.w, ct, HitId::Mission, false, blue, -1, pieces),
+                "organizador" => botao(r, sl.w, ct, HitId::Stage, palco::on(), blue, -1, pieces),
+                "espelhar" => botao(r, sl.w, ct, HitId::Mirror, false, blue, -1, pieces),
+                "escuro" => botao(r, sl.w, ct, HitId::Dark, dark, col(0.1, 0.1, 0.12, 1.0), -1, pieces),
+                "captura" => botao(r, sl.w, ct, HitId::Shot, false, blue, -1, pieces),
+                _ => botao(r, sl.w, ct, HitId::Extra, false, blue, sl.idx as i32, pieces),
             }
         }
         let mut y_end = body_h;
@@ -2722,8 +2969,8 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
             // lugares vazios (círculos apagados) onde os controles novos entram
             for rr in 0..EDIT_ROWS {
                 for kk in 0..4 {
-                    let cx = T_M + kk as f32 * (T_CELL + T_G) + T_CELL / 2.0;
-                    let cyy = y_end + T_G + rr as f32 * (T_CAP + T_G) + T_CAP / 2.0;
+                    let cx = T_M + kk as f32 * (T_CELL + t_g()) + T_CELL / 2.0;
+                    let cyy = y_end + t_g() + rr as f32 * (T_CAP + t_g()) + T_CAP / 2.0;
                     let cr = T_CAP / 2.0 - 2.0;
                     br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.06 } else { 0.14 }));
                     dc.FillEllipse(&ell(pt(cx, cyy), cr, cr), &br);
@@ -2731,24 +2978,33 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
                     dc.DrawEllipse(&ell(pt(cx, cyy), cr - 0.5, cr - 0.5), &br, 1.0, None);
                 }
             }
-            y_end += EDIT_ROWS as f32 * (T_CAP + T_G);
+            y_end += EDIT_ROWS as f32 * (T_CAP + t_g());
             // o "−" de cada controle
             for sl in &slots {
-                if cs.drag_active && cs.drag_id == sl.c.id {
+                if cs.drag_active && base(&cs.drag_id) == sl.c.id {
                     continue;
                 }
-                let rr = if sl.c.w == 1 && sl.c.h == 1 { (sl.r.right - sl.r.left) / 2.0 } else { 26f32.min((sl.r.bottom - sl.r.top) / 2.0) };
+                let rr = if sl.w == 1 && sl.c.h == 1 { (sl.r.right - sl.r.left) / 2.0 } else { (if amplo && sl.c.w == 4 { 36f32 } else { 26.0 }).min((sl.r.bottom - sl.r.top) / 2.0) };
                 let mc = pt(sl.r.left + rr * 0.29 + 2.0, sl.r.top + rr * 0.29 + 2.0);
                 br.SetColor(&col(0.42, 0.42, 0.45, 0.96));
                 dc.FillEllipse(&ell(mc, 10.0, 10.0), &br);
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.9));
                 dc.DrawEllipse(&ell(mc, 10.0, 10.0), &br, 1.0, None);
                 dc.FillRectangle(&rf(mc.x - 5.0, mc.y - 1.0, mc.x + 5.0, mc.y + 1.0), &br);
+                if muda_tam(sl.c) {
+                    // a alcinha do lado: puxar troca entre o círculo e a cápsula
+                    let (ax, ay) = (sl.r.right - 5.0, (sl.r.top + sl.r.bottom) / 2.0);
+                    let a = comum::rr(rf(ax - 2.5, ay - 10.0, ax + 2.5, ay + 10.0), 2.5, 2.5);
+                    br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
+                    dc.FillRoundedRectangle(&a, &br);
+                    br.SetColor(&col(0.0, 0.0, 0.0, 0.25));
+                    dc.DrawRoundedRectangle(&a, &br, 0.75, None);
+                }
                 hit(HitId::Remove, rf(mc.x - 13.0, mc.y - 13.0, mc.x + 13.0, mc.y + 13.0), sl.idx as i32);
             }
         }
         // Editar Controles (pílula de 112 × 24); editando: Concluído
-        let y7 = y_end + T_G;
+        let y7 = y_end + t_g();
         let ed_label = tr(if cs.editing { "Concluído" } else { "Editar Controles" });
         let ew = 112.0;
         let ed = rf(w_ / 2.0 - ew / 2.0, y7, w_ / 2.0 + ew / 2.0, y7 + T_EDIT);
@@ -2863,7 +3119,7 @@ fn gal_paint() {
                 }
                 let ct = &CTLS[li];
                 let (cx, cy) = (x0 + (kk % 4) as f32 * cw + cw / 2.0, y + 30.0);
-                let inn = ids.iter().any(|x| x == ct.id);
+                let inn = ids.iter().any(|x| base(x) == ct.id);
                 let shape = if ct.w >= 2 { rf(cx - 46.0, cy - 22.0, cx + 46.0, cy + 22.0) } else { rf(cx - 26.0, cy - 26.0, cx + 26.0, cy + 26.0) };
                 liquid::tile(&rt, shape, (shape.bottom - shape.top) / 2.0, dark, 1.3);
                 let sb = if ct.w >= 2 { rf(shape.left + 12.0, cy - 9.0, shape.left + 30.0, cy + 9.0) } else { rf(cx - 11.0, cy - 11.0, cx + 11.0, cy + 11.0) };
@@ -2961,7 +3217,7 @@ fn gal_hide() {
     }
 }
 fn lp_pt(h: HWND, l: LPARAM) -> Ponto {
-    let k = ui::scale(h);
+    let k = if h == c().wnd { sc() } else { ui::scale(h) };
     pt(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k)
 }
 unsafe extern "system" fn gal_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -3149,15 +3405,18 @@ fn gal_formats() {
 /// prévia com `id` no lugar mais perto de `p` (os outros se rearrumam como no Mac)
 fn drag_preview(id: &str, p: Ponto) {
     let h_before = panel_h();
-    let mut base = saved_ids();
-    base.retain(|x| x != id);
+    let mut ids = saved_ids();
+    // da galeria vem sem o tamanho: um controle que já está na Central fica com o dele
+    let id = ids.iter().find(|x| base(x) == base(id)).cloned().unwrap_or_else(|| id.to_string());
+    let id = id.as_str();
+    ids.retain(|x| x != id);
     let mut best = Vec::new();
     let mut bd = f32::MAX;
-    for kk in 0..=base.len() {
-        let mut v = base.clone();
+    for kk in 0..=ids.len() {
+        let mut v = ids.clone();
         v.insert(kk, id.into());
         for sl in layout_cc_for(&v).0 {
-            if sl.c.id != id {
+            if sl.c.id != base(id) {
                 continue;
             }
             let (cx, cy) = ((sl.r.left + sl.r.right) / 2.0, (sl.r.top + sl.r.bottom) / 2.0);
@@ -3230,6 +3489,33 @@ fn gallery_drop(screen: POINT) {
         }
     }
 }
+/// o controle com a alcinha do lado em p
+fn na_alca(p: Ponto) -> Option<Slot> {
+    layout_cc().0.into_iter().find(|s| muda_tam(s.c) && p.x > s.r.right - 14.0 && p.x < s.r.right + 4.0 && p.y > s.r.top && p.y < s.r.bottom)
+}
+/// quantas colunas fica um controle de `w` colunas com o lado puxado dx. Crescer pede pouco: na última coluna a borda da
+/// tela está a 14 pt
+fn colunas_puxado(w: i32, dx: f32) -> i32 {
+    match w {
+        1 if dx > 8.0 => 2,
+        2 if dx < -20.0 => 1,
+        _ => w,
+    }
+}
+fn redimensiona(ct: &Ctl, w0: i32, x: f32) {
+    let cs = c();
+    let novo = id_com(ct, colunas_puxado(w0, x - cs.down_pt.x));
+    let ids = layout_ids();
+    let v: Vec<String> = ids.iter().map(|i| if base(i) == ct.id { novo.clone() } else { i.clone() }).collect();
+    if v != ids {
+        let h = panel_h();
+        cs.preview = v;
+        if (panel_h() - h).abs() > 0.5 {
+            place();
+        }
+        ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
+    }
+}
 fn start_edit() {
     if !tahoe() {
         return;
@@ -3257,7 +3543,7 @@ fn end_edit() {
 }
 fn toggle_ctl(id: &str) {
     let mut v = layout_ids();
-    if let Some(i) = v.iter().position(|x| x == id) {
+    if let Some(i) = v.iter().position(|x| base(x) == base(id)) {
         v.remove(i);
     } else {
         v.push(id.into());
@@ -3368,6 +3654,10 @@ fn close() {
     menubar::sound_changed(false); // a cápsula do ícone da barra sai
     cs.closed_at = unsafe { GetTickCount() };
     cs.drag = None;
+    cs.redim = None;
+    cs.press_idx = -1;
+    cs.drag_active = false;
+    cs.preview.clear();
     unsafe {
         let _ = KillTimer(cs.wnd, T_POLL);
     }
@@ -3377,6 +3667,9 @@ fn close() {
     }
     cs.closing = true;
     cs.close_at = anim::now();
+    if cs.comp && backdrop::real() {
+        anima_compositor(true);
+    }
     ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
 }
 fn set_volume(v: f32) {
@@ -3513,6 +3806,14 @@ fn click(p: Ponto) {
     if cs.editing {
         // editando: o "−", o Concluído, e pressionar um controle para arrastar
         if hit.id != HitId::Remove && hit.id != HitId::Edit {
+            if let Some(s) = na_alca(p) {
+                cs.redim = Some((s.c, s.w));
+                cs.down_pt = p;
+                unsafe {
+                    SetCapture(cs.wnd);
+                }
+                return;
+            }
             for sl in layout_cc().0 {
                 if inside(&sl.r, p) {
                     cs.press_idx = sl.idx as i32;
@@ -3719,14 +4020,25 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_CC_FRAME => {
             let mut knobs = step_knobs();
+            let parado = cs.drag.is_none() && cs.press.x < 0.0 && press_grow() < 0.001 && cs.detail.is_none() && !cs.editing;
             let now = anim::now();
             knobs |= cs.luz.passo(cs.hover.x, cs.hover.y, ((now - cs.luz_at) / 1000.0) as f32);
             cs.luz_at = now;
-            paint();
+            if cs.comp && backdrop::real() && !motion().done && (cs.closing || (parado && !knobs)) {
+                // o compositor está animando. Só os primeiros quadros refazem o vidro, que pode ter saído antes da captura
+                // do fundo ficar pronta
+                if !cs.closing && cs.quadros < 4 {
+                    cs.quadros += 1;
+                    let k = sc();
+                    backdrop::set_pieces(cs.back, (t_w() * k).round(), (panel_h() * k).round(), &cs.vidro, tahoe_tint(), 4.5);
+                }
+            } else {
+                paint();
+            }
             if cs.closing && motion().done {
                 hide_now();
                 ui::frame_clock(h, WM_CC_FRAME, false);
-            } else if cs.open && motion().done && !knobs && !(cs.detail.is_some() && anim::now() - cs.detail_at < 450.0) && cs.press.x < 0.0 && press_grow() < 0.001 {
+            } else if cs.open && motion().done && !knobs && !cs.mexendo && !(cs.detail.is_some() && anim::now() - cs.detail_at < 450.0) && cs.press.x < 0.0 && press_grow() < 0.001 {
                 ui::frame_clock(h, WM_CC_FRAME, false);
             }
             ui::frame_ack(h, WM_CC_FRAME);
@@ -3751,9 +4063,20 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 }
                 read_fast();
                 read_media();
+                cs.vidro_ok = false;
                 paint();
             }
             return LRESULT(0);
+        }
+        WM_SETCURSOR if cs.editing => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(h, &mut p);
+            let k = sc();
+            if cs.redim.is_some() || na_alca(pt(p.x as f32 / k, p.y as f32 / k)).is_some() {
+                SetCursor(LoadCursorW(None, IDC_SIZEWE).unwrap_or_default());
+                return LRESULT(1);
+            }
         }
         WM_MOUSELEAVE => {
             cs.hover = pt(-1.0, -1.0);
@@ -3787,6 +4110,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             }
             if cs.drag.is_some() && w.0 & 1 != 0 {
                 drag_to(p.x);
+            } else if let (Some((ct, w0)), true) = (cs.redim, w.0 & 1 != 0) {
+                redimensiona(ct, w0, p.x);
             } else if cs.editing && cs.press_idx >= 0 && w.0 & 1 != 0 {
                 if !cs.drag_active && (p.x - cs.down_pt.x).hypot(p.y - cs.down_pt.y) < 6.0 {
                     return LRESULT(0);
@@ -3802,6 +4127,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 cs.press = pt(-1.0, -1.0);
                 cs.release_at = anim::now();
                 ui::frame_clock(h, WM_CC_FRAME, true);
+            }
+            if cs.redim.take().is_some() {
+                let _ = ReleaseCapture();
+                let v = std::mem::take(&mut cs.preview);
+                if !v.is_empty() {
+                    save_layout(&v);
+                }
+                paint();
+                return LRESULT(0);
             }
             if cs.press_idx >= 0 {
                 cs.press_idx = -1;
@@ -4087,13 +4421,29 @@ pub fn toggle() {
     menubar::sound_changed(false);
     cs.closing = false;
     cs.open_at = anim::now();
+    cs.quadros = 0;
+    cs.comp = tahoe() && cs.glass && backdrop::real() && shell::setting("central_veu", "0") != "1";
+    if cs.comp {
+        backdrop::fade(cs.back, 0.0, 1.0, 0.0, 0.0);
+    }
     place();
     paint();
+    if cs.comp {
+        ui::gpu_motion(&cs.s, 1.0, 0.0, 0.0, 0.0);
+    } else {
+        let mo = motion();
+        ui::gpu_motion(&cs.s, mo.scale, cs.s.w as f32 * 0.80, 0.0, 1.0); // tira a opacidade que o compositor deixou
+    }
     unsafe {
         let _ = ShowWindow(cs.wnd, SW_SHOW);
         let _ = SetForegroundWindow(cs.wnd);
         let _ = SetFocus(cs.wnd);
         SetTimer(cs.wnd, T_POLL, 1000, None);
+    }
+    if cs.comp && cs.open {
+        // o tempo conta daqui: o primeiro desenho e a ativação da janela comiam o começo da animação
+        cs.open_at = anim::now();
+        anima_compositor(false);
     }
     ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
 }
@@ -4134,6 +4484,11 @@ pub fn foto(tela_w: f32, detalhe: Option<&str>, editando: bool) {
     }
     let b = ler_brilho();
     with_st(|s| s.bright = b);
+    // --ajuste=cc_exemplo=1: estado fixo, para comparar fotos e não mostrar a rede nem a música de quem fotografa
+    if shell::setting("cc_exemplo", "0") == "1" {
+        let art = (0..64 * 64u32).flat_map(|p| [(90 + p / 64 * 2) as u8, (60 + p % 64) as u8, 220 - (p / 64) as u8, 255]).collect();
+        with_st(|s| *s = State { radio: [1, 0], ssid: "Casa".into(), volume: 0.5, bright: 0.7, title: "Música".into(), artist: "Artista".into(), playing: true, has_media: true, art, art_w: 64, art_h: 64, art_new: true, ..Default::default() });
+    }
     cs.open = true;
     cs.editing = editando && tahoe();
     if let Some(d) = detalhe {
@@ -4157,8 +4512,8 @@ pub fn foto(tela_w: f32, detalhe: Option<&str>, editando: bool) {
     let mut x = tela_w - wd - 8.0;
     let mut y = menubar::bar_pt() + 6.0;
     if tahoe() {
-        x = tela_w - wd - (14.0 - T_M);
-        y = menubar::bar_pt() + (12.0 - T_M);
+        x = tela_w - 14.0 - (wd - T_M) * tam();
+        y = menubar::bar_pt() + 12.0 - T_M * tam();
     }
     if liquid::leopard() {
         y = menubar::bar_pt();
@@ -4184,9 +4539,32 @@ pub fn foto_repinta() {
     paint();
 }
 #[cfg(test)]
-mod testes_brilho {
+mod testes {
     use super::*;
-    /// arrastando: poucos valores vão para o monitor, e o último sempre chega (PR #27 do GitHub)
+    #[test]
+    fn tamanhos_dos_controles() {
+        let t = |id| find_ctl(id).map(|(ct, w)| (ct.id, w));
+        assert_eq!(t("bluetooth"), Some(("bluetooth", 2)));
+        assert_eq!(t("bluetooth_p"), Some(("bluetooth", 1)));
+        assert_eq!(t("escuro_g"), Some(("escuro", 2)));
+        // não existem: a cápsula já é a grande, o círculo já é o pequeno, Som e Tocando Agora têm um tamanho só
+        assert_eq!([t("bluetooth_g"), t("escuro_p"), t("som_p"), t("tocando_p")], [None; 4]);
+        for id in ["wifi", "wifi_p", "captura", "captura_g"] {
+            let (ct, w) = find_ctl(id).unwrap();
+            assert_eq!(id_com(ct, w), id);
+        }
+        assert_eq!([(2, -30.0), (2, -5.0), (2, 40.0), (1, 12.0), (1, 3.0), (1, -40.0)].map(|(w, dx)| colunas_puxado(w, dx)), [1, 2, 2, 2, 1, 1]);
+    }
+    /// o layout de fábrica continua na mesma grade, e a cápsula pequena abre espaço para os vizinhos
+    #[test]
+    fn grade_com_tamanhos() {
+        let l = |s: &str| layout_cc_for(&s.split('|').map(String::from).collect::<Vec<_>>());
+        let (v, h) = l(DEFAULT_LAYOUT);
+        assert_eq!((v.len(), h), (11, 8.0 + 6.0 * 64.0 + 5.0 * 12.0));
+        let (v, _) = l("wifi_p|bluetooth_p|escuro_g");
+        assert_eq!(v.iter().map(|s| (s.r.left, s.r.top, s.r.right - s.r.left)).collect::<Vec<_>>(), [(8.0, 8.0, 64.0), (84.0, 8.0, 64.0), (160.0, 8.0, 140.0)]);
+    }
+    /// arrastando: poucos valores vão para o monitor, e o último sempre chega
     #[test]
     fn fila_do_brilho() {
         let t = std::thread::spawn(|| {
@@ -4199,5 +4577,18 @@ mod testes_brilho {
         bright_fila(100, |x| v.push(x));
         t.join().unwrap();
         assert!(v.len() <= 20 && v.last() == Some(&1.0), "{v:?}");
+    }
+    /// sem .svg nem desenho próprio, o controle aparecia com o ícone do Windows
+    #[test]
+    fn todo_controle_tem_icone() {
+        let proprios = ["bluetooth", "calculadora", "organizador", "apps", "terminal", "alarme", "cronometro", "atividade"];
+        let pasta = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../icones/simbolos");
+        for ct in CTLS {
+            let ok = match ct.sym.strip_prefix("proprio.") {
+                Some(n) => proprios.contains(&n),
+                None => pasta.join(format!("{}.svg", ct.sym)).exists(),
+            };
+            assert!(ok, "{} sem ícone: {}", ct.id, ct.sym);
+        }
     }
 }

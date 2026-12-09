@@ -40,6 +40,28 @@ pub unsafe fn borda(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: b
             rt.DrawRoundedRectangle(&rrect(0.5 * px), &line, px, None); // borda escurecida
         }
     }
+    if spec > 0.001 {
+        brilho_cantos(rt, r, rad, px, dark, k, spec, lx, ly);
+    }
+    // fio bem fraco em volta toda (o vidro nunca fica sem borda nos lados)
+    let a = (if clara {
+        if dark {
+            0.24
+        } else {
+            0.42
+        }
+    } else if dark {
+        0.16
+    } else {
+        0.22
+    }) * k;
+    if let Ok(amb) = rt.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, a), None) {
+        rt.DrawRoundedRectangle(&rrect(px), &amb, px, None);
+    }
+}
+/// o brilho especular de `borda`: o canto da luz e o oposto, mais fraco
+pub unsafe fn brilho_cantos(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: bool, k: f32, spec: f32, lx: f32, ly: f32) {
+    let rrect = |inn: f32| rr(rf(r.left + inn, r.top + inn, r.right - inn, r.bottom - inn), (rad - inn).max(0.0), (rad - inn).max(0.0));
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     let span = w.min(h) * 0.5 + w.max(h) * 0.18; // até onde o brilho de cada canto chega
     let gain = (if dark { 0.75 } else { 0.95 }) * k;
@@ -88,9 +110,9 @@ pub unsafe fn borda(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: b
         kx = r.left;
         ky = r.top;
     }
-    let lit = if spec > 0.001 { corner(kx, ky, kx + ux * d, ky + uy * d, 0.42 * gain * spec) } else { None };
+    let lit = corner(kx, ky, kx + ux * d, ky + uy * d, 0.42 * gain * spec);
     let (bx, by) = (2.0 * ((r.left + r.right) / 2.0) - kx, 2.0 * ((r.top + r.bottom) / 2.0) - ky);
-    let back = if spec > 0.001 { corner(bx, by, bx - ux * d, by - uy * d, 0.20 * gain * spec) } else { None };
+    let back = corner(bx, by, bx - ux * d, by - uy * d, 0.20 * gain * spec);
     // dois aros de 1 px: o fio nítido e um resto bem fraco do brilho
     for i in 0..2 {
         let inn = (1.0 + i as f32) * px;
@@ -105,19 +127,47 @@ pub unsafe fn borda(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: b
             rt.DrawRoundedRectangle(&rr_, b, px, None);
         }
     }
-    // fio bem fraco em volta toda (o vidro nunca fica sem borda nos lados)
-    let a = (if clara {
-        if dark {
-            0.24
-        } else {
-            0.42
+}
+/// A borda das peças da Central em repouso (pedido no Discord: a borda era um fio cinza igual em toda a volta): luz
+/// branca em cima e, mais fraca, embaixo, sumindo nas laterais. `px`: a espessura do fio em DIPs, um número inteiro de
+/// pixels da tela (nítido em qualquer escala). No claro, um fio escuro por fora separa a peça de um papel de parede branco.
+pub unsafe fn borda_central(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: bool) {
+    let h = r.bottom - r.top;
+    if r.right - r.left < 4.0 || h < 4.0 {
+        return;
+    }
+    let rrect = |inn: f32| rr(rf(r.left + inn, r.top + inn, r.right - inn, r.bottom - inn), (rad - inn).max(0.0), (rad - inn).max(0.0));
+    // As paradas do degradê são uma textura na placa de vídeo (issue #304): ficam em cache por alvo de desenho, uma por
+    // proporção entre o canto e a altura (em 1/32, no máximo 16 por modo). O fio em volta e as duas luzes vão no mesmo
+    // degradê, para a borda sair num traço só.
+    type Paradas = Vec<((bool, i32), ID2D1GradientStopCollection)>;
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(ID2D1RenderTarget, Paradas)>> = const { std::cell::RefCell::new(None) };
+    }
+    let chave = (dark, (rad / h * 32.0).round().clamp(1.0, 16.0) as i32);
+    let sc = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().map(|(r0, _)| r0 != rt).unwrap_or(true) {
+            *c = Some((rt.clone(), Vec::new()));
         }
-    } else if dark {
-        0.16
-    } else {
-        0.22
-    }) * k;
-    if let Ok(amb) = rt.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, a), None) {
-        rt.DrawRoundedRectangle(&rrect(px), &amb, px, None);
+        let (_, v) = c.as_mut()?;
+        if let Some((_, s)) = v.iter().find(|(k, _)| *k == chave) {
+            return Some(s.clone());
+        }
+        let (volta, cima, baixo) = if dark { (0.14, 0.80, 0.46) } else { (0.26, 0.95, 0.62) };
+        let q = chave.1 as f32 / 32.0; // a luz acaba onde a curva do canto vira lateral
+        let st = [(0.0, cima), (0.35 * q, cima * 0.5), (q, 0.0), (1.0 - q, 0.0), (1.0 - 0.35 * q, baixo * 0.5), (1.0, baixo)].map(|(position, a)| D2D1_GRADIENT_STOP { position, color: col(1.0, 1.0, 1.0, volta + (1.0 - volta) * a) });
+        let s = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+        v.push((chave, s.clone()));
+        Some(s)
+    });
+    if !dark {
+        if let Ok(b) = rt.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 0.10), None) {
+            rt.DrawRoundedRectangle(&rrect(-0.5 * px), &b, px, None);
+        }
+    }
+    let lp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(r.left, r.top), endPoint: pt(r.left, r.bottom) };
+    if let Some(b) = sc.and_then(|sc| rt.CreateLinearGradientBrush(&lp, None, &sc).ok()) {
+        rt.DrawRoundedRectangle(&rrect(0.5 * px), &b, px, None);
     }
 }

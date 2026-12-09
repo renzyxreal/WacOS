@@ -9,7 +9,7 @@ use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::*;
 
 /// a borda do Liquid Glass (agora na comum, que o menu de contexto também usa)
-pub use comum::vidro::borda;
+pub use comum::vidro::{borda, borda_central, brilho_cantos};
 /// A luz do brilho seguindo o ponteiro, numa mola crítica de 0,3 s integrada por quadro
 #[derive(Clone, Copy)]
 pub struct LuzSegue {
