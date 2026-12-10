@@ -53,6 +53,10 @@ unsafe fn criar(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
     b.CreateFontFallback().ok()
 }
 
+pub fn reserva(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
+    unsafe { FALLBACK.get().get_or_insert_with(|| criar(f)).clone() }
+}
+
 pub fn apply(f: &IDWriteFactory, tf: &IDWriteTextFormat) {
     unsafe {
         let fb = FALLBACK.get().get_or_insert_with(|| criar(f));
