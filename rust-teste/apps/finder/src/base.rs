@@ -315,6 +315,14 @@ pub fn local_st(ft: u64) -> SYSTEMTIME {
     }
     st
 }
+/// a data em que o arquivo chegou na pasta (criação; sem ela, a modificação)
+fn chegada(e: &Entry) -> u64 {
+    if e.ctime != 0 {
+        e.ctime
+    } else {
+        e.mtime
+    }
+}
 /// Grupo de um item: (ordem, título). Os títulos seguem o Finder em português.
 pub fn group_of(e: &Entry) -> (i32, String) {
     group_of_by(e, group_by())
@@ -436,6 +444,9 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
             return t(b).cmp(&t(a)).then_with(|| cmp_logical(&a.label, &b.label));
         }
         let mut c = match col {
+            // agrupado por Data de Adição com a ordem de sempre (nome): dentro de cada grupo o que chegou por último vem
+            // primeiro, como no Mac; por nome, a Downloads parecia desorganizada
+            SortCol::Name if gb == GroupBy::Added => return chegada(b).cmp(&chegada(a)).then_with(|| cmp_logical(&a.label, &b.label)),
             SortCol::Letter if s().tag_view == VIEW_COMPUTER => {
                 let up = |p: &str| p.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or(' ');
                 up(&a.path).cmp(&up(&b.path))
