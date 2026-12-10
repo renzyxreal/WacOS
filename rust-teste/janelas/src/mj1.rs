@@ -587,7 +587,9 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
     // maximizada: o topo do retângulo fica acima da tela (borda invisível); a barra começa depois dela
     let top = if zoomed(h) { wr.top + (c.x - wr.left) } else { wr.top };
     let cap = c.y - top;
-    if caption && cap as f32 >= 20.0 * sc && cap as f32 <= 90.0 * sc {
+    // o Office desenha botões próprios na barra de título: os semáforos cobriam o Salvar do Word e, sem os botões
+    // do Windows, a direita ficava vazia. Fica a barra do Windows (o mesmo do quadro UWP, 07/12/2026)
+    if caption && !jogos::classe_office(&class_name(h)) && cap as f32 >= 20.0 * sc && cap as f32 <= 90.0 * sc {
         return 1;
     }
     if caption && unified_bar(h) > 0 {

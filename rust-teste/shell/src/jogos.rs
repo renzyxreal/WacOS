@@ -42,6 +42,11 @@ pub fn classe_barra_propria(cls: &str) -> bool {
     // do Windows; as abas na barra brigavam com os semáforos e a ilha XAML não aceita cliques repassados
     matches!(cls, "WinUIDesktopWin32WindowClass" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
 }
+/// Word, Excel e PowerPoint: o Office desenha botões próprios na barra de título (o Salvar do Word na Barra de
+/// Acesso Rápido). O Outlook clássico fica fora (#322), como em classe_barra_propria
+pub fn classe_office(cls: &str) -> bool {
+    matches!(cls, "OpusApp" | "XLMAIN" | "PPTFrameClass")
+}
 pub fn classe_de_jogo(cls: &str) -> bool {
     const C: &[&str] = &["UnrealWindow", "UnityWndClass", "SDL_app", "GLFW30", "Valve001", "CryENGINE", "RiotWindowClass", "LWJGL", "SFML_Window", "OgreD3D11Wnd", "TankWindowClass", "Godot_Engine", "GodotWindow", "raylib", "GameMaker", "YYGameMakerYY", "OsuWindow", "Respawn001", "Tarkov"];
     C.contains(&cls)
