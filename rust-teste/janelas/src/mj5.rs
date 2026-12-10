@@ -883,6 +883,7 @@ pub unsafe fn detach(h: HWND, ip: *mut Info) {
     if i.drop_shadow {
         comum::util::set_clp(h, GCL_STYLE, (comum::util::get_clp(h, GCL_STYLE) | CS_DROPSHADOW.0 as usize) as isize);
     }
+    let _ = RemovePropW(h, w!("MacJanelaNativa"));
     let corner_def = 0u32; // DWMWCP_DEFAULT
     let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(33), &corner_def as *const _ as *const _, 4);
     if i.rgn.cx != 0 {

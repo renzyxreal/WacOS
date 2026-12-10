@@ -1855,6 +1855,13 @@ pub fn own_app() -> bool {
     OWN.load(Ordering::SeqCst) == 1
 }
 static G_GOLDEN: AtomicBool = AtomicBool::new(false);
+/// cantos_recortados=1 no ajustes.txt: volta o recorte antigo com os cantos desenhados por cima
+static G_RECORTE: AtomicBool = AtomicBool::new(false);
+/// os cantos são os do próprio Windows (padrão): sem região, sem janela por cima nos cantos, sem ler a cor da tela
+pub fn cantos_nativos() -> bool {
+    tema_tahoe();
+    !G_RECORTE.load(Ordering::SeqCst)
+}
 /// experimental (22/11/2026): só com barra_mac_propria=1
 static G_PROPRIA: AtomicBool = AtomicBool::new(false);
 static G_TAHOE: AtomicBool = AtomicBool::new(false);
@@ -1881,6 +1888,7 @@ fn ler_tema() {
     let s = String::from_utf8_lossy(&buf[..n]);
     G_TAHOE.store(s.contains("liquid_glass=1"), Ordering::SeqCst);
     G_GOLDEN.store(s.contains("golden_gate=1"), Ordering::SeqCst);
+    G_RECORTE.store(s.contains("cantos_recortados=1"), Ordering::SeqCst);
     G_PROPRIA.store(s.contains("barra_mac_propria=1"), Ordering::SeqCst);
     G_DIREITA.store(s.contains("semaforos_direita=1"), Ordering::SeqCst);
     // o tema dos botões (semaforo.h com SEMAFORO_SEM_ESPERA): lido aqui, fora da thread da janela

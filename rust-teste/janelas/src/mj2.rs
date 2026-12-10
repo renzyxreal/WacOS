@@ -1,6 +1,8 @@
 // macjanela.cpp, parte 2: recorte arredondado, ampliar animado, encaixe e prévia, tamanho grande demais, cliques no
 // grupo movido da barra própria e arrastar a janela.
 
+/// marca da janela que já recebeu os cantos do Windows
+const PROP_NATIVA: PCWSTR = w!("MacJanelaNativa");
 pub fn apply_region(i: &mut Info) {
     let h = i.owner;
     unsafe {
@@ -28,6 +30,7 @@ pub fn apply_region(i: &mut Info) {
             return;
         }
         if zoomed(h) || iconic(h) || fullscreen(h) {
+            let _ = RemovePropW(h, PROP_NATIVA);
             // maximizada de verdade ou tela cheia: sem cantos
             if i.rgn.cx != 0 {
                 i.rgn = SIZE::default();
@@ -45,6 +48,24 @@ pub fn apply_region(i: &mut Info) {
                 let square = 1u32; // DWMWCP_DONOTROUND
                 let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(33), &square as *const _ as *const _, 4);
                 apply_colors(i); // com fullscreen() verdadeiro, ele grava a borda DWMWA_COLOR_NONE
+            }
+            return;
+        }
+        if cantos_nativos() {
+            // o Windows arredonda, suaviza e faz a sombra: nada nosso acompanha o tamanho da janela
+            if i.rgn.cx != 0 {
+                i.rgn = SIZE::default();
+                let _ = SetWindowRgn(h, None, true);
+                let on = DWMNCRP_USEWINDOWSTYLE;
+                let _ = DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY, &on as *const _ as *const _, 4);
+                let _ = RemovePropW(h, PROP_NATIVA);
+            }
+            if GetPropW(h, PROP_NATIVA).0.is_null() {
+                let _ = SetPropW(h, PROP_NATIVA, HANDLE(1 as *mut _));
+                let pref: u32 = if leopard::on() { 3 } else { 2 }; // DWMWCP_ROUNDSMALL / DWMWCP_ROUND
+                let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(33), &pref as *const _ as *const _, 4);
+                hide_corners(i);
+                apply_colors(i);
             }
             return;
         }
