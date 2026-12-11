@@ -2763,22 +2763,34 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = ShowWindow(s().owner, SW_SHOWNA); // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
         let _ = SetForegroundWindow(s().owner); // o menu fecha se a janela dona não estiver na frente
     }
+    s().trocando = false; // a troca que abriu este menu terminou
     let id = ctxmenu::show_items(s().owner, p, items);
-    unsafe {
-        let _ = ShowWindow(s().owner, SW_HIDE);
-    }
     s().closed_hit = hit;
     s().closed_hit_at = unsafe { GetTickCount() };
     s().open = -1;
     render();
-    if s().trocando {
-        s().trocando = false;
-    } else if !s().fg.0.is_null() && unsafe { IsWindow(s().fg).as_bool() } {
-        unsafe {
+    // issue #170: trocando de título, a dona fica visível e na frente até o próximo menu. Escondê-la aqui ativava a
+    // janela do app e o próximo menu a desativava: os botões da janela piscavam a cada título
+    if !s().trocando {
+        devolve_frente();
+    }
+    id
+}
+/// esconde a dona dos menus e devolve o foco à janela da frente
+fn devolve_frente() {
+    unsafe {
+        let _ = ShowWindow(s().owner, SW_HIDE);
+        if !s().fg.0.is_null() && IsWindow(s().fg).as_bool() {
             let _ = SetForegroundWindow(s().fg);
         }
     }
-    id
+}
+/// a troca de título não abriu menu nenhum (menu vazio, barra mudou): a dona não pode ficar na frente
+fn fim_da_troca() {
+    if s().trocando {
+        s().trocando = false;
+        devolve_frente();
+    }
 }
 fn click(p: Ponto, right: bool) {
     let achado = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right);
@@ -3342,6 +3354,9 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 }
             }
             click(p, m == WM_RBUTTONUP);
+            if !LENDO_MENU.load(Ordering::SeqCst) {
+                fim_da_troca(); // lendo o menu do app, quem decide é a WM_BARMENU
+            }
             s().cur = keep;
             return LRESULT(0);
         }
@@ -3499,9 +3514,11 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             LENDO_MENU.store(false, Ordering::SeqCst);
             let target = HWND(r.target as *mut _);
             if r.items.is_empty() || !IsWindow(target).as_bool() {
+                fim_da_troca();
                 return LRESULT(0);
             }
             if r.hit < 0 || r.hit as usize >= bs().hits.len() || bs().hits[r.hit as usize].kind != Kind::Menu {
+                fim_da_troca();
                 return LRESULT(0); // a barra mudou durante a leitura
             }
             let id = show_at(r.hit, &r.items);
