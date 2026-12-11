@@ -850,17 +850,18 @@ pub fn refresh() -> bool {
         }
     };
     for a in list().iter_mut() {
-        if !a.icon.is_empty() && !a.mac {
-            if let Some(novas) = found.get(&a.id) {
-                if novas.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)) {
-                    a.icon.clear();
-                    if !dirty_icons.contains(&a.id) {
-                        dirty_icons.push(a.id.clone());
-                    }
-                }
+        let new_windows = found.get(&a.id).map(Vec::as_slice).unwrap_or_default();
+        if !a.icon.is_empty()
+            && !a.mac
+            && (is_iphone_mirror(&a.exe, &a.wins) != is_iphone_mirror(&a.exe, new_windows)
+                || new_windows.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)))
+        {
+            a.icon.clear();
+            if !dirty_icons.contains(&a.id) {
+                dirty_icons.push(a.id.clone());
             }
         }
-        a.wins = found.get(&a.id).cloned().unwrap_or_default();
+        a.wins = new_windows.to_vec();
         if !a.wins.is_empty() {
             a.launched_at = 0.0;
             a.recent = false;
@@ -1474,12 +1475,53 @@ pub fn ensure_icon(a: &mut App, px: i32) {
             return;
         }
     }
+    if let Some(mut i) = iphone_mirror_window_icon(a) {
+        ui::trim_to_square(&mut i);
+        (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
+        return;
+    }
     let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
     if let Some(mut i) = img {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
     }
 }
+fn is_iphone_mirror(exe: &str, windows: &[AppWin]) -> bool {
+    base_name(exe).eq_ignore_ascii_case("pythonw.exe")
+        && !windows.is_empty()
+        && windows.iter().all(|w| matches!(w.title.as_str(), "iPhone Mirror" | "iPhone Mirroring"))
+}
+
+fn iphone_mirror_window_icon(a: &App) -> Option<ui::Img> {
+    if !is_iphone_mirror(&a.exe, &a.wins) {
+        return None;
+    }
+    a.wins.iter().find_map(|w| unsafe {
+        for size in [ICON_BIG, ICON_SMALL] {
+            let mut result = 0;
+            if SendMessageTimeoutW(w.hwnd, WM_GETICON, WPARAM(size as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, Some(&mut result)).0 == 0 {
+                return None;
+            }
+            if result != 0 {
+                return image_from_hicon(HICON(result as *mut _));
+            }
+        }
+        None
+    })
+}
+
+unsafe fn image_from_hicon(icon: HICON) -> Option<ui::Img> {
+    let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let bmp = wic.CreateBitmapFromHICON(icon).ok()?;
+    let cv = wic.CreateFormatConverter().ok()?;
+    cv.Initialize(&bmp, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    let (mut w, mut h) = (0u32, 0u32);
+    cv.GetSize(&mut w, &mut h).ok()?;
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    cv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+    Some(ui::Img { w, h, px })
+}
+
 /// PR #498: "caminho,índice" (RelaunchIconResource) -> pixels BGRA pré-multiplicados. Caminho de rede fica de fora
 /// (ler um ícone de um compartilhamento lento travaria o Dock)
 fn icone_do_recurso(res: &str, px: i32) -> Option<ui::Img> {
@@ -1510,17 +1552,7 @@ fn icone_do_recurso(res: &str, px: i32) -> Option<ui::Img> {
         if SHDefExtractIconW(pc(&wz(&p)), indice, 0, Some(&mut ic), None, (px as u32) & 0xFFFF).is_err() || ic.is_invalid() {
             return None;
         }
-        let r = (|| -> Option<ui::Img> {
-            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-            let bmp = wic.CreateBitmapFromHICON(ic).ok()?;
-            let cv = wic.CreateFormatConverter().ok()?;
-            cv.Initialize(&bmp, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-            let (mut w, mut h) = (0u32, 0u32);
-            cv.GetSize(&mut w, &mut h).ok()?;
-            let mut v = vec![0u8; (w * h * 4) as usize];
-            cv.CopyPixels(std::ptr::null(), w * 4, &mut v).ok()?;
-            Some(ui::Img { w, h, px: v })
-        })();
+        let r = image_from_hicon(ic);
         let _ = DestroyIcon(ic);
         r
     }
@@ -2392,6 +2424,36 @@ pub fn show_in_finder(a: &App) {
 #[cfg(test)]
 mod dock_match_tests {
     use super::*;
+
+    #[test]
+    fn iphone_mirror_icon_does_not_apply_to_other_python_windows() {
+        let mirror = AppWin { title: "iPhone Mirror".into(), ..Default::default() };
+        let other = AppWin { title: "IDLE Shell".into(), ..Default::default() };
+        let python = r"C:\Python\pythonw.exe";
+        assert!(is_iphone_mirror(python, std::slice::from_ref(&mirror)));
+        assert!(!is_iphone_mirror(python, &[]));
+        assert!(!is_iphone_mirror(python, std::slice::from_ref(&other)));
+        assert!(!is_iphone_mirror("other.exe", std::slice::from_ref(&mirror)));
+        assert!(!is_iphone_mirror(python, &[mirror, other]));
+    }
+
+    #[test]
+    fn iphone_mirror_icon_comes_from_the_windows_icon_handle() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let icon = LoadIconW(None, IDI_INFORMATION).unwrap();
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("iPhone Mirror"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).unwrap();
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
+            let app = App { exe: "pythonw.exe".into(), wins: vec![AppWin { hwnd, title: "iPhone Mirror".into(), ..Default::default() }], ..Default::default() };
+            let actual = iphone_mirror_window_icon(&app);
+            let expected = image_from_hicon(icon).unwrap();
+            DestroyWindow(hwnd).unwrap();
+            CoUninitialize();
+
+            let actual = actual.unwrap();
+            assert_eq!((actual.w, actual.h, actual.px), (expected.w, expected.h, expected.px));
+        }
+    }
 
     #[test]
     fn electron_apps_are_single_app_exes_while_browsers_are_not() {
