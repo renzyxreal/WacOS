@@ -21,6 +21,9 @@ use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
+mod timer;
+use timer::{Preset, State as TimerState, Timer, Tone};
+
 static MAPA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mapa.bin"));
 const MAPA_W: u32 = 768;
 const MAPA_H: u32 = 375;
@@ -28,7 +31,6 @@ const MAPA_LAT_BAIXO: f64 = -85.957;
 
 const WM_FIELDLOST: u32 = WM_APP + 77;
 const WM_CITYFOUND: u32 = WM_APP + 8;
-const TM_MAX: u32 = 24 * 60 * 60;
 
 const COORDS: [(f64, f64); 34] = [
     (-23.55, -46.63), (-22.91, -43.17), (-3.12, -60.02), (-3.73, -38.53), (38.72, -9.14), (51.51, -0.13), (48.86, 2.35),
@@ -65,15 +67,18 @@ enum H {
     SwA,
     SwB,
     TmPreset,
-    TmMinus,
-    TmPlus,
     TmEdit,
-    TmA,
-    TmB,
+    TmName,
+    TmSound,
+    TmStart,
+    TmToggle,
+    TmCancel,
+    TmRepeat,
+    TmRecent,
 }
 impl H {
     fn timer(self) -> bool {
-        matches!(self, Self::TmPreset | Self::TmMinus | Self::TmPlus | Self::TmEdit | Self::TmA | Self::TmB)
+        matches!(self, Self::TmPreset | Self::TmEdit | Self::TmName | Self::TmSound | Self::TmStart | Self::TmToggle | Self::TmCancel | Self::TmRepeat | Self::TmRecent)
     }
 }
 #[derive(Clone, Copy)]
@@ -98,14 +103,14 @@ struct App {
     sw_start: u64,
     sw_acc: u64,
     laps: Vec<u64>,
-    tm_duration: u32,
-    tm_run: bool,
-    tm_paused: bool,
-    tm_end: u64,
-    tm_left: u64,
-    tm_editing: bool,
+    tm_preset: Preset,
+    timers: Vec<Timer>,
+    tm_recent: Vec<Preset>,
+    tm_next_id: i32,
     tm_invalid: bool,
     tm_hover: Option<(H, i32)>,
+    tm_scroll: f32,
+    tm_scroll_max: f32,
     hits: Vec<Hit>,
     map: Option<(usize, ID2D1Bitmap)>,
     tf: Vec<IDWriteTextFormat>,
@@ -132,7 +137,7 @@ const DIAL: usize = 11;
 const CARD: usize = 12;
 const CARDSUB: usize = 13;
 const CARDSUBL: usize = 14;
-const TIMER_SMALL: usize = 15;
+const TIMER_INPUT: usize = 15;
 fn tf(i: usize) -> &'static IDWriteTextFormat {
     &a().tf[i]
 }
@@ -268,78 +273,96 @@ fn fmt_time(ms: u64, cs: bool) -> String {
         format!("{:02}:{:02}", s / 60, s % 60)
     }
 }
-fn tm_left() -> u64 {
-    let a = a();
-    if !a.tm_run {
-        return u64::from(a.tm_duration) * 1000;
-    }
-    if a.tm_paused {
-        return a.tm_left;
-    }
-    a.tm_end.saturating_sub(tick64())
-}
-
-fn parse_duration(value: &str) -> Option<u32> {
-    fn number(part: &str) -> Option<u32> {
-        if !part.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        part.parse().ok()
-    }
-    let mut fields = value.trim().rsplit(':');
-    let seconds = number(fields.next()?)?;
-    let minutes = number(fields.next()?)?;
-    let hours = fields.next().map_or(Some(0), number)?;
-    if fields.next().is_some() || seconds >= 60 || minutes >= 60 || hours > 24 {
-        return None;
-    }
-    let total = hours * 3600 + minutes * 60 + seconds;
-    (1..=TM_MAX).contains(&total).then_some(total)
-}
-
-fn tm_set_duration(seconds: u32) {
-    let a = a();
-    if !a.tm_run {
-        a.tm_duration = seconds;
-        a.tm_invalid = false;
-    }
+fn duration_text(s: u32) -> String {
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
 fn edit_duration(r: RectF) {
-    if a().tm_run {
-        return;
-    }
-    let s = a().tm_duration;
-    let value = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+    let value = duration_text(a().tm_preset.seconds);
     a().tm_invalid = false;
-    field_open(rf(r.left + 10.0, r.top, r.right - 10.0, r.bottom), &value, 15.0, false, |value, key| {
-        a().tm_editing = false;
+    field_open(rf(r.left + 12.0, r.top, r.right - 12.0, r.bottom), &value, 24.0, false, |value, key| {
         if key == VK_ESCAPE.0 as i32 {
             return;
         }
-        if let Some(seconds) = parse_duration(&value) {
-            tm_set_duration(seconds);
+        if let Some(seconds) = timer::parse_duration(&value) {
+            a().tm_preset.seconds = seconds;
         } else {
             a().tm_invalid = true;
         }
     });
-    a().tm_editing = !app2d::s().field.h.0.is_null();
 }
 
-fn tm_toggle() {
-    let now = tick64();
-    let a = a();
-    if !a.tm_run && !a.tm_invalid {
-        a.tm_end = now + u64::from(a.tm_duration) * 1000;
-        a.tm_run = true;
-        a.tm_paused = false;
-    } else if a.tm_paused {
-        a.tm_end = now + a.tm_left;
-        a.tm_paused = false;
-    } else if a.tm_run && a.tm_end > now {
-        a.tm_left = a.tm_end - now;
-        a.tm_paused = true;
+fn timer_preset(id: i32) -> Option<&'static mut Preset> {
+    let app = a();
+    if id == 0 {
+        Some(&mut app.tm_preset)
+    } else {
+        app.timers.iter_mut().find(|timer| timer.id == id).map(|timer| &mut timer.preset)
     }
+}
+
+fn edit_timer_name(id: i32, r: RectF) {
+    let Some(preset) = timer_preset(id) else { return };
+    let value = preset.name.clone();
+    field_open(rf(r.left + 8.0, r.top, r.right - 8.0, r.bottom), &value, 15.0, false, move |value, key| {
+        if key != VK_ESCAPE.0 as i32 {
+            if let Some(preset) = timer_preset(id) {
+                preset.name = value.trim().chars().take(100).collect();
+            }
+        }
+    });
+}
+
+fn tone_label(tone: Tone) -> String {
+    tr(match tone {
+        Tone::Default => "Padrão",
+        Tone::Chime => "Notificações",
+        Tone::Silent => "Nenhum",
+    })
+}
+
+fn timer_sound_menu(id: i32, r: RectF) {
+    let Some(preset) = timer_preset(id) else { return };
+    let current = preset.tone;
+    let scale = sc();
+    let scr = to_screen(wnd(), (r.left * scale) as i32, (r.bottom * scale) as i32);
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (i, tone) in Tone::ALL.into_iter().enumerate() {
+            append_menu(menu, MF_STRING | if tone == current { MF_CHECKED } else { MF_UNCHECKED }, i + 1, &tone_label(tone));
+        }
+        let choice = TrackPopupMenu(menu, TPM_RETURNCMD, scr.x, scr.y, 0, wnd(), None).0;
+        let _ = DestroyMenu(menu);
+        if choice > 0 {
+            if let (Some(tone), Some(preset)) = (Tone::ALL.get(choice as usize - 1), timer_preset(id)) {
+                preset.tone = *tone;
+            }
+        }
+    }
+}
+
+fn load_recent_timers() {
+    let path = a().file.with_extension("timers.txt");
+    a().tm_recent = read_lines(&path).iter().filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let seconds = fields.next()?.parse().ok()?;
+        if !(1..=timer::MAX_SECONDS).contains(&seconds) {
+            return None;
+        }
+        let tone = *Tone::ALL.get(fields.next()?.parse::<usize>().ok()?)?;
+        Some(Preset { seconds, tone, name: unesc(fields.next()?) })
+    }).take(timer::RECENT_LIMIT).collect();
+}
+
+fn start_timer(preset: Preset) {
+    let now = tick64();
+    let app = a();
+    app.tm_next_id += 1;
+    app.timers.insert(0, Timer::new(app.tm_next_id, preset.clone(), now));
+    app.tm_scroll = 0.0;
+    timer::remember(&mut app.tm_recent, preset);
+    let lines: Vec<String> = app.tm_recent.iter().map(|p| format!("{}\t{}\t{}", p.seconds, p.tone as u8, esc(&p.name))).collect();
+    write_lines(&app.file.with_extension("timers.txt"), &lines);
 }
 
 fn hit(kind: H, arg: i32, r: RectF) {
@@ -595,88 +618,153 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
 }
 
 fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
-    let (run, paused, duration, editing, invalid, hover) = {
-        let a = a();
-        (a.tm_run, a.tm_paused, a.tm_duration, a.tm_editing, a.tm_invalid, a.tm_hover)
-    };
-    let left = tm_left();
-    let cx = sz.width / 2.0;
-    let half = ((sz.width - 32.0) / 2.0).clamp(80.0, 256.0);
-    let columns = if half < 206.0 { 4 } else { 7 };
-    let row_space = if columns == 4 { 40.0 } else { 0.0 };
-    let tb = a().tb;
-    let height = 306.0 + row_space;
-    let top = tb + ((sz.height - tb - height) / 2.0).max(12.0);
-    let card = rf(cx - half, top, cx + half, top + height);
+    let app = a();
+    let formats = &app.tf;
+    let tf = |i: usize| &formats[i];
+    let preset = app.tm_preset.clone();
+    let (invalid, hover) = (app.tm_invalid, app.tm_hover);
     let accent = if dark { rgb(255, 179, 76, 1.0) } else { rgb(147, 66, 0, 1.0) };
     let tint = if dark { rgb(91, 60, 31, 1.0) } else { rgb(255, 226, 190, 1.0) };
     let green = if dark { rgb(32, 117, 66, 1.0) } else { rgb(20, 114, 61, 1.0) };
     let white = rgb(255, 255, 255, 1.0);
     let panel = if dark { rgb(38, 38, 40, 1.0) } else { rgb(246, 246, 248, 1.0) };
-    fill(card, panel, 20.0);
+    let half = ((sz.width - 32.0) / 2.0).clamp(100.0, 330.0);
+    let width = half * 2.0;
+    let cx = sz.width / 2.0;
+    let x = cx - half;
+    let top = app.tb + 16.0;
+    let columns = if width < 412.0 { 4 } else { 7 };
+    let extra = if columns == 4 { 36.0 } else { 0.0 };
+    let card_end = top + 190.0 + extra;
+    fill(rf(x, top, x + width, card_end), panel, 20.0);
 
-    let label = fmt_time(left + 999, false);
-    let readout = if text_w(tf(HUGE), &label) <= half * 2.0 - 24.0 { HUGE } else { TIMER_SMALL };
-    let time_rect = rf(card.left + 12.0, top + 12.0, card.right - 12.0, top + 120.0);
-    text(&label, tf(readout), time_rect, if run && !paused { accent } else { txt });
-
-    let control = |r: RectF, label: &str, bg: Cor, fg: Cor, kind: H, arg: i32, enabled: bool| {
-        fill(r, bg, 10.0);
+    let control = |hits: &mut Vec<Hit>, r: RectF, label: &str, bg: Cor, fg: Cor, kind: H, arg: i32, enabled: bool| {
+        fill(r, bg, 8.0);
         if enabled {
             if hover == Some((kind, arg)) {
-                let overlay = if kind == H::TmB && (!run || paused) {
+                let overlay = if dark || matches!(kind, H::TmStart | H::TmRecent | H::TmRepeat) {
                     rgb(255, 255, 255, 0.10)
-                } else if dark {
-                    rgb(255, 255, 255, 0.16)
                 } else {
                     rgb(0, 0, 0, 0.09)
                 };
-                fill(r, overlay, 10.0);
+                fill(r, overlay, 8.0);
             }
-            hit(kind, arg, r);
+            hits.push(Hit { kind, arg, r });
         }
         text(label, tf(BTN), r, if enabled { fg } else { gray });
     };
-    let y = top + 136.0;
-    let action_w = (half - 20.0).min(150.0);
-    if run {
-        let progress = left as f32 / (duration as f32 * 1000.0);
-        let track = rf(card.left + 24.0, y, card.right - 24.0, y + 6.0);
-        fill(track, neutro, 3.0);
-        if left > 0 {
-            fill(rf(track.left, track.top, track.left + (track.right - track.left) * progress, track.bottom), if paused { gray } else { accent }, 3.0);
+
+    let inner = width - 32.0;
+    let left = x + 16.0;
+    let right = left + inner;
+    let fields_y = top + 36.0;
+    let time_end = left + inner * 0.36;
+    let name_end = left + inner * 0.70;
+    let time_field = rf(left, fields_y, time_end, fields_y + 40.0);
+    let name_field = rf(time_end + 8.0, fields_y, name_end, fields_y + 40.0);
+    let sound_field = rf(name_end + 8.0, fields_y, right, fields_y + 40.0);
+    let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
+    let duration_hint = if invalid { "! HH:MM:SS".into() } else { format!("{} · HH:MM:SS", tr("Duração")) };
+    text(&duration_hint, tf(CARDSUB), rf(left, top + 9.0, time_end, fields_y), if invalid { error } else { txt });
+    text(&tr("Nome"), tf(CARDSUB), rf(name_field.left, top + 9.0, name_end, fields_y), txt);
+    text(&tr("Som"), tf(CARDSUB), rf(sound_field.left, top + 9.0, right, fields_y), txt);
+    control(&mut app.hits, time_field, "", neutro, txt, H::TmEdit, 0, true);
+    text(&duration_text(preset.seconds), tf(TIMER_INPUT), time_field, txt);
+    control(&mut app.hits, name_field, &preset.name, neutro, txt, H::TmName, 0, true);
+    control(&mut app.hits, sound_field, &format!("{} ▾", tone_label(preset.tone)), neutro, txt, H::TmSound, 0, true);
+
+    let presets = [1, 3, 5, 10, 15, 30, 60];
+    let preset_width = (inner + 6.0) / columns as f32 - 6.0;
+    for (row, presets) in presets.chunks(columns).enumerate() {
+        let py = top + 88.0 + row as f32 * 36.0;
+        let px = cx - (presets.len() as f32 * (preset_width + 6.0) - 6.0) / 2.0;
+        for (i, &minutes) in presets.iter().enumerate() {
+            let px = px + i as f32 * (preset_width + 6.0);
+            let label = if minutes == 60 { "1 h".to_string() } else { format!("{minutes} min") };
+            let (bg, fg) = if !invalid && preset.seconds == minutes * 60 { (tint, accent) } else { (neutro, txt) };
+            control(&mut app.hits, rf(px, py, px + preset_width, py + 30.0), &label, bg, fg, H::TmPreset, minutes as i32, true);
         }
-        let by = top + height - 60.0;
-        control(rf(cx - action_w - 6.0, by, cx - 6.0, by + 44.0), &tr("Cancelar"), neutro, txt, H::TmA, 0, true);
-        let (label, bg, fg) = if paused { (tr("Retomar"), green, white) } else { (tr("Pausar"), tint, accent) };
-        control(rf(cx + 6.0, by, cx + 6.0 + action_w, by + 44.0), &label, bg, fg, H::TmB, 0, true);
+    }
+    let start_w = inner.min(156.0);
+    control(&mut app.hits, rf(cx - start_w / 2.0, card_end - 56.0, cx + start_w / 2.0, card_end - 16.0), &tr("Iniciar"), if invalid { neutro } else { green }, white, H::TmStart, 0, !invalid);
+
+    let list_top = card_end + 12.0;
+    let list_end = sz.height - 12.0;
+    let list_h = (list_end - list_top).max(0.0);
+    let active_h = app.timers.len() as f32 * 78.0;
+    let recent_h = if app.tm_recent.is_empty() { 0.0 } else { 30.0 + app.tm_recent.len() as f32 * 42.0 };
+    app.tm_scroll_max = (active_h + recent_h - list_h).max(0.0);
+    app.tm_scroll = app.tm_scroll.min(app.tm_scroll_max);
+    if list_h == 0.0 {
         return;
     }
 
-    let presets = [1, 3, 5, 10, 15, 30, 60];
-    let preset_width = (half * 2.0 - 40.0 + 6.0) / columns as f32 - 6.0;
-    for (row, presets) in presets.chunks(columns).enumerate() {
-        let py = y + row as f32 * 40.0;
-        let px = cx - (presets.len() as f32 * (preset_width + 6.0) - 6.0) / 2.0;
-        for (i, &p) in presets.iter().enumerate() {
-            let x = px + i as f32 * (preset_width + 6.0);
-            let label = if p == 60 { "1 h".to_string() } else { format!("{p} min") };
-            let (bg, fg) = if duration == p * 60 { (tint, accent) } else { (neutro, txt) };
-            control(rf(x, py, x + preset_width, py + 34.0), &label, bg, fg, H::TmPreset, p as i32, true);
+    let first_hit = app.hits.len();
+    let mut y = list_top - app.tm_scroll;
+    let now = tick64();
+    push_clip(rf(x, list_top, x + width, list_end));
+    for item in &app.timers {
+        if y + 72.0 > list_top && y < list_end {
+            let finished = item.state == TimerState::Finished;
+            let paused = matches!(item.state, TimerState::Paused { .. });
+            let ms = item.remaining(now);
+            fill(rf(x, y, x + width, y + 72.0), panel, 12.0);
+            let action_w = (inner / 4.0).min(100.0);
+            let cancel_x = right - action_w;
+            let toggle_x = cancel_x - action_w - 6.0;
+            let name_end = toggle_x - 10.0;
+            let name = if item.preset.name.is_empty() { tr("Timer") } else { item.preset.name.clone() };
+            let label = if finished { tr("Concluído") } else { duration_text(ms.div_ceil(1000) as u32) };
+            text(&label, tf(ROW), rf(left, y + 3.0, name_end, y + 30.0), if finished { accent } else { txt });
+            if inner >= 330.0 {
+                let name_split = left + (name_end - left) * 0.63;
+                control(&mut app.hits, rf(left, y + 30.0, name_split, y + 56.0), &name, neutro, txt, H::TmName, item.id, true);
+                control(&mut app.hits, rf(name_split + 6.0, y + 30.0, name_end, y + 56.0), &format!("{} ▾", tone_label(item.preset.tone)), neutro, txt, H::TmSound, item.id, true);
+            } else {
+                control(&mut app.hits, rf(left, y + 30.0, name_end, y + 56.0), &name, neutro, txt, H::TmName, item.id, true);
+            }
+            let (label, bg, fg, action) = if finished {
+                (tr("Repetir"), green, white, H::TmRepeat)
+            } else if paused {
+                (tr("Retomar"), green, white, H::TmToggle)
+            } else {
+                (tr("Pausar"), tint, accent, H::TmToggle)
+            };
+            control(&mut app.hits, rf(toggle_x, y + 14.0, cancel_x - 6.0, y + 52.0), &label, bg, fg, action, item.id, true);
+            control(&mut app.hits, rf(cancel_x, y + 14.0, right, y + 52.0), &tr(if finished { "Fechar" } else { "Cancelar" }), neutro, txt, H::TmCancel, item.id, true);
+            let track = rf(left, y + 62.0, right, y + 66.0);
+            fill(track, neutro, 2.0);
+            if ms > 0 {
+                let ratio = ms as f32 / (item.preset.seconds as f32 * 1000.0);
+                fill(rf(left, track.top, left + inner * ratio, track.bottom), if paused { gray } else { accent }, 2.0);
+            }
+        }
+        y += 78.0;
+    }
+
+    if !app.tm_recent.is_empty() {
+        text(&tr("Recentes"), tf(ROW), rf(left, y, right, y + 28.0), txt);
+        y += 30.0;
+        for (i, recent) in app.tm_recent.iter().enumerate() {
+            if y + 38.0 > list_top && y < list_end {
+                let duration = duration_text(recent.seconds);
+                let label = if recent.name.is_empty() { duration } else { format!("{} · {duration}", recent.name) };
+                text(&label, tf(ROW), rf(left, y, right - 106.0, y + 38.0), txt);
+                control(&mut app.hits, rf(right - 96.0, y, right, y + 38.0), &tr("Iniciar"), green, white, H::TmRecent, i as i32, true);
+            }
+            y += 42.0;
         }
     }
-    let ey = y + 46.0 + row_space;
-    let er = rf(cx - 62.0, ey, cx + 62.0, ey + 34.0);
-    control(rf(er.left - 46.0, ey, er.left - 6.0, er.bottom), "−", neutro, txt, H::TmMinus, 0, duration > 1);
-    control(er, &tr("Alterar…"), neutro, txt, H::TmEdit, 0, true);
-    control(rf(er.right + 6.0, ey, er.right + 46.0, er.bottom), "+", neutro, txt, H::TmPlus, 0, duration < TM_MAX);
-    if editing || invalid {
-        let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
-        let (hint, color) = if invalid { ("! HH:MM:SS", error) } else { ("HH:MM:SS", txt) };
-        text(hint, tf(CARDSUB), rf(er.left, er.bottom, er.right, er.bottom + 20.0), color);
+    pop_clip();
+    for item in &mut app.hits[first_hit..] {
+        item.r.top = item.r.top.max(list_top);
+        item.r.bottom = item.r.bottom.min(list_end);
     }
-    let by = top + height - 60.0;
-    control(rf(cx - action_w / 2.0, by, cx + action_w / 2.0, by + 44.0), &tr("Iniciar"), if invalid { neutro } else { green }, white, H::TmB, 0, !invalid);
+    if app.tm_scroll_max > 0.0 {
+        let size = (list_h * list_h / (active_h + recent_h)).max(12.0).min(list_h);
+        let pos = list_top + (list_h - size) * app.tm_scroll / app.tm_scroll_max;
+        fill(rf(x + width + 5.0, pos, x + width + 8.0, pos + size), gray, 1.5);
+    }
 }
 
 fn paint() {
@@ -806,11 +894,19 @@ fn paint() {
     end_paint();
 }
 
-fn flash() {
+fn play_timer_tone(tone: Tone) {
+    let alias = match tone {
+        Tone::Default => w!("SystemExclamation"),
+        Tone::Chime => w!("SystemNotification"),
+        Tone::Silent => return,
+    };
+    unsafe { let _ = PlaySoundW(alias, None, SND_ALIAS | SND_ASYNC); }
+}
+
+fn flash_window() {
     unsafe {
         let fw = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: wnd(), dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG, uCount: 6, dwTimeout: 0 };
         let _ = FlashWindowEx(&fw);
-        let _ = PlaySoundW(w!("SystemExclamation"), None, SND_ALIAS | SND_ASYNC);
     }
 }
 
@@ -841,7 +937,8 @@ fn check_alarms() {
             a().alarms[k].on = false;
             changed = true;
         }
-        flash();
+        flash_window();
+        play_timer_tone(Tone::Default);
         if changed {
             save();
         }
@@ -856,17 +953,27 @@ fn check_alarms() {
 
 fn tick() {
     check_alarms();
-    if a().tm_run && !a().tm_paused && tm_left() == 0 {
-        a().tm_run = false;
-        flash();
-        unsafe {
-            let _ = ShowWindow(wnd(), SW_RESTORE);
-            let _ = SetForegroundWindow(wnd());
+    let now = tick64();
+    let app = a();
+    let mut finished = false;
+    let mut tone = Tone::Silent;
+    let mut running = false;
+    for item in &mut app.timers {
+        if item.finish_if_due(now) {
+            finished = true;
+            if tone == Tone::Silent {
+                tone = item.preset.tone;
+            }
         }
-        message_box(&tr("O timer terminou."), &tr("Relógio"), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+        running |= matches!(item.state, TimerState::Running { .. });
     }
-    a().tick_n += 1;
-    if a().sw_run || (a().tm_run && !a().tm_paused) || a().tick_n % 20 == 0 {
+    app.tick_n += 1;
+    let repaint = (app.tab == 2 && app.sw_run) || (app.tab == 3 && running) || app.tick_n % 20 == 0;
+    if finished {
+        flash_window();
+        play_timer_tone(tone);
+    }
+    if finished || repaint {
         invalidate();
     }
 }
@@ -1059,10 +1166,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
         let ma = MSG_ABA.load(std::sync::atomic::Ordering::Relaxed);
         if ma != 0 && m == ma {
             if w_.0 <= 3 {
-                if a().tm_editing && w_.0 != 3 {
+                if a().tab == 3 && w_.0 != 3 {
                     field_close();
                 }
                 a().tab = w_.0 as i32;
+                a().tm_hover = None;
                 let _ = comum::windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
             }
             return LRESULT(0);
@@ -1071,14 +1179,14 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_PAINT => return wm_paint(h, paint),
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
-                if a().tm_editing {
+                if a().tab == 3 {
                     field_close();
                 }
                 on_size(l);
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
-                if a().tm_editing {
+                if a().tab == 3 {
                     field_close();
                 }
                 on_dpi(w_, l);
@@ -1125,6 +1233,15 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if a().tm_hover.take().is_some() {
                     invalidate();
                 }
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL if a().tab == 3 => {
+                field_close();
+                let delta = hiword(w_.0) as i16 as f32;
+                let app = a();
+                app.tm_scroll = (app.tm_scroll - delta * (78.0 / 120.0)).clamp(0.0, app.tm_scroll_max);
+                app.tm_hover = None;
+                invalidate();
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN | WM_RBUTTONUP => {
@@ -1198,15 +1315,35 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             }
                         }
                         H::SwB => sw_toggle(),
-                        H::TmPreset => tm_set_duration(ht.arg as u32 * 60),
-                        H::TmMinus => tm_set_duration(a.tm_duration.saturating_sub(60).max(1)),
-                        H::TmPlus => tm_set_duration((a.tm_duration + 60).min(TM_MAX)),
-                        H::TmEdit => edit_duration(ht.r),
-                        H::TmA => {
-                            a.tm_run = false;
-                            a.tm_paused = false;
+                        H::TmPreset => {
+                            a.tm_preset.seconds = ht.arg as u32 * 60;
+                            a.tm_invalid = false;
                         }
-                        H::TmB => tm_toggle(),
+                        H::TmEdit => edit_duration(ht.r),
+                        H::TmName => edit_timer_name(ht.arg, ht.r),
+                        H::TmSound => timer_sound_menu(ht.arg, ht.r),
+                        H::TmStart => {
+                            if !a.tm_invalid {
+                                start_timer(a.tm_preset.clone());
+                            }
+                        }
+                        H::TmToggle => {
+                            if let Some(item) = a.timers.iter_mut().find(|item| item.id == ht.arg) {
+                                item.toggle(tick64());
+                            }
+                        }
+                        H::TmCancel => a.timers.retain(|item| item.id != ht.arg),
+                        H::TmRepeat => {
+                            if let Some(i) = a.timers.iter().position(|item| item.id == ht.arg && item.state == TimerState::Finished) {
+                                let item = a.timers.remove(i);
+                                start_timer(item.preset);
+                            }
+                        }
+                        H::TmRecent => {
+                            if let Some(preset) = a.tm_recent.get(ht.arg as usize).cloned() {
+                                start_timer(preset);
+                            }
+                        }
                     }
                     invalidate();
                     return LRESULT(0);
@@ -1242,7 +1379,7 @@ fn main() {
     if !app2d::init() {
         std::process::exit(1);
     }
-    *A.get() = Some(App { tb: 56.0, next_id: 1, tm_duration: 5 * 60, file: data_path("relogio.txt"), last_alarm_min: -1, ..Default::default() });
+    *A.get() = Some(App { tb: 56.0, next_id: 1, file: data_path("relogio.txt"), last_alarm_min: -1, ..Default::default() });
     if let Some(p) = arg_valor("--dados") {
         a().file = p.into();
     }
@@ -1282,6 +1419,7 @@ fn main() {
         }
     }
     load();
+    load_recent_timers();
     let disp = if has_font("SF Pro Display") { "SF Pro Display".to_string() } else { family() };
     let ic = icon_family();
     use DWRITE_TEXT_ALIGNMENT_CENTER as C;
@@ -1304,7 +1442,7 @@ fn main() {
         f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // CARD
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, C, None),     // CARDSUB
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
-        f(44.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // TIMER_SMALL
+        f(26.0, DWRITE_FONT_WEIGHT_MEDIUM, C, Some(&disp)), // TIMER_INPUT
     ];
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
@@ -1317,24 +1455,4 @@ fn main() {
     }
     show(h, SW_SHOWNORMAL);
     std::process::exit(run());
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{parse_duration, TM_MAX};
-
-    #[test]
-    fn timer_accepts_seconds_and_hours() {
-        assert_eq!(parse_duration("0:01"), Some(1));
-        assert_eq!(parse_duration(" 05:30 "), Some(330));
-        assert_eq!(parse_duration("01:02:03"), Some(3723));
-        assert_eq!(parse_duration("24:00:00"), Some(TM_MAX));
-    }
-
-    #[test]
-    fn timer_rejects_invalid_or_out_of_range_input() {
-        for value in ["", "5", "0:00", "1:60", "00:60:00", "24:00:01", "25:00:00", "1:2:3:4", "1::3", "2:-1", "2:+1", "4294967295:01:00"] {
-            assert_eq!(parse_duration(value), None, "{value:?}");
-        }
-    }
 }
