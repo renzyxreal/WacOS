@@ -2,7 +2,7 @@
 
 The JPEGs are reframed and color-graded from the sky portions of [Poly Haven panoramas](https://polyhaven.com/hdris/pure-skies).
 The source assets and these derivatives are available under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
-The app embeds the JPEGs and animates them locally. [Poly Haven license](https://polyhaven.com/license)
+The Weather app and desktop widget embed the JPEGs and animate them locally. [Poly Haven license](https://polyhaven.com/license)
 
 | File | Source | Credit |
 | --- | --- | --- |

@@ -1,10 +1,22 @@
 //! Fundo do painel do tempo, desenhado em Direct2D com as condições do Open-Meteo.
 
-use comum::app2d::{circle, fill, line, load_bitmap_bytes, pop_clip, push_clip, rt};
-use comum::windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1RadialGradientBrush, ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+use crate::app2d::load_bitmap_bytes;
+use crate::{ell, linear, pt, radial, rf, rgb, Cor, Ponto, RectF};
+use windows::Win32::Foundation::BOOL;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
-use comum::{ell, linear, pt, radial, rf, rgb, Cor, Ponto, RectF};
+
+pub fn windows_reduces_motion() -> bool {
+    let mut enabled = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION, 0, Some((&mut enabled as *mut BOOL).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    !enabled.as_bool()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sky {
@@ -100,34 +112,33 @@ pub struct SkyPhotos {
 }
 
 impl SkyPhotos {
-    fn bitmap(&mut self, photo: Photo) -> Option<&ID2D1Bitmap> {
-        let target = rt();
+    fn bitmap(&mut self, target: &ID2D1RenderTarget, photo: Photo) -> Option<&ID2D1Bitmap> {
         if !self.source.as_ref().is_some_and(|(key, previous)| *key == photo && previous == target) {
-            self.bitmap = load_bitmap_bytes(photo.bytes());
+            self.bitmap = load_bitmap_bytes(target, photo.bytes());
             self.source = Some((photo, target.clone()));
         }
         self.bitmap.as_ref()
     }
 
-    pub fn draw(&mut self, area: RectF, sky: Sky, day: bool, seconds: f32, wind: f32) {
+    pub fn draw(&mut self, target: &ID2D1RenderTarget, area: RectF, sky: Sky, day: bool, seconds: f32, wind: f32) {
         if area.right <= area.left || area.bottom <= area.top {
             return;
         }
         let (top, horizon) = sky.colors(day);
         let stops = [(0.0, top), (0.65, horizon), (1.0, top)];
-        gradient(area, &stops);
+        gradient(target, area, &stops);
         let Some((photo, opacity, travel)) = sky.photo(day) else { return };
-        push_clip(area);
-        if let Some(bitmap) = self.bitmap(photo) {
-            photo_background(bitmap, area, opacity, travel, seconds);
+        unsafe { target.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED) };
+        if let Some(bitmap) = self.bitmap(target, photo) {
+            photo_background(target, bitmap, area, opacity, travel, seconds);
         }
         match sky {
-            Sky::Fog => fog(area, seconds, day),
-            Sky::Rain(level) => rain(area, seconds, level, wind),
-            Sky::Snow(level) => snow(area, seconds, level),
+            Sky::Fog => fog(target, area, seconds, day),
+            Sky::Rain(level) => rain(target, area, seconds, level, wind),
+            Sky::Snow(level) => snow(target, area, seconds, level),
             Sky::Storm => {
-                storm_light(area, seconds);
-                rain(area, seconds, 3, wind);
+                storm_light(target, area, seconds);
+                rain(target, area, seconds, 3, wind);
             }
             _ => {}
         }
@@ -137,22 +148,22 @@ impl SkyPhotos {
             (0.28, rgb(8, 18, 34, 0.26)),
             (1.0, rgb(8, 18, 34, 0.36)),
         ];
-        gradient(area, &stops);
-        pop_clip();
+        gradient(target, area, &stops);
+        unsafe { target.PopAxisAlignedClip() };
     }
 }
 
-fn gradient(area: RectF, stops: &[(f32, Cor)]) {
+fn gradient(target: &ID2D1RenderTarget, area: RectF, stops: &[(f32, Cor)]) {
     unsafe {
-        if let Some(brush) = linear(rt(), stops, pt(area.left, area.top), pt(area.left, area.bottom)) {
-            rt().FillRectangle(&area, &brush);
-        } else {
-            fill(area, stops[0].1, 0.0);
+        if let Some(brush) = linear(target, stops, pt(area.left, area.top), pt(area.left, area.bottom)) {
+            target.FillRectangle(&area, &brush);
+        } else if let Ok(brush) = target.CreateSolidColorBrush(&stops[0].1, None) {
+            target.FillRectangle(&area, &brush);
         }
     }
 }
 
-fn photo_background(bitmap: &ID2D1Bitmap, area: RectF, opacity: f32, travel: f32, seconds: f32) {
+fn photo_background(target: &ID2D1RenderTarget, bitmap: &ID2D1Bitmap, area: RectF, opacity: f32, travel: f32, seconds: f32) {
     let image = unsafe { bitmap.GetSize() };
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     let scale = (image.width / width).min(image.height / height) / (1.0 + travel * 2.2);
@@ -162,7 +173,7 @@ fn photo_background(bitmap: &ID2D1Bitmap, area: RectF, opacity: f32, travel: f32
     let y = (image.height - crop_h) * 0.5;
     let crop = rf(x, y, x + crop_w, y + crop_h);
     unsafe {
-        rt().DrawBitmap(bitmap, Some(&area), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&crop));
+        target.DrawBitmap(bitmap, Some(&area), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&crop));
     }
 }
 
@@ -172,26 +183,26 @@ fn noise(seed: u32) -> f32 {
     ((seed ^ (seed >> 13)) >> 8) as f32 / 16_777_216.0
 }
 
-fn soft_brush(tint: Cor) -> Option<ID2D1RadialGradientBrush> {
+fn soft_brush(target: &ID2D1RenderTarget, tint: Cor) -> Option<ID2D1RadialGradientBrush> {
     let fade = |a| Cor { a: tint.a * a, ..tint };
     let stops = [(0.0, tint), (0.38, fade(0.72)), (0.72, fade(0.24)), (1.0, fade(0.0))];
-    unsafe { radial(rt(), &stops, pt(0.0, 0.0), pt(0.0, 0.0), 1.0, 1.0) }
+    unsafe { radial(target, &stops, pt(0.0, 0.0), pt(0.0, 0.0), 1.0, 1.0) }
 }
 
-fn glow(brush: &ID2D1RadialGradientBrush, center: Ponto, rx: f32, ry: f32, opacity: f32) {
+fn glow(target: &ID2D1RenderTarget, brush: &ID2D1RadialGradientBrush, center: Ponto, rx: f32, ry: f32, opacity: f32) {
     unsafe {
         brush.SetCenter(center);
         brush.SetRadiusX(rx);
         brush.SetRadiusY(ry);
         brush.SetOpacity(opacity);
-        rt().FillEllipse(&ell(center, rx, ry), brush);
+        target.FillEllipse(&ell(center, rx, ry), brush);
     }
 }
 
-fn fog(area: RectF, seconds: f32, day: bool) {
+fn fog(target: &ID2D1RenderTarget, area: RectF, seconds: f32, day: bool) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     let tint = if day { rgb(200, 222, 225, 0.40) } else { rgb(143, 175, 185, 0.34) };
-    let Some(brush) = soft_brush(tint) else { return };
+    let Some(brush) = soft_brush(target, tint) else { return };
     for layer in 0..4 {
         let n = layer * 17 + 311;
         let radius = width * (0.35 + noise(n) * 0.42);
@@ -201,26 +212,27 @@ fn fog(area: RectF, seconds: f32, day: bool) {
             let x = area.left - radius + phase * span;
             let lift = (seconds * 0.062 + noise(n + 8 + i) * 6.0).sin() * 0.028;
             let y = area.top + height * (0.28 + layer as f32 * 0.17 + noise(n + 2 + i) * 0.17 + lift);
-            glow(&brush, pt(x, y), radius, height * (0.09 + noise(n + 5 + i) * 0.17), 0.45 + noise(n + 2 + i) * 0.45);
+            glow(target, &brush, pt(x, y), radius, height * (0.09 + noise(n + 5 + i) * 0.17), 0.45 + noise(n + 2 + i) * 0.45);
         }
     }
 }
 
-fn storm_light(area: RectF, seconds: f32) {
+fn storm_light(target: &ID2D1RenderTarget, area: RectF, seconds: f32) {
     let strength = (1.0 - (seconds.rem_euclid(15.0) - 9.0).abs() / 0.53).max(0.0).powi(2);
     if strength > 0.0 {
-        if let Some(brush) = soft_brush(rgb(184, 194, 240, 0.33)) {
+        if let Some(brush) = soft_brush(target, rgb(184, 194, 240, 0.33)) {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
-            glow(&brush, pt(area.left + width * 0.81, area.top + height * 0.16), width * 0.4, height * 0.35, strength);
+            glow(target, &brush, pt(area.left + width * 0.81, area.top + height * 0.16), width * 0.4, height * 0.35, strength);
         }
     }
 }
 
-fn rain(area: RectF, seconds: f32, level: u8, wind: f32) {
+fn rain(target: &ID2D1RenderTarget, area: RectF, seconds: f32, level: u8, wind: f32) {
     let width = area.right - area.left;
     let height = area.bottom - area.top;
     let count = ((width / 5.0) as u32).clamp(28, 190) * u32::from(level) / 2;
     let slope = 0.14 + wind.max(0.0).min(90.0) * 0.007;
+    let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(187, 216, 248, 1.0), None) }) else { return };
     for i in 0..count {
         let k = i * 7 + 101;
         let depth = 0.20 + noise(k) * 0.80;
@@ -231,21 +243,30 @@ fn rain(area: RectF, seconds: f32, level: u8, wind: f32) {
         let x = area.left - length + (noise(k + 2) * width - fall * slope).rem_euclid(width + 2.0 * length);
         let weight = 0.35 + depth * 0.72;
         let mid = pt(x - dx * 0.44, y + length * 0.44);
-        line(pt(x, y), mid, rgb(182, 211, 244, 0.055 + depth * 0.10), weight);
-        line(mid, pt(x - dx, y + length), rgb(187, 216, 248, 0.08 + depth * 0.24), weight);
+        unsafe {
+            brush.SetOpacity(0.055 + depth * 0.10);
+            target.DrawLine(pt(x, y), mid, &brush, weight, None);
+            brush.SetOpacity(0.08 + depth * 0.24);
+            target.DrawLine(mid, pt(x - dx, y + length), &brush, weight, None);
+        }
     }
 }
 
-fn snow(area: RectF, seconds: f32, level: u8) {
+fn snow(target: &ID2D1RenderTarget, area: RectF, seconds: f32, level: u8) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     let count = ((width / 20.0) as u32).clamp(16, 70) * u32::from(level);
+    let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(232, 244, 255, 1.0), None) }) else { return };
     for i in 0..count {
         let k = i * 8 + 201;
         let depth = 0.34 + noise(k) * 0.66;
         let drift = (seconds * (0.52 + depth * 0.68) + noise(k + 1) * 12.0).sin() * 14.0;
         let x = area.left - 16.0 + (noise(k + 2) * width + seconds * depth * 11.0).rem_euclid(width + 32.0) + drift;
         let y = area.top - 4.0 + (noise(k + 3) * height + seconds * (13.0 + 37.0 * depth)).rem_euclid(height + 8.0);
-        circle(pt(x, y), depth * (1.35 + noise(k + 4) * 1.8), rgb(232, 244, 255, depth * 0.72), true, 0.0);
+        let radius = depth * (1.35 + noise(k + 4) * 1.8);
+        unsafe {
+            brush.SetOpacity(depth * 0.72);
+            target.FillEllipse(&ell(pt(x, y), radius, radius), &brush);
+        }
     }
 }
 

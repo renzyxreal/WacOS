@@ -2,8 +2,6 @@
 //! Cidades em %APPDATA%\Shell\clima.txt; o "Meu Local" vem dos Ajustes (tempoCidade/Lat/Lon).
 #![windows_subsystem = "windows"]
 
-mod sky;
-
 use std::f64::consts::PI;
 use std::time::Instant;
 
@@ -17,7 +15,7 @@ use comum::windows::Win32::System::Time::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
-use sky::{Sky, SkyPhotos};
+use comum::weather_sky::{self, Sky, SkyPhotos};
 
 const SB_W: f32 = 230.0;
 const WM_DATA: u32 = WM_APP + 5;
@@ -499,11 +497,7 @@ fn cond_emoji(c: i32, day: bool) -> &'static str {
 }
 fn reduced_motion() -> bool {
     let wacos = ajustes::ler_padrao().get("reduzir_movimento").is_some_and(|value| value == "1");
-    let mut animations = BOOL(1);
-    let windows = unsafe {
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&mut animations as *mut BOOL).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok()
-    } && !animations.as_bool();
-    wacos || windows
+    wacos || weather_sky::windows_reduces_motion()
 }
 
 fn sync_sky_timer() {
@@ -565,7 +559,7 @@ fn grad_fill(r: RectF, a_: Cor, b: Cor, p0: Ponto, p1: Ponto, rad: f32) {
 fn sky_fill(r: RectF, w: &Wx) {
     let scene = if w.ok { Sky::from_code(w.code) } else { Sky::Unknown };
     let seconds = a().sky_started.map_or(0.0, |started| started.elapsed().as_secs_f32());
-    a().sky_photos.draw(r, scene, w.day, seconds, w.wind);
+    a().sky_photos.draw(rt(), r, scene, w.day, seconds, w.wind);
 }
 fn glass_card(r: RectF) {
     fill(r, rgb(255, 255, 255, 0.15), 18.0);
