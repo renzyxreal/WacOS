@@ -769,6 +769,9 @@ pub fn attach(h: HWND, mode: i32) {
             comum::util::set_wlp(i.overlay, GWLP_USERDATA, ip as isize);
             i.fast_until = tick().wrapping_add(900);
             SetTimer(i.overlay, 1, 16, None);
+            if i.cromo {
+                SetTimer(i.overlay, 12, 40, None); // o menu do ˅ do próprio app (mj3, timer 12)
+            }
             if i.custom && exe_name() == "zen.exe" {
                 medir_botoes(i);
             }
