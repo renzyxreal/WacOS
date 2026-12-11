@@ -1,0 +1,2212 @@
+diff --git a/dist-wacos/README.txt b/dist-wacos/README.txt
+index 7d144e9..8acf3d1 100644
+--- a/dist-wacos/README.txt
++++ b/dist-wacos/README.txt
+@@ -22,6 +22,14 @@ Language
+   It applies the next time the lock screen opens. To go back to the display language:
+       reg delete HKLM\SOFTWARE\AuthUX /v Idioma /f
+ 
++Fonts
++  The icons and texts of the screen use Apple's SF Pro fonts, which are not part of this package. The lock screen
++  can't see fonts installed for one user only, so instalar.ps1 copies the 5 it needs to
++  C:\Windows\Web\Screen\macOS\fontes. It looks in your user fonts, in C:\Windows\Fonts and in the "fontes" folder of
++  the WacOS package. Without them the screen uses the Windows font and similar Windows icons.
++  To add them later: run the WacOS installer, accept the SF Pro download, then run instalar.ps1 again.
++  desinstalar.ps1 removes the copies.
++
+ Install / uninstall
+   - Install:   right-click instalar.ps1 > Run with PowerShell (asks for administrator).
+                It creates a System Restore point first, then installs. Log: C:\AuthUX-backup\install.log
+diff --git a/dist-wacos/desinstalar.ps1 b/dist-wacos/desinstalar.ps1
+index a51464c..ae580fa 100644
+--- a/dist-wacos/desinstalar.ps1
++++ b/dist-wacos/desinstalar.ps1
+@@ -60,6 +60,8 @@ foreach ($dll in @("$env:SystemRoot\System32\AuthUX.dll") + @(Get-ChildItem "$en
+     catch { [void][AuthUX.K]::MoveFileExW($dll, $null, 4); L "  $dll is in use: it will be deleted on the next restart" }
+ }
+ Remove-Item 'C:\ProgramData\AuthUX' -Recurse -Force -ErrorAction SilentlyContinue
++Remove-Item "$env:SystemRoot\Web\Screen\macOS\touchid.svg" -Force -ErrorAction SilentlyContinue   # símbolo do Touch ID (instalar.ps1)
++Remove-Item "$env:SystemRoot\Web\Screen\macOS\fontes" -Recurse -Force -ErrorAction SilentlyContinue   # fontes SF da tela (instalar.ps1)
+ Remove-Item 'HKLM:\SOFTWARE\AuthUX' -Recurse -Force -ErrorAction SilentlyContinue   # idioma forçado (README)
+ Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\AuthUX" -Recurse -Force -ErrorAction SilentlyContinue
+ L 'AuthUX removed. (C:\AuthUX-backup keeps the logs and the original .reg backups.)' 'Green'
+diff --git a/dist-wacos/instalar.ps1 b/dist-wacos/instalar.ps1
+index ae77d09..5f1e6d7 100644
+--- a/dist-wacos/instalar.ps1
++++ b/dist-wacos/instalar.ps1
+@@ -122,6 +122,34 @@ try {
+     Get-ChildItem "$env:SystemRoot\System32\AuthUX-old-*.dll" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+     if (Test-Path $alvo) { Rename-Item $alvo ('AuthUX-old-{0}-{1}.dll' -f (Get-Date -Format 'HHmmss'), [guid]::NewGuid().ToString('N').Substring(0, 6)) }
+     Copy-Item (Join-Path $aqui 'AuthUX.dll') $alvo -Force
++    # símbolo do Touch ID (o do WacOS, icones\simbolos\touchid.svg), lido pela DLL na tela de bloqueio. Opcional:
++    # sem ele a DLL desenha uma digital própria; por isso uma falha aqui só vai para o log
++    $svg = Join-Path $aqui 'touchid.svg'
++    if (Test-Path $svg) {
++        try {
++            New-Item -ItemType Directory -Force "$env:SystemRoot\Web\Screen\macOS" | Out-Null
++            Copy-Item $svg "$env:SystemRoot\Web\Screen\macOS\touchid.svg" -Force
++            L '  Touch ID symbol copied'
++        } catch { L "  Touch ID symbol not copied ($($_.Exception.Message)): the screen uses its own drawing" 'Yellow' }
++    }
++    # fontes SF da tela de bloqueio (macfontes.h): o LogonUI roda como SYSTEM e nao ve as instaladas so no usuario, e
++    # os icones viravam quadrados brancos. Opcional: sem elas a tela usa as fontes e os icones do Windows
++    try {
++        $fontes = "$env:SystemRoot\Web\Screen\macOS\fontes"
++        New-Item -ItemType Directory -Force $fontes | Out-Null
++        $n = 0
++        foreach ($nome in 'Text-Regular', 'Text-Medium', 'Text-Semibold', 'Text-Bold', 'Display-Semibold') {
++            # do usuario, do Windows ou da pasta "fontes" do pacote do WacOS (issue #18)
++            $de = "$env:LOCALAPPDATA\Microsoft\Windows\Fonts", "$env:SystemRoot\Fonts", "$aqui\..\..\fontes" | ForEach-Object { Join-Path $_ "SF-Pro-$nome.otf" } |
++                  Where-Object { Test-Path $_ } | Select-Object -First 1
++            $para = "$fontes\SF-Pro-$nome.otf"
++            # a tela aberta pode estar usando a fonte: a que ja esta la, do mesmo tamanho, fica
++            if ($de -and -not ((Test-Path $para) -and (Get-Item $para).Length -eq (Get-Item $de).Length)) { Copy-Item $de $para -Force }
++            if (Test-Path $para) { $n++ }
++        }
++        L "  SF fonts for the lock screen: $n of 5"
++        if ($n -lt 5) { L '  Some SF fonts were not found: the lock screen may use Windows fonts and icons. See "Fonts" in README.txt.' 'Yellow' }
++    } catch { L "  SF fonts not copied ($($_.Exception.Message)): the screen uses the Windows font" 'Yellow' }
+     # instalação nova: zera o contador de quedas e o interruptor da volta automática
+     Remove-Item "$dados\falhas", "$dados\desligado", "$dados\caiu-para-windows", "$dados\pedido-padrao", "$dados\restaurado-em" -Force -ErrorAction SilentlyContinue
+     & "$bk\authux-logon.exe" /instalar | ForEach-Object { L "  $_" }
+diff --git a/dist-wacos/touchid.svg b/dist-wacos/touchid.svg
+new file mode 100644
+index 0000000..cd628e4
+--- /dev/null
++++ b/dist-wacos/touchid.svg
+@@ -0,0 +1,232 @@
++<svg width='70.16796875px' height='87.5703125px' xmlns='http://www.w3.org/2000/svg' version='1.1'>
++<g fill-rule='nonzero' transform='scale(1,-1) translate(0,-87.5703125)'>
++<path fill='black' stroke='black' fill-opacity='1.0' stroke-width='1.0' d='
++    M 7.884765625,34.6328125
++    Q 7.3046875,34.4609375 6.7890625,34.740234375
++    Q 6.2734375,35.01953125 6.1015625,35.685546875
++    Q 5.5859375,37.490234375 5.3173828125,39.337890625
++    Q 5.048828125,41.185546875 4.984375,42.96875
++    Q 4.919921875,44.751953125 5.02734375,46.341796875
++    Q 5.0703125,46.921875 5.45703125,47.2978515625
++    Q 5.84375,47.673828125 6.552734375,47.630859375
++    Q 7.111328125,47.587890625 7.4443359375,47.22265625
++    Q 7.77734375,46.857421875 7.77734375,46.19140625
++    Q 7.712890625,44.30078125 7.8203125,42.603515625
++    Q 7.927734375,40.90625 8.1640625,39.3701171875
++    Q 8.400390625,37.833984375 8.744140625,36.48046875
++    Q 8.916015625,35.814453125 8.6689453125,35.3095703125
++    Q 8.421875,34.8046875 7.884765625,34.6328125
++    Z
++    M 6.7890625,50.9609375
++    Q 6.251953125,51.17578125 5.994140625,51.77734375
++    Q 5.736328125,52.37890625 6.080078125,53.28125
++    Q 7.927734375,58.3515625 10.9033203125,62.1435546875
++    Q 13.87890625,65.935546875 17.66015625,68.4384765625
++    Q 21.44140625,70.94140625 25.7705078125,72.1875
++    Q 30.099609375,73.43359375 34.697265625,73.43359375
++    Q 38.779296875,73.43359375 42.087890625,72.57421875
++    Q 45.396484375,71.71484375 48.33984375,69.82421875
++    Q 48.8125,69.5234375 49.0703125,69.09375
++    Q 49.328125,68.6640625 49.02734375,68.01953125
++    Q 48.76953125,67.41796875 48.1572265625,67.353515625
++    Q 47.544921875,67.2890625 46.921875,67.654296875
++    Q 44.537109375,69.072265625 41.5400390625,69.8671875
++    Q 38.54296875,70.662109375 34.697265625,70.662109375
++    Q 30.63671875,70.662109375 26.705078125,69.501953125
++    Q 22.7734375,68.341796875 19.3037109375,66.0107421875
++    Q 15.833984375,63.6796875 13.1162109375,60.1669921875
++    Q 10.3984375,56.654296875 8.744140625,51.927734375
++    Q 8.486328125,51.21875 7.90625,50.9931640625
++    Q 7.326171875,50.767578125 6.7890625,50.9609375
++    Z
++    M 63.89453125,41.185546875
++    Q 63.29296875,41.185546875 62.9384765625,41.6044921875
++    Q 62.583984375,42.0234375 62.51953125,42.646484375
++    Q 61.83203125,50.05859375 59.060546875,55.2578125
++    Q 56.2890625,60.45703125 52.12109375,64.28125
++    Q 51.583984375,64.775390625 51.5732421875,65.3447265625
++    Q 51.5625,65.9140625 51.927734375,66.30078125
++    Q 52.25,66.666015625 52.830078125,66.7197265625
++    Q 53.41015625,66.7734375 53.92578125,66.322265625
++    Q 57.0625,63.615234375 59.3720703125,60.19921875
++    Q 61.681640625,56.783203125 63.142578125,52.46484375
++    Q 64.603515625,48.146484375 65.18359375,42.689453125
++    Q 65.248046875,42.044921875 64.8720703125,41.615234375
++    Q 64.49609375,41.185546875 63.89453125,41.185546875
++    Z
++    M 11.279296875,26.619140625
++    Q 10.978515625,27.048828125 11.0537109375,27.6181640625
++    Q 11.12890625,28.1875 11.55859375,28.552734375
++    Q 12.568359375,29.43359375 13.0947265625,30.7333984375
++    Q 13.62109375,32.033203125 13.62109375,33.4296875
++    Q 13.599609375,34.890625 13.169921875,36.458984375
++    Q 12.740234375,38.02734375 12.310546875,39.875
++    Q 11.880859375,41.72265625 11.880859375,44.021484375
++    Q 11.880859375,47.6953125 13.0302734375,51.0576171875
++    Q 14.1796875,54.419921875 16.2744140625,57.234375
++    Q 18.369140625,60.048828125 21.1943359375,62.1435546875
++    Q 24.01953125,64.23828125 27.3818359375,65.3876953125
++    Q 30.744140625,66.537109375 34.41796875,66.537109375
++    Q 40.025390625,66.537109375 44.537109375,64.431640625
++    Q 49.048828125,62.326171875 52.25,58.4482421875
++    Q 55.451171875,54.5703125 57.1484375,49.2314453125
++    Q 58.845703125,43.892578125 58.845703125,37.42578125
++    Q 58.845703125,32.677734375 58.158203125,29.068359375
++    Q 57.470703125,25.458984375 56.611328125,23.07421875
++    Q 56.375,22.451171875 55.794921875,22.2578125
++    Q 55.21484375,22.064453125 54.69921875,22.30078125
++    Q 54.205078125,22.537109375 54.01171875,23.07421875
++    Q 53.818359375,23.611328125 54.076171875,24.212890625
++    Q 54.892578125,26.318359375 55.5048828125,29.626953125
++    Q 56.1171875,32.935546875 56.1171875,37.404296875
++    Q 56.095703125,43.26953125 54.5810546875,48.1142578125
++    Q 53.06640625,52.958984375 50.23046875,56.4716796875
++    Q 47.39453125,59.984375 43.3984375,61.896484375
++    Q 39.40234375,63.80859375 34.41796875,63.80859375
++    Q 30.37890625,63.80859375 26.8017578125,62.240234375
++    Q 23.224609375,60.671875 20.4853515625,57.9326171875
++    Q 17.74609375,55.193359375 16.177734375,51.6162109375
++    Q 14.609375,48.0390625 14.609375,44.021484375
++    Q 14.609375,42.1953125 14.8671875,40.841796875
++    Q 15.125,39.48828125 15.447265625,38.3388671875
++    Q 15.76953125,37.189453125 16.02734375,36.029296875
++    Q 16.28515625,34.869140625 16.28515625,33.408203125
++    Q 16.306640625,31.41015625 15.5654296875,29.51953125
++    Q 14.82421875,27.62890625 13.36328125,26.404296875
++    Q 12.84765625,25.953125 12.2353515625,26.0390625
++    Q 11.623046875,26.125 11.279296875,26.619140625
++    Z
++    M 17.53125,21.52734375
++    Q 16.865234375,21.205078125 16.328125,21.3876953125
++    Q 15.791015625,21.5703125 15.576171875,22.021484375
++    Q 15.361328125,22.47265625 15.490234375,23.009765625
++    Q 15.619140625,23.546875 16.28515625,23.998046875
++    Q 17.810546875,25.05078125 18.884765625,26.4794921875
++    Q 19.958984375,27.908203125 20.517578125,29.841796875
++    Q 20.7109375,30.443359375 21.1943359375,30.7119140625
++    Q 21.677734375,30.98046875 22.21484375,30.830078125
++    Q 22.7734375,30.63671875 23.009765625,30.12109375
++    Q 23.24609375,29.60546875 23.1171875,29.046875
++    Q 22.73046875,27.607421875 21.7958984375,26.0712890625
++    Q 20.861328125,24.53515625 19.701171875,23.2998046875
++    Q 18.541015625,22.064453125 17.53125,21.52734375
++    Z
++    M 23.375,36.1796875
++    Q 23.58984375,35.578125 23.396484375,35.0302734375
++    Q 23.203125,34.482421875 22.64453125,34.267578125
++    Q 22.021484375,34.009765625 21.4951171875,34.2568359375
++    Q 20.96875,34.50390625 20.689453125,35.126953125
++    Q 19.89453125,37.060546875 19.3251953125,39.1982421875
++    Q 18.755859375,41.3359375 18.755859375,43.720703125
++    Q 18.755859375,47.115234375 19.9697265625,50.0263671875
++    Q 21.18359375,52.9375 23.3427734375,55.107421875
++    Q 25.501953125,57.27734375 28.40234375,58.48046875
++    Q 31.302734375,59.68359375 34.697265625,59.68359375
++    Q 36.759765625,59.68359375 38.736328125,59.146484375
++    Q 40.712890625,58.609375 42.15234375,57.70703125
++    Q 42.818359375,57.3203125 42.9580078125,56.740234375
++    Q 43.09765625,56.16015625 42.818359375,55.666015625
++    Q 42.603515625,55.2578125 42.1201171875,55.12890625
++    Q 41.63671875,55 41.056640625,55.279296875
++    Q 39.875,55.90234375 38.9619140625,56.2568359375
++    Q 38.048828125,56.611328125 37.0712890625,56.76171875
++    Q 36.09375,56.912109375 34.697265625,56.912109375
++    Q 31.8828125,56.912109375 29.4765625,55.923828125
++    Q 27.0703125,54.935546875 25.287109375,53.15234375
++    Q 23.50390625,51.369140625 22.515625,48.962890625
++    Q 21.52734375,46.556640625 21.52734375,43.720703125
++    Q 21.52734375,41.421875 22.171875,39.5419921875
++    Q 22.81640625,37.662109375 23.375,36.1796875
++    Z
++    M 45.2890625,51.6484375
++    Q 44.859375,52.271484375 44.9990234375,52.873046875
++    Q 45.138671875,53.474609375 45.654296875,53.775390625
++    Q 46.169921875,54.033203125 46.75,53.8720703125
++    Q 47.330078125,53.7109375 47.716796875,53.087890625
++    Q 49.005859375,51.068359375 49.9619140625,48.59765625
++    Q 50.91796875,46.126953125 51.455078125,43.0009765625
++    Q 51.9921875,39.875 51.9921875,35.921875
++    Q 51.9921875,32.18359375 51.3154296875,28.6494140625
++    Q 50.638671875,25.115234375 49.4033203125,22.04296875
++    Q 48.16796875,18.970703125 46.470703125,16.671875
++    Q 46.083984375,16.177734375 45.439453125,16.15625
++    Q 44.794921875,16.134765625 44.365234375,16.564453125
++    Q 43.95703125,16.951171875 43.9892578125,17.5205078125
++    Q 44.021484375,18.08984375 44.34375,18.541015625
++    Q 45.869140625,20.49609375 46.9755859375,23.2353515625
++    Q 48.08203125,25.974609375 48.6728515625,29.197265625
++    Q 49.263671875,32.419921875 49.263671875,35.8359375
++    Q 49.263671875,40.6484375 48.275390625,44.6875
++    Q 47.287109375,48.7265625 45.2890625,51.6484375
++    Z
++    M 23.310546875,17.91796875
++    Q 22.794921875,17.48828125 22.2041015625,17.5419921875
++    Q 21.61328125,17.595703125 21.2265625,18.111328125
++    Q 20.92578125,18.583984375 21.0009765625,19.12109375
++    Q 21.076171875,19.658203125 21.591796875,20.087890625
++    Q 24.427734375,22.408203125 25.9423828125,25.931640625
++    Q 27.45703125,29.455078125 27.4140625,33.580078125
++    Q 27.4140625,35.513671875 26.984375,37.3935546875
++    Q 26.5546875,39.2734375 26.146484375,41.0244140625
++    Q 25.73828125,42.775390625 25.73828125,44.30078125
++    Q 25.73828125,46.8359375 26.8984375,48.7373046875
++    Q 28.05859375,50.638671875 30.0673828125,51.69140625
++    Q 32.076171875,52.744140625 34.568359375,52.744140625
++    Q 38.28515625,52.744140625 40.51953125,50.6171875
++    Q 42.75390625,48.490234375 43.763671875,44.7841796875
++    Q 44.7734375,41.078125 44.794921875,36.3515625
++    Q 44.81640625,32.87109375 44.2041015625,29.5947265625
++    Q 43.591796875,26.318359375 42.5068359375,23.4609375
++    Q 41.421875,20.603515625 39.9931640625,18.3369140625
++    Q 38.564453125,16.0703125 36.931640625,14.587890625
++    Q 36.4375,14.13671875 35.8251953125,14.2119140625
++    Q 35.212890625,14.287109375 34.869140625,14.78125
++    Q 34.568359375,15.2109375 34.6435546875,15.7373046875
++    Q 34.71875,16.263671875 35.169921875,16.650390625
++    Q 37.2109375,18.455078125 38.84375,21.376953125
++    Q 40.4765625,24.298828125 41.3896484375,28.0693359375
++    Q 42.302734375,31.83984375 42.1953125,36.1796875
++    Q 42.130859375,40.08984375 41.37890625,43.2265625
++    Q 40.626953125,46.36328125 38.97265625,48.189453125
++    Q 37.318359375,50.015625 34.568359375,50.015625
++    Q 31.861328125,50.015625 30.1533203125,48.3828125
++    Q 28.4453125,46.75 28.4453125,44.064453125
++    Q 28.4453125,42.7109375 28.875,41.20703125
++    Q 29.3046875,39.703125 29.734375,37.8447265625
++    Q 30.1640625,35.986328125 30.185546875,33.580078125
++    Q 30.20703125,28.810546875 28.423828125,24.70703125
++    Q 26.640625,20.603515625 23.310546875,17.91796875
++    Z
++    M 29.669921875,15.68359375
++    Q 29.1328125,15.296875 28.5205078125,15.3720703125
++    Q 27.908203125,15.447265625 27.607421875,15.962890625
++    Q 27.28515625,16.435546875 27.4033203125,16.994140625
++    Q 27.521484375,17.552734375 27.994140625,17.91796875
++    Q 29.412109375,18.9921875 30.7333984375,20.775390625
++    Q 32.0546875,22.55859375 33.150390625,25.458984375
++    Q 33.322265625,25.953125 33.81640625,26.189453125
++    Q 34.310546875,26.42578125 34.93359375,26.232421875
++    Q 35.513671875,26.0390625 35.6533203125,25.48046875
++    Q 35.79296875,24.921875 35.6640625,24.4921875
++    Q 34.76171875,21.634765625 33.0322265625,19.2607421875
++    Q 31.302734375,16.88671875 29.669921875,15.68359375
++    Z
++    M 37.2109375,30.701171875
++    Q 37.08203125,30.03515625 36.5986328125,29.7021484375
++    Q 36.115234375,29.369140625 35.4921875,29.4765625
++    Q 34.869140625,29.583984375 34.6328125,30.0458984375
++    Q 34.396484375,30.5078125 34.50390625,31.087890625
++    Q 34.84765625,32.763671875 34.869140625,34.67578125
++    Q 34.890625,36.587890625 34.568359375,38.5751953125
++    Q 34.24609375,40.5625 33.580078125,42.517578125
++    Q 33.38671875,43.140625 33.64453125,43.6240234375
++    Q 33.90234375,44.107421875 34.4609375,44.279296875
++    Q 35.01953125,44.47265625 35.5244140625,44.21484375
++    Q 36.029296875,43.95703125 36.265625,43.248046875
++    Q 36.974609375,41.25 37.318359375,39.037109375
++    Q 37.662109375,36.82421875 37.640625,34.6650390625
++    Q 37.619140625,32.505859375 37.2109375,30.701171875
++    Z
++' />
++</g>
++</svg>
+\ No newline at end of file
+diff --git a/shell/auth/authux/consolelogon/lib/logonframe.cpp b/shell/auth/authux/consolelogon/lib/logonframe.cpp
+index af6f855..ff8647f 100644
+--- a/shell/auth/authux/consolelogon/lib/logonframe.cpp
++++ b/shell/auth/authux/consolelogon/lib/logonframe.cpp
+@@ -635,12 +635,45 @@ void MacCompFadeBlack(bool on);
+ void MacCompVideo(const wchar_t* path);
+ void MacCompTop(const BYTE* pbgra, int w, int h, bool show);
+ void MacCompLimpo(const BYTE* pbgra, int w, int h);
+-void MacCompSaida();
+-// senha aceita (logonviewmanager.cpp, ReportResult com sucesso): a saída do macOS 27
++void MacCompSaida(const BYTE* pbgra, int w, int h);
++void MacCompVoltaDaSaida();
++static void MacDrawTopIcons(HBITMAP top);
++// senha ou digital aceita (logonviewmanager.cpp, ReportResult com sucesso): a tela de bloqueio sobe. A folha que
++// sobe é uma cópia do fundo da janela (linhas de cima para baixo) com o ícone de energia, que é do DirectUI
+ void MacSaidaDesbloqueio()
+ {
+-	if (g_macCompOk)
+-		MacCompSaida();
++	if (!g_macCompOk)
++		return;
++	BITMAP bm = {};
++	HBITMAP copia = nullptr;
++	void* bits = nullptr;
++	if (g_macBackground && GetObjectW(g_macBackground, sizeof(bm), &bm))
++	{
++		BITMAPINFO bi = {};
++		bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++		bi.bmiHeader.biWidth = bm.bmWidth;
++		bi.bmiHeader.biHeight = -bm.bmHeight;
++		bi.bmiHeader.biPlanes = 1;
++		bi.bmiHeader.biBitCount = 32;
++		copia = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
++	}
++	bool ok = false;
++	if (copia)
++	{
++		HDC de = CreateCompatibleDC(nullptr), para = CreateCompatibleDC(nullptr);
++		HGDIOBJ a = SelectObject(de, g_macBackground), b = SelectObject(para, copia);
++		ok = a && b && BitBlt(para, 0, 0, bm.bmWidth, bm.bmHeight, de, 0, 0, SRCCOPY);
++		if (a) SelectObject(de, a);
++		if (b) SelectObject(para, b);
++		DeleteDC(de);
++		DeleteDC(para);
++		GdiFlush();
++		if (ok)
++			MacDrawTopIcons(copia);
++	}
++	MacCompSaida(ok ? (const BYTE*)bits : nullptr, bm.bmWidth, bm.bmHeight);
++	if (copia)
++		DeleteObject(copia);
+ }
+ void MacCompShowLink(bool show);
+ bool MacCompLinkHit(POINT pt);
+@@ -858,16 +891,25 @@ void MacUnreveal()
+ 	MacEditChanged();
+ }
+ 
++static HWND MacVisibleEdit();  // macoverlay.inl
++static DWORD g_macUltimaTecla = 0;  // última tecla ou abertura do campo (Touch ID: conta os 5 s de campo vazio)
++
+ void MacReveal(const wchar_t* why)
+ {
+ 	if (GetTickCount() - g_macShownAt < 1200)
+ 		return;
++	// sem campo na tela (credencial da digital, ou o Windows ainda montando o campo): não há pílula para abrir.
++	// Antes ela era marcada como aberta assim mesmo ("revelado por: início" com pilulas 0) e a tela ficava sem
++	// foto, nome e teclado. Quem cuida dessa tela é o modo Touch ID (MacCredencialAtual).
++	if (!g_macRevealed && !MacVisibleEdit())
++		return;
+ 	if (!g_macRevealed)
+ 		MacLog(L"PIN revelado por: %s", why);
+ 	// (a pílula não fecha mais sozinha depois de 30 s parada: fica sempre à mostra)
+ 	if (g_macRevealed)
+ 		return;
+ 	g_macRevealed = true;
++	g_macUltimaTecla = GetTickCount();
+ 	g_macPedidoLista = false;
+ 	MacHideLinks();
+ 	DWORD t0 = GetTickCount();
+@@ -886,6 +928,214 @@ void MacReveal(const wchar_t* why)
+ 		MacAnimate(1);
+ }
+ 
++// ---- Touch ID (digital cadastrada). O Windows abre o usuário na credencial da digital (WinBio), que não tem
++// campo de texto: a tela ficava só com data e relógio, e o teclado não fazia nada. Agora ela mostra foto, nome,
++// o ícone do Touch ID e "Touch ID ou digite a senha"; a primeira tecla troca para a credencial de senha (ou PIN)
++// e o que foi digitado entra no campo assim que ele existir; Esc ou 5 s de campo vazio voltam ao Touch ID.
++// Falha fechada: nada aqui envia credencial. Só muda qual credencial está escolhida; quem envia é o Enter da
++// pessoa no campo do Windows ou a digital conferida pelo próprio Windows. Erro em qualquer passo = fica como está.
++static bool g_macTouchId = false;      // a credencial escolhida é a da digital
++static bool g_macTemBio = false;       // o usuário aberto tem a credencial da digital (dá para voltar a ela)
++static bool g_macVeioDoTouch = false;  // o campo de senha abriu a partir do Touch ID (aí volta sozinho)
++static wchar_t g_macBuf[256];          // teclas digitadas antes de o campo existir (nunca vão para o log)
++static int g_macBufN = 0;
++static bool g_macPendente = false;     // esperando o campo de senha aparecer para receber g_macBuf
++static DWORD g_macPendenteDesde = 0;
++static UINT_PTR g_macPendenteTimer = 0;
++static HHOOK g_macCharHook = nullptr;
++static DWORD g_macDigitalAceitaEm = 0;  // o Windows avisou "digital aceita" (o status que vem depois não escurece)
++void MacCompTouchId(bool on);
++void MacCompTouchFeedback(int estado);
++bool MacCompTouchHit(POINT pt);
++
++static void MacDescartaBuffer()
++{
++	SecureZeroMemory(g_macBuf, sizeof(g_macBuf));
++	g_macBufN = 0;
++	g_macPendente = false;
++	if (g_macPendenteTimer)
++	{
++		KillTimer(nullptr, g_macPendenteTimer);
++		g_macPendenteTimer = 0;
++	}
++}
++
++// a troca de credencial não aconteceu (logonviewmanager.cpp): a tela fica na credencial que estava
++void MacTrocaFalhou(const wchar_t* motivo)
++{
++	MacLog(L"troca de credencial falhou (%s): fica na atual, %d tecla(s) descartada(s)", motivo, g_macBufN);
++	MacDescartaBuffer();
++	g_macVeioDoTouch = false;
++}
++
++// pode pegar teclas para o Touch ID agora? (só com o bloco do Touch ID na tela, sem nada por cima)
++static bool MacTouchNaTela()
++{
++	auto frame = CLogonFrame::GetSingleton();
++	return g_macTouchId && frame && IsWindowVisible(frame->GetHWND()) && !g_macStatus && !g_macSeguranca &&
++		!MacListaAberta() && !MacCompAlertOpen() && !MacCompMenuOpen() && !frame->MacSecurityOptionsOpen() && !MacVisibleEdit();
++}
++
++// pede a credencial de senha (ou PIN) a partir do Touch ID; as teclas em g_macBuf esperam o campo
++static VOID CALLBACK MacPendenteTick(HWND, UINT, UINT_PTR, DWORD);
++static void MacPedeSenha(const wchar_t* why)
++{
++	if (g_macPendente)
++		return;
++	auto frame = CLogonFrame::GetSingleton();
++	if (!frame || !frame->m_consoleUIManager)
++		return;
++	g_macPendente = true;
++	g_macPendenteDesde = GetTickCount();
++	g_macVeioDoTouch = true;
++	MacLog(L"Touch ID: %s -> credencial de senha/PIN", why);
++	if (!g_macPendenteTimer)
++		g_macPendenteTimer = SetTimer(nullptr, 0, 30, MacPendenteTick);
++	frame->m_consoleUIManager->MacEscolherProvedor(false);
++}
++
++// volta para a credencial da digital (Esc ou campo vazio por 5 s)
++static void MacVoltaTouchId(const wchar_t* why)
++{
++	auto frame = CLogonFrame::GetSingleton();
++	if (!frame || !frame->m_consoleUIManager || !g_macTemBio || g_macTouchId)
++		return;
++	MacLog(L"voltou ao Touch ID (%s)", why);
++	g_macVeioDoTouch = false;  // um pedido só (o tique de 200 ms não repete enquanto a troca não chega)
++	MacDescartaBuffer();
++	if (HWND e = MacVisibleEdit())
++		if (GetWindowTextLengthW(e) > 0)
++			SetWindowTextW(e, L"");
++	frame->m_consoleUIManager->MacEscolherProvedor(true);
++}
++
++// o campo de senha apareceu: abre a pílula na hora (sem a espera de 1,2 s da tela nova), põe o foco nele e
++// entrega as teclas guardadas, na ordem. Sem campo em 4 s: descarta o que foi digitado.
++static VOID CALLBACK MacPendenteTick(HWND, UINT, UINT_PTR, DWORD)
++{
++	if (!g_macPendente)
++	{
++		MacDescartaBuffer();
++		return;
++	}
++	if (GetTickCount() - g_macPendenteDesde > 4000)
++	{
++		MacTrocaFalhou(L"o campo de senha não apareceu em 4 s");
++		return;
++	}
++	HWND e = g_macTouchId ? nullptr : MacVisibleEdit();
++	if (!e)
++		return;
++	DirectUI::Element* el = nullptr;
++	for (auto& r : g_macEdits)
++		if (r.hwnd == e)
++			el = r.el;
++	g_macShownAt = GetTickCount() - 5000;  // a tela não é nova: a espera contra as teclas do Win+L não vale aqui
++	MacReveal(L"tecla (Touch ID)");
++	if (el && GetFocus() != e)
++		el->SetKeyFocus();
++	int n = g_macBufN;
++	for (int i = 0; i < g_macBufN; ++i)
++		SendMessageW(e, WM_CHAR, (WPARAM)g_macBuf[i], 1);
++	g_macUltimaTecla = GetTickCount();
++	MacLog(L"campo de senha aberto em %d ms, com %d tecla(s) guardada(s)", (int)(GetTickCount() - g_macPendenteDesde), n);
++	MacDescartaBuffer();
++	MacOverlayDraw();
++}
++
++// gancho WH_GETMESSAGE desta thread: o caractere já traduzido (WM_CHAR, com Shift, AltGr e acentos do ABNT2) de
++// cada tecla. No Touch ID não há campo para recebê-lo: ele vai para g_macBuf e abre o campo de senha. Enquanto o
++// campo não fica pronto, tudo continua indo para g_macBuf (senão as teclas novas chegariam antes das guardadas).
++static LRESULT CALLBACK MacCharHook(int code, WPARAM wParam, LPARAM lParam)
++{
++	if (code == HC_ACTION && wParam == PM_REMOVE && lParam)
++	{
++		MSG* m = (MSG*)lParam;
++		// sem janela com foco o Windows manda WM_SYSCHAR; com Alt de verdade apertado é atalho, não texto
++		bool ch = m->message == WM_CHAR || (m->message == WM_SYSCHAR && !(GetKeyState(VK_MENU) & 0x8000));
++		if (ch && (g_macPendente || MacTouchNaTela()))
++		{
++			wchar_t c = (wchar_t)m->wParam;
++			bool pega = false;
++			if (c == L'\r' || c == L'\n')
++				pega = g_macPendente;  // Enter antes de o campo existir: não envia nada (ver MacKeyHook)
++			else if (c == L'\b')
++			{
++				pega = g_macPendente;
++				if (pega && g_macBufN > 0)
++					g_macBuf[--g_macBufN] = 0;
++			}
++			else if (c >= 0x20 && c != 0x7F)
++			{
++				pega = true;
++				if (g_macBufN < (int)ARRAYSIZE(g_macBuf) - 1)
++					g_macBuf[g_macBufN++] = c;
++				MacPedeSenha(L"tecla");
++			}
++			if (pega)
++				m->message = WM_NULL;  // não chega a ninguém
++		}
++	}
++	return CallNextHookEx(g_macCharHook, code, wParam, lParam);
++}
++
++static void MacInstalaGanchoTeclas()
++{
++	if (!g_macCharHook)
++		g_macCharHook = SetWindowsHookExW(WH_GETMESSAGE, MacCharHook, nullptr, GetCurrentThreadId());
++}
++
++// logonviewmanager.cpp (ShowCredentialView): qual credencial o usuário aberto tem escolhida e quais ele tem
++void MacEnvioUsuario(const wchar_t* sid);
++void MacCredencialAtual(bool bio, bool temBio, bool temSenha, bool temPin)
++{
++	MacEnvioUsuario(nullptr);  // quem chama liga de novo se for o campo da senha
++	bool mudou = bio != g_macTouchId;
++	g_macTouchId = bio;
++	g_macTemBio = temBio;
++	if (mudou || bio)
++		MacLog(L"credencial: %s (digital %d, senha %d, PIN %d)", bio ? L"modo Touch ID (provedor WinBio)" : L"com campo", (int)temBio, (int)temSenha, (int)temPin);
++	MacInstalaGanchoTeclas();
++	if (bio)
++	{
++		// de volta à digital: a pílula fecha. Teclas esperando o campo ficam: o Windows refaz a lista sozinho de
++		// tempos em tempos e isso pode cair no meio da troca para a senha; se o campo não vier, o MacPendenteTick
++		// descarta tudo em 4 s. (Esc e a volta pelo tempo descartam na hora.)
++		if (!g_macPendente)
++			g_macVeioDoTouch = false;
++		if (g_macRevealed)
++		{
++			g_macRevealed = false;
++			MacClearPills();
++			g_macPillAlpha = 0.f;
++			MacApplyOffset((float)MacLift(), 0);
++			if (g_macCompOk)
++				MacCompReveal(false);
++		}
++		// a tela ficou pronta (como no MacReveal): zera o contador de falhas da volta automática (dllmain.cpp)
++		DeleteFileW(L"C:\\ProgramData\\AuthUX\\falhas");
++	}
++	if (g_macCompOk)
++		MacCompTouchId(bio);
++	MacOverlayDraw();
++}
++
++static void MacEnvioEsquece();
++// logonviewmanager.cpp: o Windows avisou como foi a leitura da digital (BioFeedbackState)
++void MacTouchFeedback(int estado)
++{
++	static int ultimo = -1;
++	if (estado != ultimo)
++		MacLog(L"digital: estado %d%s", estado, g_macTouchId ? L"" : L" (campo de senha aberto)");
++	ultimo = estado;
++	if (estado == 4)
++		MacEnvioEsquece();  // quem entrou foi a digital: o que estava no campo não ensina o tamanho da senha
++	if (estado == 4 && g_macTouchId)
++		g_macDigitalAceitaEm = GetTickCount();
++	if (g_macTouchId && g_macCompOk)
++		MacCompTouchFeedback(estado);
++}
++
+ static void MacInvokeForgotPin()
+ {
+ 	auto frame = CLogonFrame::GetSingleton();
+@@ -1030,6 +1280,16 @@ static LRESULT CALLBACK MacKeyHook(int code, WPARAM wParam, LPARAM lParam)
+ 		return 1;
+ 	}
+ 	// bit 31 do lParam = tecla subindo; só reage ao apertar
++	if (code == HC_ACTION && !(lParam & 0x80000000))
++		g_macUltimaTecla = GetTickCount();  // Touch ID: o campo vazio só volta à digital depois de 5 s sem tecla
++	// Touch ID: com teclas guardadas esperando o campo, o Enter não pode chegar ao campo novo (enviaria a senha
++	// pela metade e contaria como tentativa errada). A pessoa aperta de novo com o campo à mostra.
++	if (code == HC_ACTION && wParam == VK_RETURN && g_macPendente)
++	{
++		if (!(lParam & 0x80000000))
++			MacLog(L"Touch ID: Enter antes de o campo abrir (ignorado)");
++		return 1;
++	}
+ 	if (code == HC_ACTION && wParam == VK_ESCAPE && !(lParam & 0x80000000))
+ 	{
+ 		auto frame = CLogonFrame::GetSingleton();
+@@ -1039,6 +1299,20 @@ static LRESULT CALLBACK MacKeyHook(int code, WPARAM wParam, LPARAM lParam)
+ 			frame->OnSecurityOptionSelected(LC::LogonUISecurityOptions_Cancel);
+ 			return 1;
+ 		}
++		// Touch ID: Esc antes de o campo abrir descarta o que foi digitado e volta à digital; com o campo de senha
++		// aberto (e a digital disponível), também volta à digital
++		if (frame && g_macPendente && frame->m_consoleUIManager)
++		{
++			MacLog(L"Touch ID: Esc antes de o campo abrir (%d tecla(s) descartada(s))", g_macBufN);
++			MacDescartaBuffer();
++			frame->m_consoleUIManager->MacEscolherProvedor(true);  // roda depois da troca para a senha (mesma fila)
++			return 1;
++		}
++		if (frame && g_macTemBio && !g_macTouchId && MacVisibleEdit() && !MacListaAberta() && !g_macStatus)
++		{
++			MacVoltaTouchId(L"Esc");
++			return 1;
++		}
+ 		if (frame && frame->MacEscVoltaParaLista())
+ 		{
+ 			MacLog(L"Esc: volta para a lista de contas");
+@@ -1115,6 +1389,14 @@ static LRESULT CALLBACK MacMouseHook(int code, WPARAM wParam, LPARAM lParam)
+ 				});
+ 		}
+ 	}
++	// Touch ID: clicar no ícone ou na dica abre o campo de senha (como digitar)
++	if (code == HC_ACTION && wParam == WM_LBUTTONDOWN && g_macCompOk && MacTouchNaTela())
++	{
++		auto frame = CLogonFrame::GetSingleton();
++		POINT pt = ((MOUSEHOOKSTRUCT*)lParam)->pt;
++		if (frame && ScreenToClient(frame->GetHWND(), &pt) && MacCompTouchHit(pt))
++			MacPedeSenha(L"clique");
++	}
+ 	if (code == HC_ACTION && (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN))
+ 	{
+ 		MacReveal(L"clique");
+@@ -1672,6 +1954,118 @@ static void MacWrongCredential()
+ 
+ #include "macoverlay.inl"
+ 
++// ---- senha sem Enter. Desligado, a não ser com HKLM\SOFTWARE\AuthUX\EnvioAutomatico = 1.
++// Testar a cada letra bloquearia a conta (cada teste é uma tentativa de logon). Aqui é como o PIN do Windows: quando
++// a senha entra com Enter e o Windows a ACEITA, guarda-se só o NÚMERO de caracteres dela, numa chave que só o SYSTEM
++// e os administradores leem. Na próxima vez, ao chegar nesse número, o AuthUX aperta o Enter uma vez.
++// Falha fechada: é o mesmo Enter da pessoa, e quem confere é o Windows. O número é apagado ANTES de cada envio
++// automático e só volta se a senha for aceita: um erro (ou a senha trocada) gasta uma tentativa só, e a próxima
++// entrada pede Enter. Nem a senha nem o número vão para o log.
++static const wchar_t* const MAC_ENVIO_CHAVE = L"SOFTWARE\\AuthUX\\Tamanho";
++static wchar_t g_envioSid[200] = L"";     // usuário com o campo de senha aberto ("" = não vale agora)
++static DWORD g_envioTam = 0;              // número guardado desse usuário (0 = não envia sozinho)
++static wchar_t g_enviadoSid[200] = L"";   // o último envio, à espera da resposta do Windows
++static DWORD g_enviadoTam = 0;
++static ULONGLONG g_envioAutoEm = 0;
++
++static bool MacEnvioLigado()
++{
++	DWORD v = 0, cb = sizeof(v);
++	return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\AuthUX", L"EnvioAutomatico", RRF_RT_REG_DWORD, nullptr, &v, &cb) == ERROR_SUCCESS && v == 1;
++}
++
++static void MacEnvioEsquece()
++{
++	g_enviadoTam = 0;
++	g_enviadoSid[0] = 0;
++}
++
++void MacEnvioUsuario(const wchar_t* sid)
++{
++	g_envioSid[0] = 0;
++	g_envioTam = 0;
++	if (!sid || !*sid || wcslen(sid) >= ARRAYSIZE(g_envioSid) || !MacEnvioLigado())
++		return;
++	wcscpy_s(g_envioSid, sid);
++	DWORD v = 0, cb = sizeof(v);
++	if (RegGetValueW(HKEY_LOCAL_MACHINE, MAC_ENVIO_CHAVE, sid, RRF_RT_REG_DWORD, nullptr, &v, &cb) == ERROR_SUCCESS && v < 256)
++		g_envioTam = v;
++}
++
++// o Enter automático ainda vale? (conferido ao digitar e de novo na hora de enviar)
++bool MacEnvioPode(HWND edit)
++{
++	return g_envioTam && g_envioSid[0] && !g_macStatus && !g_macPendente && g_macRevealed && edit == MacVisibleEdit()
++		&& GetWindowTextLengthW(edit) == (int)g_envioTam;
++}
++
++// entrou um caractere: se a senha chegou ao tamanho, põe UM Enter na fila (o mesmo WM_CHAR do teclado)
++void MacEnvioDigitou(HWND edit)
++{
++	if (g_envioTam && !g_macStatus && g_envioSid[0] && GetWindowTextLengthW(edit) == (int)g_envioTam)
++		PostMessageW(edit, WM_CHAR, VK_RETURN, MAC_ENTER_AUTO);
++}
++
++// o Enter que a pessoa aperta por costume logo depois do automático: seria uma segunda tentativa
++bool MacEnvioEnterSobrando(HWND edit)
++{
++	if (!g_envioAutoEm)
++		return false;
++	ULONGLONG faz = GetTickCount64() - g_envioAutoEm;
++	return faz < 1500 || (faz < 6000 && GetWindowTextLengthW(edit) == 0);
++}
++
++// a senha vai ser enviada agora (Enter, seta ou automático)
++bool MacEnvioRegistra(HWND edit, bool automatico)
++{
++	MacEnvioEsquece();
++	if (!edit)
++		edit = MacVisibleEdit();
++	if (!edit || !g_envioSid[0])
++		return !automatico;
++	g_enviadoTam = (DWORD)GetWindowTextLengthW(edit);
++	wcscpy_s(g_enviadoSid, g_envioSid);
++	if (!automatico)
++		return true;
++	g_envioTam = 0;
++	// sem conseguir apagar, não envia: senão um número velho gastaria uma tentativa a cada bloqueio
++	if (RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, MAC_ENVIO_CHAVE, g_envioSid) != ERROR_SUCCESS)
++	{
++		MacLog(L"senha sem Enter: não deu para apagar o registro, espera o Enter");
++		MacEnvioEsquece();
++		return false;
++	}
++	g_envioAutoEm = GetTickCount64();
++	MacLog(L"senha enviada sem Enter");
++	return true;
++}
++
++// o Windows respondeu (logonviewmanager.cpp, ReportResult)
++void MacEnvioResultado(bool aceita, const wchar_t* sid)
++{
++	DWORD tam = g_enviadoTam;
++	bool mesmo = !sid || wcsncmp(sid, L"S-1-", 4) != 0 || _wcsicmp(sid, g_enviadoSid) == 0;
++	if (aceita && mesmo && tam && tam < 256 && g_enviadoSid[0] && MacEnvioLigado())
++	{
++		PSECURITY_DESCRIPTOR sd = nullptr;
++		HKEY k = nullptr;
++		// só SYSTEM e administradores, sem herdar a leitura para todos de HKLM\SOFTWARE
++		if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;KA;;;SY)(A;;KA;;;BA)", SDDL_REVISION_1, &sd, nullptr))
++		{
++			SECURITY_ATTRIBUTES sa = { sizeof(sa), sd, FALSE };
++			if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, MAC_ENVIO_CHAVE, 0, nullptr, 0, KEY_SET_VALUE | WRITE_DAC, &sa, &k, nullptr) == ERROR_SUCCESS)
++			{
++				bool ok = RegSetKeySecurity(k, DACL_SECURITY_INFORMATION, sd) == ERROR_SUCCESS
++					&& RegSetValueExW(k, g_enviadoSid, 0, REG_DWORD, (const BYTE*)&tam, sizeof(tam)) == ERROR_SUCCESS;
++				MacLog(L"senha sem Enter: %s", ok ? L"pronta para a próxima vez" : L"não deu para guardar");
++				RegCloseKey(k);
++			}
++			LocalFree(sd);
++		}
++	}
++	MacEnvioEsquece();
++}
++
+ void CLogonFrame::MacUpdateClock()
+ {
+ 	static WORD lastMinute = 0xFFFF;
+@@ -2292,6 +2686,7 @@ HRESULT CLogonFrame::_Initialize(CLogonNativeHWNDHost* Host, DirectUI::Element*
+         g_macMouseHook = SetWindowsHookExW(WH_MOUSE, MacMouseHook, nullptr, GetCurrentThreadId());
+     if (!g_macKeyHook)  // teclado: Esc do Ctrl+Alt+Del e setas/Enter/Esc do menu de energia
+         g_macKeyHook = SetWindowsHookExW(WH_KEYBOARD, MacKeyHook, nullptr, GetCurrentThreadId());
++    MacInstalaGanchoTeclas();  // Touch ID: o texto digitado antes de existir o campo de senha
+     SetVisible(true);
+     SetActive(7);
+ 
+@@ -2529,7 +2924,9 @@ void CLogonFrame::_DisplayStatusMessage(const wchar_t* message, bool showSpinner
+ 	m_WaitAnimation->SetVisible(false);
+ 	// sem PIN enviado = desligando/reiniciando/saindo: a tela escurece (o Mac não mostra texto nem giro)
+ 	MacOverlayDraw();  // garante o compositor (na tela de desligar ele ainda não existia)
+-	if (g_macCompOk && !g_macRevealed)
++	// (digital aceita há pouco no Touch ID = entrando, como com o PIN enviado: não escurece)
++	bool digitalAceita = g_macTouchId && g_macDigitalAceitaEm && GetTickCount() - g_macDigitalAceitaEm < 15000;
++	if (g_macCompOk && !g_macRevealed && !digitalAceita)
+ 	{
+ 		MacCompFadeBlack(true);  // desligando/reiniciando/saindo: escurece (entrar com PIN: o preto vem na sessão)
+ 		g_macStatusPreto = true;
+@@ -2557,6 +2954,8 @@ void CLogonFrame::SwitchToUserList(class UserList* userList)
+ 		g_macSeguranca = false;
+ 		SetBackgroundGraphics(__LINE__);  // o vídeo e o relógio voltam
+ 	}
++	if (g_macCompOk)
++		MacCompVoltaDaSaida();  // a lista voltou depois de uma saída: o bloco precisa estar na tela
+ 	if (g_macCompOk)
+ 		MacCompAviso(nullptr);  // a espera de "muitas tentativas" acabou: o campo volta
+ 	// o status escureceu a tela sem PIN enviado (ex.: "Locking" do Bloquear Tela) e o Windows voltou direto para a
+diff --git a/shell/auth/authux/consolelogon/lib/logonframe.h b/shell/auth/authux/consolelogon/lib/logonframe.h
+index bf4efb6..c8f4633 100644
+--- a/shell/auth/authux/consolelogon/lib/logonframe.h
++++ b/shell/auth/authux/consolelogon/lib/logonframe.h
+@@ -17,6 +17,12 @@ bool MacOnCredentialError(LONG status, LONG subStatus);
+ bool MacOnSerializationError(const wchar_t* message);
+ int MacFailCount();
+ void MacLogChar(HWND hwnd, wchar_t c);
++// envio da senha sem Enter (logonframe.cpp)
++#define MAC_ENTER_AUTO 0x4D410001  // lParam do Enter que o próprio AuthUX põe na fila
++void MacEnvioDigitou(HWND edit);
++bool MacEnvioPode(HWND edit);
++bool MacEnvioEnterSobrando(HWND edit);
++bool MacEnvioRegistra(HWND edit, bool automatico);  // false = o envio automático não pode sair
+ void MacOverlayDraw();
+ void MacSetUserName(const wchar_t* name);
+ void MacSetAvatar(const BYTE* pbgra, int size);
+diff --git a/shell/auth/authux/consolelogon/lib/logonviewmanager.cpp b/shell/auth/authux/consolelogon/lib/logonviewmanager.cpp
+index bc2bef1..8764111 100644
+--- a/shell/auth/authux/consolelogon/lib/logonviewmanager.cpp
++++ b/shell/auth/authux/consolelogon/lib/logonviewmanager.cpp
+@@ -13,6 +13,111 @@
+ 
+ using namespace Microsoft::WRL;
+ 
++// estilo Mac (Touch ID): provedores que a tela de bloqueio troca entre si (os GUIDs do Windows 10/11)
++static const GUID MAC_CLSID_WinBio = { 0xBEC09223, 0xB018, 0x416D, { 0xA0, 0xAC, 0x52, 0x39, 0x71, 0xB6, 0x39, 0xF5 } };  // digital/rosto
++static const GUID MAC_CLSID_PinNgc = { 0xD6886603, 0x9D2F, 0x4EB2, { 0xB6, 0x67, 0x19, 0x71, 0x04, 0x1F, 0xA9, 0x6B } };  // PIN (Windows Hello)
++void MacCompLog(const wchar_t* msg);  // logonframe.cpp (macoverlay.inl)
++void MacCredencialAtual(bool bio, bool temBio, bool temSenha, bool temPin);  // logonframe.cpp
++void MacTrocaFalhou(const wchar_t* motivo);  // logonframe.cpp
++void MacTouchFeedback(int estado);  // logonframe.cpp
++void MacEnvioUsuario(const wchar_t* sid);  // logonframe.cpp: SID do usuário com o campo de senha escolhido (ou nullptr)
++void MacEnvioResultado(bool aceita, const wchar_t* sid);  // logonframe.cpp
++DWORD MacCompSaidaFalta();  // maccomp.cpp
++
++// Entrega ao Windows o resultado de um logon JÁ ACEITO, até 1 s depois, para a tela terminar de subir. O Windows
++// conferiu a senha ou a digital antes de chegar aqui: isto só atrasa a entrada, nunca a decide. Se o timer não puder
++// ser criado, entrega na hora.
++struct MacResposta
++{
++	WI::AsyncDeferral<WI::CMarshaledInterfaceResult<LC::IReportCredentialsData>> completion;
++};
++static void CALLBACK MacRespostaTick(PTP_CALLBACK_INSTANCE, void* ctx, PTP_TIMER timer)
++{
++	HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++	MacResposta* r = (MacResposta*)ctx;
++	MacCompLog(L"saída: resposta entregue ao Windows");
++	r->completion.Complete(S_OK);
++	delete r;
++	if (SUCCEEDED(hrCo))
++		CoUninitialize();
++	CloseThreadpoolTimer(timer);
++}
++static void MacResponde(WI::AsyncDeferral<WI::CMarshaledInterfaceResult<LC::IReportCredentialsData>>& completion, DWORD espera)
++{
++	if (espera)
++		if (MacResposta* r = new (std::nothrow) MacResposta{ completion })
++		{
++			if (PTP_TIMER t = CreateThreadpoolTimer(MacRespostaTick, r, nullptr))
++			{
++				ULARGE_INTEGER quando;
++				quando.QuadPart = (ULONGLONG)(-(LONGLONG)espera * 10000);
++				FILETIME ft = { quando.LowPart, quando.HighPart };
++				SetThreadpoolTimer(t, &ft, 0, 0);
++				return;
++			}
++			delete r;
++		}
++	completion.Complete(S_OK);
++}
++
++// quais credenciais o usuário tem (digital, senha, PIN), pelo provedor de cada uma
++static void MacProvedores(LCPD::ICredentialGroup* grupo, ComPtr<LCPD::ICredential>* bio, ComPtr<LCPD::ICredential>* senha, ComPtr<LCPD::ICredential>* pin)
++{
++	if (!grupo)
++		return;
++	ComPtr<WFC::IObservableVector<LCPD::Credential*>> obs;
++	ComPtr<WFC::IVector<LCPD::Credential*>> creds;
++	UINT n = 0;
++	if (FAILED(grupo->get_Credentials(&obs)) || !obs || FAILED(obs.As(&creds)) || FAILED(creds->get_Size(&n)))
++		return;
++	for (UINT i = 0; i < n; ++i)
++	{
++		ComPtr<LCPD::ICredential> c;
++		GUID id;
++		if (FAILED(creds->GetAt(i, &c)) || !c || FAILED(c->get_ProviderId(&id)))
++			continue;
++		if (id == MAC_CLSID_WinBio && bio && !*bio)
++			*bio = c;
++		else if (id == CLSID_PasswordCredentialProvider && senha && !*senha)
++			*senha = c;
++		else if (id == MAC_CLSID_PinNgc && pin && !*pin)
++			*pin = c;
++	}
++}
++
++void LogonViewManager::MacEscolherProvedor(bool bio)
++{
++	ComPtr<LogonViewManager> thisRef = this;
++	HRESULT hr = BeginInvoke(m_Dispatcher.Get(), [thisRef, bio]() -> void
++	{
++		// falha fechada: qualquer erro aqui só deixa a tela como está (no Touch ID) e descarta o que foi digitado
++		if (!thisRef->m_selectedGroup)
++		{
++			MacTrocaFalhou(L"nenhum usuário aberto");
++			return;
++		}
++		ComPtr<LCPD::ICredential> cBio, cSenha, cPin;
++		MacProvedores(thisRef->m_selectedGroup.Get(), &cBio, &cSenha, &cPin);
++		ComPtr<LCPD::ICredential> alvo = bio ? cBio : (cSenha ? cSenha : cPin);
++		if (!alvo)
++		{
++			MacTrocaFalhou(bio ? L"o usuário não tem credencial de digital" : L"o usuário não tem credencial de senha nem de PIN");
++			return;
++		}
++		ComPtr<LCPD::ICredential> atual;
++		if (SUCCEEDED(thisRef->m_selectedGroup->get_SelectedCredential(&atual)) && atual.Get() == alvo.Get())
++			return;  // já é essa
++		HRESULT hrSel = thisRef->m_selectedGroup->put_SelectedCredential(alvo.Get());
++		wchar_t m[160];
++		swprintf_s(m, L"credencial escolhida: %s (0x%08X)", bio ? L"digital" : (alvo.Get() == cSenha.Get() ? L"senha" : L"PIN"), (unsigned)hrSel);
++		MacCompLog(m);
++		if (FAILED(hrSel))
++			MacTrocaFalhou(L"o Windows recusou a troca de credencial");
++	});
++	if (FAILED(hr))
++		MacTrocaFalhou(L"não deu para agendar a troca de credencial");
++}
++
+ LogonViewManager::LogonViewManager()
+ 	: m_currentViewType(LogonView::None)
+ 	, m_serializationCompleteToken()
+@@ -102,6 +207,12 @@ HRESULT LogonViewManager::Invoke(LCPD::ICredProvDataModel* sender, IInspectable*
+ HRESULT LogonViewManager::Invoke(LCPD::ICredProvDataModel* sender, LCPD::BioFeedbackState args)
+ {
+ 	LOG_IF_FAILED_MSG(E_FAIL, "INVOKE 5");
++	// estilo Mac: o ícone do Touch ID acende (digital aceita) ou treme (não reconhecida). Pelo despachante: o
++	// aviso pode não vir na thread da tela. Só visual: quem desbloqueia continua sendo o Windows.
++	{
++		int estado = (int)args;
++		LOG_IF_FAILED(BeginInvoke(m_Dispatcher.Get(), [estado]() -> void { MacTouchFeedback(estado); }));
++	}
+ 	if (m_bioFeedbackListener.Get())
+ 	{
+ 		LCPD::BioFeedbackState state;
+@@ -696,6 +807,7 @@ HRESULT LogonViewManager::ReportResultUIThread(
+ 	m_unlockTrigger.Reset();
+ 	m_requestCredentialsComplete.reset();
+ 
++	const bool aceita = ntStatus >= 0 && (reason == LC::LogonUIRequestReason_LogonUIUnlock || reason == LC::LogonUIRequestReason_LogonUILogon);
+ 	// estilo Mac: senha aceita -> saída do macOS 27 (o bloco do usuário some e o relógio se dissolve). Só no sucesso:
+ 	// com a senha errada o Windows também passa pelo "Welcome", então o sinal certo é este resultado.
+ 	{
+@@ -704,7 +816,8 @@ HRESULT LogonViewManager::ReportResultUIThread(
+ 		wchar_t m[96];
+ 		swprintf_s(m, L"resultado do logon: 0x%08X / 0x%08X (motivo %d)", (unsigned)ntStatus, (unsigned)ntSubStatus, (int)reason);
+ 		MacCompLog(m);
+-		if (ntStatus >= 0 && (reason == LC::LogonUIRequestReason_LogonUIUnlock || reason == LC::LogonUIRequestReason_LogonUILogon))
++		MacEnvioResultado(aceita, WindowsGetStringRawBuffer(userSid, nullptr));
++		if (aceita)
+ 			MacSaidaDesbloqueio();
+ 	}
+ 
+@@ -713,7 +826,7 @@ HRESULT LogonViewManager::ReportResultUIThread(
+ 
+ 	ComPtr<LogonViewManager> thisRef = this;
+ 
+-	HRESULT hr = StartOperationAndThen<WF::IAsyncOperationCompletedHandler<LCPD::ReportResultInfo*>>(asyncOp.Get(), [completion, thisRef, this](HRESULT hrAction, WF::IAsyncOperation<LCPD::ReportResultInfo*>* asyncOp) -> HRESULT
++	HRESULT hr = StartOperationAndThen<WF::IAsyncOperationCompletedHandler<LCPD::ReportResultInfo*>>(asyncOp.Get(), [completion, thisRef, this, aceita](HRESULT hrAction, WF::IAsyncOperation<LCPD::ReportResultInfo*>* asyncOp) -> HRESULT
+ 	{
+ 		UNREFERENCED_PARAMETER(thisRef);
+ 		WI::AsyncDeferral<WI::CMarshaledInterfaceResult<LC::IReportCredentialsData>> completionRef = completion;
+@@ -735,7 +848,7 @@ HRESULT LogonViewManager::ReportResultUIThread(
+ 
+ 		m_lastReportResultInfo = resultInfo;
+ 		completionRef.GetResult().Set(resultData.Get());
+-		completionRef.Complete(S_OK);
++		MacResponde(completionRef, aceita ? MacCompSaidaFalta() : 0);  // senha errada: responde na hora, como sempre
+ 		completeOnFailure.release();
+ 		return S_OK;
+ 	});
+@@ -1069,6 +1182,7 @@ HRESULT LogonViewManager::ShowCredentialView()
+ 			{
+ 				thisRef->m_credProvDataModel->put_SelectedUserOrV1Credential(nullptr);
+ 			}));
++			MacCredencialAtual(false, false, false, false);  // vai para a lista: sem Touch ID
+ 			m_currentViewType = LogonView::UserSelection;
+ 			return S_OK;
+ 		}
+@@ -1131,6 +1245,25 @@ HRESULT LogonViewManager::ShowCredentialView()
+ 		if (userName.Get())
+ 			MacSetUserName(userName.GetRawBuffer(nullptr));
+ 
++		// estilo Mac (Touch ID): com a digital cadastrada o Windows abre o usuário na credencial da digital, que não
++		// tem campo de texto. A tela mostra o Touch ID e a primeira tecla troca para a senha (ou o PIN).
++		{
++			ComPtr<LCPD::ICredential> cBio, cSenha, cPin;
++			if (m_selectedGroup)
++				MacProvedores(m_selectedGroup.Get(), &cBio, &cSenha, &cPin);
++			GUID escolhido = GUID_NULL;
++			if (m_selectedCredential)
++				m_selectedCredential->get_ProviderId(&escolhido);
++			MacCredencialAtual(selectedUser && escolhido == MAC_CLSID_WinBio, cBio != nullptr, cSenha != nullptr, cPin != nullptr);
++			// envio sem Enter: só com a senha do Windows de um usuário conhecido, para desbloquear ou entrar (nunca no
++			// PIN, em "outro usuário" nem na troca de senha)
++			Wrappers::HString sid;
++			if (selectedUser && escolhido == CLSID_PasswordCredentialProvider
++				&& (m_currentReason == LC::LogonUIRequestReason_LogonUIUnlock || m_currentReason == LC::LogonUIRequestReason_LogonUILogon)
++				&& SUCCEEDED(selectedUser->get_Sid(sid.ReleaseAndGetAddressOf())))
++				MacEnvioUsuario(sid.GetRawBuffer(nullptr));
++		}
++
+ 		ComPtr<LCPD::IOptionalDependencyProvider> optionalDependencyProvider;
+ 		RETURN_IF_FAILED(MakeAndInitialize<OptionalDependencyProvider>(&optionalDependencyProvider, m_currentReason, m_autoLogonManager.Get(), m_userSettingManager.Get(), m_displayStateProvider.Get())); // 1084
+ 
+@@ -1154,6 +1287,7 @@ HRESULT LogonViewManager::ShowCredentialView()
+ 	}
+ 
+ 	CLogonFrame::GetSingleton()->m_LogonUserList->MacListMode(true);  // lista: blocos acima da barra de baixo
++	MacCredencialAtual(false, false, false, false);  // ninguém aberto: sem Touch ID
+ 	m_currentViewType = LogonView::UserSelection;
+ 
+ 	return S_OK;
+diff --git a/shell/auth/authux/consolelogon/lib/logonviewmanager.h b/shell/auth/authux/consolelogon/lib/logonviewmanager.h
+index 9e3ca66..79f1abb 100644
+--- a/shell/auth/authux/consolelogon/lib/logonviewmanager.h
++++ b/shell/auth/authux/consolelogon/lib/logonviewmanager.h
+@@ -84,6 +84,11 @@ public:
+ 	HRESULT WebDialogDisplayed(LC::IWebDialogDismissTrigger* dismissTrigger);
+ 	HRESULT Cleanup(WI::AsyncDeferral<WI::CNoResult> completion);
+ 
++	// estilo Mac (Touch ID): troca a credencial escolhida do usuário aberto — a da digital (bio = true) ou a de
++	// senha (PIN se não houver senha). Roda depois, pelo despachante: quem chama pode estar num gancho de teclado.
++	// Só seleciona; nunca envia nada (o envio continua sendo o Enter da pessoa ou a digital lida pelo Windows).
++	void MacEscolherProvedor(bool bio);
++
+ private:
+ 	HRESULT SetContextUIThread(
+ 		IInspectable* autoLogonManager, LC::IUserSettingManager* userSettingManager,
+diff --git a/shell/auth/authux/consolelogon/lib/maccomp.cpp b/shell/auth/authux/consolelogon/lib/maccomp.cpp
+index 1bb0ae8..c596263 100644
+--- a/shell/auth/authux/consolelogon/lib/maccomp.cpp
++++ b/shell/auth/authux/consolelogon/lib/maccomp.cpp
+@@ -5,9 +5,13 @@
+ #include <windows.h>
+ #include <timeapi.h>  // timeBeginPeriod: animações com passo fino
+ #pragma comment(lib, "winmm.lib")
++#include <dwmapi.h>  // DwmFlush: a subida da saída anda no quadro do monitor
++#pragma comment(lib, "dwmapi.lib")
++#include <atomic>
+ #include <unknwn.h>
+ #include <d3d11.h>
+ #include <d2d1_1.h>
++#include <d2d1_3.h>  // SVG do Touch ID (ID2D1DeviceContext5)
+ #include <d2d1effects.h>
+ #include <dwrite.h>
+ #include <wincodec.h>
+@@ -31,6 +35,7 @@
+ #include <cstdio>
+ #include <share.h>
+ #include "macidioma.h"
++#include "macfontes.h"  // as SF de %SystemRoot%\Web\Screen\macOS\fontes (o SYSTEM não vê as do usuário)
+ #pragma comment(lib, "shlwapi.lib")
+ #pragma comment(lib, "d3d11.lib")
+ #pragma comment(lib, "d2d1.lib")
+@@ -82,6 +87,14 @@ namespace
+ 		bool linkShown = false;
+ 		std::wstring aviso;  // aviso no lugar do "esqueci o PIN" (ex.: muitas tentativas, espere)
+ 		bool pin = true;  // o campo aberto é de PIN (senão é senha): muda a dica da pílula
++		// Touch ID (credencial da digital, sem campo): ícone no lugar da pílula, pulsando enquanto espera o dedo
++		wuc::SpriteVisual touch{ nullptr };
++		wuc::CompositionDrawingSurface touchS{ nullptr };
++		bool touchMode = false;
++		int touchCor = 0;        // 0 branco (esperando), 1 azul (digital aceita), 2 vermelho (não reconhecida)
++		UINT_PTR pulseTimer = 0;
++		DWORD pulse0 = 0;
++		float touchX0 = 0, touchY0 = 0;  // posição do ícone no bloco (a tremida anda a partir dela)
+ 		wuc::SpriteVisual caret{ nullptr };
+ 		wuc::SpriteVisual black{ nullptr };  // desligar/reiniciar: a tela escurece como no Mac
+ 		bool wantIn = true;      // falta o fade in de entrada (espera o 1º quadro do vídeo)
+@@ -93,6 +106,14 @@ namespace
+ 		// vídeo de fundo (papel dinâmico) e a camada com relógio/data/ícones por cima dele
+ 		wuc::SpriteVisual video{ nullptr }, top{ nullptr }, limpo{ nullptr };  // limpo: só o papel, para a saída
+ 		wuc::CompositionDrawingSurface videoS{ nullptr }, topS{ nullptr }, limpoS{ nullptr };
++		bool limpoOk = false;   // o papel limpo já foi desenhado (no papel dinâmico ele não existe)
++		// saída "a tela sobe": a tela de bloqueio inteira (cópia do fundo da janela) por cima do papel limpo
++		wuc::SpriteVisual folha{ nullptr };
++		wuc::CompositionDrawingSurface folhaS{ nullptr };
++		bool saiu = false;       // a saída começou (subida ou dissolver); MacCompVoltaDaSaida desfaz
++		bool saindo = false;     // a folha está subindo: ninguém mais mexe na posição do bloco
++		wfn::float3 subBloco{}, subBarra{};  // onde o bloco e a barra estavam quando a subida começou
++		float barraAntes = 1.f;  // opacidade da barra antes da saída (tela nova: volta)
+ 		com_ptr<IMFSourceReader> reader;
+ 		UINT vw = 0, vh = 0;
+ 		LONGLONG vStart = 0;   // relógio do vídeo
+@@ -168,8 +189,10 @@ namespace
+ 
+ 	com_ptr<IDWriteTextLayout> Layout(const wchar_t* s, const wchar_t* fam, float size, DWRITE_FONT_WEIGHT wt, float boxW)
+ 	{
++		if (!MacTrocaSimbolo(s, fam))
++			return nullptr;
+ 		com_ptr<IDWriteTextFormat> tf;
+-		if (FAILED(g.dw->CreateTextFormat(fam, nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
++		if (FAILED(g.dw->CreateTextFormat(fam, MacFontes(), wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
+ 			return nullptr;
+ 		tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+ 		tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+@@ -289,7 +312,8 @@ namespace
+ 					// centro pela altura das maiúsculas (como o Mac): a perna do "g" não puxa o texto para cima
+ 					float cap = 0.70f * fs;
+ 					com_ptr<IDWriteFontCollection> fc;
+-					if (SUCCEEDED(g.dw->GetSystemFontCollection(fc.put())))
++					fc.copy_from(MacFontes());  // a mesma coleção do desenho (com as SF da tela de bloqueio)
++					if (fc || SUCCEEDED(g.dw->GetSystemFontCollection(fc.put())))
+ 					{
+ 						UINT32 idx = 0;
+ 						BOOL exists = FALSE;
+@@ -317,10 +341,138 @@ namespace
+ 			if (dots == 0 || g.busy)
+ 				return;  // seta só com algo digitado (e não enquanto confere: lá fica o girador)
+ 			// arrow.right.circle (SF Symbols, de dentro da SF Pro)
+-			Text(dc, L"\xDBC0\xDC7C", L"SF Pro", rad * 1.25f, DWRITE_FONT_WEIGHT_REGULAR, w - rad, my, 0.62f, rad * 4);
++			Text(dc, L"\xDBC0\xDC7C", MAC_SIMBOLOS, rad * 1.25f, DWRITE_FONT_WEIGHT_REGULAR, w - rad, my, 0.62f, rad * 4);
++			if (!MacSimbolosOk() && MacFonteReserva())  // ícones do Windows: a seta dentro do círculo
++				Text(dc, L"\xE72A", MacFonteReserva(), rad * 0.62f, DWRITE_FONT_WEIGHT_REGULAR, w - rad, my, 0.62f, rad * 4);
+ 		});
+ 	}
+ 
++	// tamanho do ícone do Touch ID (pontos)
++	float TouchBox() { return 26 * g.d; }
++
++	// o símbolo do Touch ID do WacOS (icones\simbolos\touchid.svg), que o instalar.ps1 copia para a pasta dos
++	// vídeos. Lido do disco e não embutido: a DLL não leva símbolo da Apple. Lido uma vez; até 256 KB.
++	const std::string& TouchSvg()
++	{
++		static std::string s;
++		static bool lido = false;
++		if (lido)
++			return s;
++		lido = true;
++		FILE* f = nullptr;
++		if (_wfopen_s(&f, L"C:\\Windows\\Web\\Screen\\macOS\\touchid.svg", L"rb") == 0 && f)
++		{
++			char buf[4096];
++			size_t n;
++			while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && s.size() < 256 * 1024)
++				s.append(buf, n);
++			fclose(f);
++		}
++		if (s.size() >= 256 * 1024)
++			s.clear();
++		// o Direct2D só entende números e % nas medidas: "70.1px" invalidaria o arquivo
++		for (size_t p; (p = s.find("px'")) != std::string::npos || (p = s.find("px\"")) != std::string::npos;)
++			s.erase(p, 2);
++		Log(L"Touch ID: símbolo %s", s.empty() ? L"não encontrado (usa o desenho próprio)" : L"do WacOS (touchid.svg)");
++		return s;
++	}
++
++	// pinta (fill e stroke) todos os elementos do SVG com a cor pedida
++	void TintSvg(ID2D1SvgElement* e, const wchar_t* cor)
++	{
++		if (!e)
++			return;
++		if (e->IsAttributeSpecified(L"fill"))
++			e->SetAttributeValue(L"fill", D2D1_SVG_ATTRIBUTE_STRING_TYPE_SVG, cor);
++		if (e->IsAttributeSpecified(L"stroke"))
++			e->SetAttributeValue(L"stroke", D2D1_SVG_ATTRIBUTE_STRING_TYPE_SVG, cor);
++		com_ptr<ID2D1SvgElement> filho;
++		e->GetFirstChild(filho.put());
++		while (filho)
++		{
++			TintSvg(filho.get(), cor);
++			com_ptr<ID2D1SvgElement> prox;
++			e->GetNextChild(filho.get(), prox.put());
++			filho = prox;
++		}
++	}
++
++	// desenha o Touch ID num quadrado de lado s, na cor pedida. Pelo SVG do WacOS; sem ele, um desenho próprio
++	// (anéis abertos, como uma digital). Devolve false se não desenhou nada.
++	bool DrawTouchGlyph(ID2D1DeviceContext* dc, float s, D2D1_COLOR_F c, const wchar_t* corSvg)
++	{
++		const std::string& svg = TouchSvg();
++		com_ptr<ID2D1DeviceContext5> dc5;
++		if (!svg.empty() && SUCCEEDED(dc->QueryInterface(IID_PPV_ARGS(dc5.put()))))
++		{
++			com_ptr<IStream> st;
++			st.attach(SHCreateMemStream((const BYTE*)svg.data(), (UINT)svg.size()));
++			com_ptr<ID2D1SvgDocument> doc;
++			com_ptr<ID2D1SvgElement> root;
++			if (st && SUCCEEDED(dc5->CreateSvgDocument(st.get(), D2D1::SizeF(s, s), doc.put())) && doc)
++				doc->GetRoot(root.put());
++			if (root)
++			{
++				// as medidas do arquivo viram o viewBox; o desenho ocupa o quadrado (centrado, sem deformar)
++				D2D1_SVG_LENGTH w{ 0, D2D1_SVG_LENGTH_UNITS_NUMBER }, h{ 0, D2D1_SVG_LENGTH_UNITS_NUMBER };
++				root->GetAttributeValue(L"width", &w);
++				root->GetAttributeValue(L"height", &h);
++				if (w.units == D2D1_SVG_LENGTH_UNITS_NUMBER && h.units == D2D1_SVG_LENGTH_UNITS_NUMBER && w.value > 0 && h.value > 0
++					&& !root->IsAttributeSpecified(L"viewBox"))
++				{
++					D2D1_SVG_VIEWBOX vb{ 0, 0, w.value, h.value };
++					root->SetAttributeValue(L"viewBox", D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &vb, sizeof(vb));
++				}
++				D2D1_SVG_LENGTH cheio{ 100, D2D1_SVG_LENGTH_UNITS_PERCENTAGE };
++				root->SetAttributeValue(L"width", D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &cheio, sizeof(cheio));
++				root->SetAttributeValue(L"height", D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &cheio, sizeof(cheio));
++				TintSvg(root.get(), corSvg);
++				dc5->DrawSvgDocument(doc.get());
++				return true;
++			}
++		}
++		// desenho próprio: cinco anéis ovais abertos, cada um com a abertura num lugar (como uma digital)
++		com_ptr<ID2D1Factory> f;
++		dc->GetFactory(f.put());
++		com_ptr<ID2D1SolidColorBrush> br;
++		dc->CreateSolidColorBrush(c, br.put());
++		com_ptr<ID2D1StrokeStyle> round;
++		if (!f || !br)
++			return false;
++		f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr, 0, round.put());
++		const float pi = 3.14159265f;
++		const float aneis[5][2] = { { 250, 470 }, { 180, 420 }, { 160, 395 }, { 150, 345 }, { 195, 330 } };  // graus (0 = direita, horário)
++		float cx = s / 2, cy = s * 0.52f;
++		for (int i = 0; i < 5; ++i)
++		{
++			float r = s * (0.07f + i * 0.095f), rx = r * 0.84f;  // anéis ovais, mais altos que largos
++			float a0 = aneis[i][0] * pi / 180, a1 = aneis[i][1] * pi / 180;
++			com_ptr<ID2D1PathGeometry> geo;
++			com_ptr<ID2D1GeometrySink> sink;
++			if (FAILED(f->CreatePathGeometry(geo.put())) || FAILED(geo->Open(sink.put())))
++				continue;
++			sink->BeginFigure({ cx + rx * cosf(a0), cy + r * sinf(a0) }, D2D1_FIGURE_BEGIN_HOLLOW);
++			sink->AddArc(D2D1::ArcSegment({ cx + rx * cosf(a1), cy + r * sinf(a1) }, D2D1::SizeF(rx, r), 0,
++				D2D1_SWEEP_DIRECTION_CLOCKWISE, (a1 - a0) > pi ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
++			sink->EndFigure(D2D1_FIGURE_END_OPEN);
++			sink->Close();
++			dc->DrawGeometry(geo.get(), br.get(), 1.7f * g.d, round.get());
++		}
++		return true;
++	}
++
++	void RedrawTouch()
++	{
++		if (!g.touchS)
++			return;
++		float s = TouchBox();
++		D2D1_COLOR_F c = g.touchCor == 1 ? D2D1::ColorF(0x0A / 255.f, 0x84 / 255.f, 1.f, 1.f)       // azul de destaque
++			: g.touchCor == 2 ? D2D1::ColorF(1.f, 0x45 / 255.f, 0x3A / 255.f, 1.f)                    // vermelho do sistema
++			: D2D1::ColorF(1, 1, 1, 0.92f);
++		const wchar_t* corSvg = g.touchCor == 1 ? L"#0A84FF" : g.touchCor == 2 ? L"#FF453A" : L"#FFFFFF";
++		Draw(g.touchS, [&](ID2D1DeviceContext* dc) { DrawTouchGlyph(dc, s, c, corSvg); });
++	}
++
+ 	void RedrawStatic()
+ 	{
+ 		float d = g.d;
+@@ -352,9 +504,10 @@ namespace
+ 				Text(dc, MacTxt(MT_EsqueciPin), L"SF Pro Text", 11 * d, DWRITE_FONT_WEIGHT_SEMI_BOLD, 200 * d, 14 * d, 0.8f, 400 * d);
+ 		});
+ 		Draw(g.hintS, [&](ID2D1DeviceContext* dc) {
+-			const wchar_t* h = MacTxt(g.pin ? MT_DigitePin : MT_DigiteSenha);
++			const wchar_t* h = MacTxt(g.touchMode ? MT_TouchIdOuSenha : g.pin ? MT_DigitePin : MT_DigiteSenha);
+ 			Text(dc, h, L"SF Pro Text", 11 * d, DWRITE_FONT_WEIGHT_SEMI_BOLD, 200 * d, 14 * d, 0.85f, 400 * d);
+ 		});
++		RedrawTouch();
+ 	}
+ 
+ 	// posições (relativas ao bloco, cuja origem é o canto da pílula final)
+@@ -362,13 +515,23 @@ namespace
+ 	{
+ 		float d = g.d;
+ 		float pw = (float)(g.pillRc.right - g.pillRc.left), ph = (float)(g.pillRc.bottom - g.pillRc.top);
+-		g.block.Offset({ (float)g.pillRc.left, (float)g.pillRc.top + (g.revealed ? 0.f : g.lift), 0 });
++		if (!g.saindo)  // subindo na saída: a posição do bloco é da subida
++			g.block.Offset({ (float)g.pillRc.left, (float)g.pillRc.top + (g.revealed ? 0.f : g.lift), 0 });
+ 		float aw = 55 * d + 4 * d;
+ 		// relativo ao topo da pílula (aberto, 1080p): foto centro 896, nome 950, pílula 986 (referência do MacBook)
+ 		// fechado (bloco 21 px abaixo): foto 917, nome 971, dica 1011
+ 		g.avatar.Offset({ pw / 2 - aw / 2, -77 * d - aw / 2, 0 });
+ 		g.name.Offset({ pw / 2 - 200 * d, -23 * d - 14 * d, 0 });
+-		g.hint.Offset({ pw / 2 - 200 * d, 17 * d - 14 * d, 0 });
++		// Touch ID: o ícone fica onde a pílula aparece e a dica desce para baixo dele
++		g.hint.Offset({ pw / 2 - 200 * d, (g.touchMode ? 40 * d : 17 * d) - 14 * d, 0 });
++		if (g.touch)
++		{
++			float s = TouchBox();
++			g.touchX0 = pw / 2 - s / 2;
++			g.touchY0 = 8 * d - s / 2;
++			g.touch.Offset({ g.touchX0, g.touchY0, 0 });
++			g.touch.CenterPoint({ s / 2, s / 2, 0 });
++		}
+ 		g.link.Offset({ pw / 2 - 200 * d, ph + 16 * d - 14 * d, 0 });  // "esqueci o PIN" embaixo da pílula
+ 		g.pill.Offset({ 0, 0, 0 });
+ 		g.pill.Size({ pw, ph });
+@@ -376,6 +539,7 @@ namespace
+ }
+ 
+ void MacCompBusy(bool busy);
++void MacCompVoltaDaSaida();
+ 
+ // ---------------------------------------------------------------- API para o resto do AuthUX
+ bool MacCompInit(HWND host)
+@@ -429,6 +593,10 @@ bool MacCompInit(HWND host)
+ 			g.limpo = Sprite(g.limpoS, W, H);
+ 			g.limpo.Opacity(0.f);
+ 			g.root.Children().InsertAbove(g.limpo, g.top);
++			// a folha que sobe no desbloqueio (desenhada só na hora): por cima do papel limpo, embaixo da barra e do bloco
++			g.folha = g.compositor.CreateSpriteVisual();
++			g.folha.Opacity(0.f);
++			g.root.Children().InsertAbove(g.folha, g.limpo);
+ 		}
+ 		g.root.Children().InsertAtTop(g.block);
+ 		g.black = g.compositor.CreateSpriteVisual();
+@@ -537,18 +705,25 @@ static void Rescale()
+ 	remake(g.hint, g.hintS, 400 * d, 28 * d);
+ 	remake(g.pill, g.pillS, 155 * d, 26 * d);
+ 	remake(g.link, g.linkS, 400 * d, 28 * d);
++	if (g.touch)
++		remake(g.touch, g.touchS, TouchBox(), TouchBox());
+ 	g.caret.Size({ 1.6f * d, 15 * d });
+ }
+ 
++void MacCompTouchPulso();
++
+ void MacCompLayout(RECT pillClient, bool visible)
+ {
+ 	if (!g.ok)
+ 		return;
+ 	if (!visible)  // só esconde: não refaz nada (quem esconde pode não ter a posição, ex.: na lista de usuários)
+ 	{
++		bool era = g.visible;
+ 		g.visible = false;
+ 		MacCompBusy(false);
+ 		g.block.Opacity(0.f);  // sempre: outra parte pode ter mostrado o bloco no meio tempo
++		if (era)
++			MacCompTouchPulso();  // bloco fora da tela: o pulso para
+ 		return;
+ 	}
+ 	float before = g.d;
+@@ -574,6 +749,7 @@ void MacCompLayout(RECT pillClient, bool visible)
+ 			bool MacCompBlocoEntra();  // logo depois de a tela abrir: entra com fade (definida mais abaixo)
+ 			MacCompBlocoEntra();
+ 		}
++		MacCompTouchPulso();  // o pulso do Touch ID só roda com o bloco na tela
+ 	}
+ }
+ 
+@@ -590,7 +766,8 @@ void MacCompDots(int n)
+ // ---- animações por quadro (a área segura do logon não roda as animações do compositor)
+ namespace
+ {
+-	enum Prop { BlockY, AvatarScale, HintOpacity, PillOpacity, PillScale, PillX, NameOpacity, BlackOpacity, BlockOpacity, LimpoOpacity };
++	enum Prop { BlockY, AvatarScale, HintOpacity, PillOpacity, PillScale, PillX, NameOpacity, BlackOpacity, BlockOpacity, LimpoOpacity, TouchX,
++		Subida, BarOpacity };
+ 	struct Tween { bool on; Prop prop; float from, to; DWORD start, dur; int ease; };
+ 	Tween g_tw[16] = {};
+ 	UINT_PTR g_twTimer = 0;
+@@ -603,6 +780,8 @@ namespace
+ 		{
+ 		case 1: return 1 - powf(1 - u, 4);                          // sai rápido e assenta (ease-out quart)
+ 		case 2: return u < 0.5f ? 4 * u * u * u : 1 - powf(-2 * u + 2, 3) / 2;  // in-out cúbico
++		case 3: return 1 - powf(1 - u, 3);                          // começa rápido e assenta (ease-out cúbico)
++		case 4: return (1 - cosf(u * 3.14159265f)) / 2;              // in-out seno: sai e chega devagar, sem arrancada
+ 		default: return u;
+ 		}
+ 	}
+@@ -611,7 +790,7 @@ namespace
+ 	{
+ 		switch (p)
+ 		{
+-		case BlockY: g.block.Offset({ (float)g.pillRc.left, (float)g.pillRc.top + v, 0 }); break;
++		case BlockY: if (!g.saindo) g.block.Offset({ (float)g.pillRc.left, (float)g.pillRc.top + v, 0 }); break;
+ 		case AvatarScale: g.avatar.Scale({ v, v, 1 }); break;
+ 		case HintOpacity: g.hint.Opacity(v); break;
+ 		case PillOpacity: g.pill.Opacity(v); break;
+@@ -621,6 +800,14 @@ namespace
+ 		case BlackOpacity: g.black.Opacity(v); break;
+ 		case BlockOpacity: g.block.Opacity(v); break;
+ 		case LimpoOpacity: if (g.limpo) g.limpo.Opacity(v); break;
++		case TouchX: if (g.touch) g.touch.Offset({ g.touchX0 + v, g.touchY0, 0 }); break;
++		case Subida:  // a tela sobe: folha (ou, no papel dinâmico, a camada do relógio), barra e bloco, juntos
++			if (g.folha) g.folha.Offset({ 0, v, 0 });
++			if (g.reader) g.top.Offset({ 0, v, 0 });
++			if (g.bar) g.bar.Offset({ g.subBarra.x, g.subBarra.y + v, 0 });
++			g.block.Offset({ g.subBloco.x, g.subBloco.y + v, 0 });
++			break;
++		case BarOpacity: if (g.bar) g.bar.Opacity(v); break;
+ 		}
+ 	}
+ 
+@@ -651,10 +838,21 @@ namespace
+ 		return (DWORD)(c.QuadPart * 1000 / f.QuadPart);
+ 	}
+ 	DWORD g_quadroAnt = 0, g_maiorPasso = 0, g_quadros = 0;
++	int g_subidaMarco = 0;  // quartos da subida já anotados no log (mostra até onde ela foi antes de o Windows fechar)
+ 
+-	VOID CALLBACK TweenTick(HWND, UINT, UINT_PTR, DWORD)
++	// A subida move a tela inteira: no passo do SetTimer (~64 quadros por segundo) ela anda aos trancos num monitor de
++	// 120/240 Hz. Durante a subida, uma thread espera cada quadro do DWM (DwmFlush) e avisa esta por mensagem. Se
++	// algo falhar, o timer de sempre continua movendo tudo.
++	std::atomic<bool> g_vbOn{ false }, g_vbPendente{ false };
++	HWND g_vbJanela = nullptr;
++	DWORD g_vbUltimo = 0, g_vbQuadros = 0;
++
++	VOID CALLBACK TweenTick(HWND, UINT, UINT_PTR idTimer, DWORD)
+ 	{
+ 		DWORD now = AgoraMs();
++		// os quadros do monitor estão chegando: o timer não entra no meio (o passo ficaria irregular)
++		if (idTimer && g_vbOn && g_vbUltimo && now - g_vbUltimo < 40)
++			return;
+ 		if (g_quadroAnt && now - g_quadroAnt > g_maiorPasso)
+ 			g_maiorPasso = now - g_quadroAnt;
+ 		g_quadroAnt = now;
+@@ -676,9 +874,17 @@ namespace
+ 				SetProp(t.prop, u >= 1 ? 0.f : ShakeAt(u) * t.to);
+ 			else
+ 				SetProp(t.prop, t.from + (t.to - t.from) * Ease(t.ease, u));
++			if (t.prop == Subida && (int)(u * 4) > g_subidaMarco)
++			{
++				g_subidaMarco = (std::min)(4, (int)(u * 4));
++				if (g_subidaMarco < 4 || u >= 1)
++					Log(L"saída: subida em %d%% do tempo (%lu ms, %lu quadros do monitor)", g_subidaMarco * 25, now - t.start, g_vbQuadros);
++			}
+ 			if (u >= 1)
+ 			{
+ 				t.on = false;
++				if (t.prop == Subida)
++					g_vbOn = false;
+ 				if (t.prop == BlackOpacity && t.to == 0.f)
+ 					Log(L"fade de entrada: %lu quadros em %lu ms, maior intervalo %lu ms", g_quadros, t.dur, g_maiorPasso);
+ 			}
+@@ -693,6 +899,62 @@ namespace
+ 		}
+ 	}
+ 
++	LRESULT CALLBACK VbProc(HWND h, UINT m, WPARAM w, LPARAM l)
++	{
++		if (m == WM_APP + 1)
++		{
++			g_vbPendente = false;
++			if (g_vbOn)
++			{
++				g_vbUltimo = AgoraMs();
++				++g_vbQuadros;
++				TweenTick(nullptr, 0, 0, 0);
++			}
++			return 0;
++		}
++		return DefWindowProcW(h, m, w, l);
++	}
++
++	DWORD WINAPI VbThread(void* modulo)
++	{
++		HWND h = g_vbJanela;
++		for (DWORD ini = GetTickCount(); g_vbOn && GetTickCount() - ini < 3000;)
++		{
++			if (FAILED(DwmFlush()))
++				break;
++			if (!g_vbPendente.exchange(true) && !PostMessageW(h, WM_APP + 1, 0, 0))
++				break;
++		}
++		g_vbOn = false;  // daqui em diante, só o timer
++		FreeLibraryAndExitThread((HMODULE)modulo, 0);
++	}
++
++	void QuadrosDoMonitor()
++	{
++		if (g_vbOn)
++			return;
++		if (!g_vbJanela)
++		{
++			g_vbJanela = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
++			if (!g_vbJanela)
++				return;
++			SetWindowLongPtrW(g_vbJanela, GWLP_WNDPROC, (LONG_PTR)VbProc);
++		}
++		HMODULE eu = nullptr;  // a DLL não pode sair da memória com a thread andando
++		if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&VbThread, &eu))
++			return;
++		g_vbUltimo = g_vbQuadros = 0;
++		g_vbPendente = false;
++		g_vbOn = true;
++		if (HANDLE t = CreateThread(nullptr, 0, VbThread, eu, 0, nullptr))
++			CloseHandle(t);
++		else
++		{
++			g_vbOn = false;
++			FreeLibrary(eu);
++		}
++	}
++
+ 	void Animate(Prop p, float from, float to, int delayMs, int durMs, int ease)
+ 	{
+ 		for (auto& t : g_tw)
+@@ -714,10 +976,18 @@ namespace
+ 		}
+ 	}
+ 
+-	void StopAll()
++	// para só as animações de dentro do bloco (subir, foto, dica, pílula, tremidas). As da tela continuam: a saída
++	// do preto (BlackOpacity), o papel limpo (LimpoOpacity) e o fade de entrada do bloco (BlockOpacity, a não ser
++	// que comBloco). Antes parava tudo: no Touch ID a tecla abre a pílula ~10 ms depois de o Windows refazer a
++	// lista, com o fade de entrada do bloco ainda em 0 — ele morria ali e foto, nome e pílula sumiam (o campo do
++	// Windows continuava, por isso a senha entrava às cegas). A tela também podia ficar presa no meio do preto.
++	// A saída (Subida, BarOpacity) também continua: o Windows ainda pode refazer a lista depois de aceitar a senha.
++	void StopBloco(bool comBloco)
+ 	{
+ 		for (auto& t : g_tw)
+-			t.on = false;
++			if (t.prop != BlackOpacity && t.prop != LimpoOpacity && t.prop != Subida && t.prop != BarOpacity
++				&& (comBloco || t.prop != BlockOpacity))
++				t.on = false;
+ 	}
+ }
+ 
+@@ -727,12 +997,15 @@ void MacCompReveal(bool reveal)
+ {
+ 	if (!g.ok || reveal == g.revealed)
+ 		return;
++	if (reveal)
++		MacCompVoltaDaSaida();  // o campo abriu: ele precisa estar na tela
+ 	g.revealed = reveal;
+ 	float pw = (float)(g.pillRc.right - g.pillRc.left), ph = (float)(g.pillRc.bottom - g.pillRc.top);
+ 	g.pill.CenterPoint({ pw / 2, ph / 2, 0 });
+ 	float aw = 60 * g.d;
+ 	g.avatar.CenterPoint({ aw / 2, aw / 2, 0 });
+-	StopAll();
++	// fechando com o bloco escondido (lista de usuários): o fade de entrada também para, senão reacende o bloco
++	StopBloco(!reveal && !g.visible);
+ 	if (!reveal)
+ 	{
+ 		MacCompBusy(false);
+@@ -762,12 +1035,128 @@ void MacCompShake()
+ {
+ 	if (!g.ok || !g.visible)
+ 		return;
++	MacCompVoltaDaSaida();
+ 	MacCompBusy(false);  // errou: o girador para
+ 	g.block.Opacity(1.f);
+ 	Animate(PillOpacity, g.pill.Opacity(), 1, 0, 150, 2);
+ 	Animate(PillX, 0, 14 * g.d, 0, 750, 9);
+ }
+ 
++// ---- Touch ID: ícone pulsando enquanto espera o dedo (credencial da digital, sem campo de texto)
++namespace
++{
++	// "Reduzir movimento" do Windows (Efeitos de animação desligados): sem pulso, ícone parado
++	bool MenosMovimento()
++	{
++		BOOL anima = TRUE;
++		return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anima, 0) && !anima;
++	}
++
++	// pulso suave em loop: opacidade 55% -> 100% e escala 0,96 -> 1, um ciclo a cada 1,6 s (ease-in-out pelo
++	// cosseno). 30 quadros por segundo bastam para um movimento tão lento, e sem timeBeginPeriod: este timer
++	// fica ligado o tempo todo em que a tela espera a digital.
++	VOID CALLBACK PulseTick(HWND, UINT, UINT_PTR, DWORD)
++	{
++		if (!g.touch)
++			return;
++		float t = (GetTickCount() - g.pulse0) / 1600.f;
++		float f = 0.5f - 0.5f * cosf(t * 2 * 3.14159265f);
++		g.touch.Opacity(0.55f + 0.45f * f);
++		float s = 0.96f + 0.04f * f;
++		g.touch.Scale({ s, s, 1 });
++	}
++}
++
++// liga/desliga o pulso conforme o estado (modo Touch ID, bloco na tela, cor, Reduzir movimento)
++void MacCompTouchPulso()
++{
++	if (!g.ok || !g.touch)
++		return;
++	bool pulsa = g.touchMode && g.visible && g.touchCor == 0 && !MenosMovimento();
++	if (!pulsa && g.pulseTimer)
++	{
++		KillTimer(nullptr, g.pulseTimer);
++		g.pulseTimer = 0;
++	}
++	if (!g.touchMode)
++	{
++		g.touch.Opacity(0.f);
++		g.touch.Scale({ 1, 1, 1 });
++		return;
++	}
++	if (!pulsa)
++	{
++		g.touch.Opacity(1.f);
++		g.touch.Scale({ 1, 1, 1 });
++		return;
++	}
++	if (!g.pulseTimer)
++	{
++		g.pulse0 = GetTickCount();
++		g.pulseTimer = SetTimer(nullptr, 0, 33, PulseTick);
++		PulseTick(nullptr, 0, 0, 0);
++	}
++}
++
++// credencial da digital escolhida (on) ou outra (off): ícone do Touch ID e a dica "Touch ID ou digite a senha"
++void MacCompTouchId(bool on)
++{
++	if (!g.ok || on == g.touchMode)
++		return;
++	g.touchMode = on;
++	g.touchCor = 0;
++	if (on && !g.touch)
++	{
++		float s = TouchBox();
++		g.touchS = NewSurface(s, s);
++		g.touch = Sprite(g.touchS, s, s);
++		g.touch.Opacity(0.f);
++		g.block.Children().InsertAtTop(g.touch);
++	}
++	RedrawStatic();  // a dica muda (e redesenha o ícone)
++	Place();
++	MacCompTouchPulso();
++}
++
++// o Windows avisou como foi a leitura da digital (BioFeedbackState): 4 = aceita, 1 = não reconhecida
++void MacCompTouchFeedback(int estado)
++{
++	if (!g.ok || !g.touchMode || !g.touch)
++		return;
++	if (estado == 4)
++	{
++		g.touchCor = 1;  // acende em azul e fica (a saída de desbloqueio leva o bloco junto)
++		RedrawTouch();
++		MacCompTouchPulso();
++	}
++	else if (estado == 1)
++	{
++		g.touchCor = 2;  // vermelho e treme como o campo de senha (520 ms), depois volta ao pulso
++		RedrawTouch();
++		MacCompTouchPulso();
++		Animate(TouchX, 0, 10 * g.d, 0, 520, 9);
++		SetTimer(nullptr, 0, 900, [](HWND, UINT, UINT_PTR id, DWORD) {
++			KillTimer(nullptr, id);
++			if (g.touchCor == 2)
++			{
++				g.touchCor = 0;
++				RedrawTouch();
++				MacCompTouchPulso();
++			}
++		});
++	}
++}
++
++// o clique caiu no ícone do Touch ID ou na dica embaixo dele? (coordenadas da janela)
++bool MacCompTouchHit(POINT pt)
++{
++	if (!g.ok || !g.touchMode || !g.visible || g.revealed)
++		return false;
++	float d = g.d;
++	float cx = (g.pillRc.left + g.pillRc.right) / 2.f, top = g.pillRc.top + g.lift;  // bloco fechado
++	return fabsf(pt.x - cx) < 100 * d && pt.y > top - 8 * d && pt.y < top + 50 * d;
++}
++
+ // girador da Apple: 12 raios, o mais forte gira um passo a cada 83 ms (uma volta por segundo)
+ namespace
+ {
+@@ -901,11 +1290,14 @@ void MacCompBar(int mask, RECT options)
+ 	if (!g.bar)
+ 	{
+ 		g.bar = g.compositor.CreateSpriteVisual();
+-		g.root.Children().InsertAbove(g.bar, g.top);  // em cima do fundo/relógio, embaixo do bloco e do preto
++		// em cima do fundo/relógio, embaixo do bloco e do preto. Também em cima da folha da saída, que leva a barra junto
++		// quando sobe (e do papel limpo: no dissolver a barra some com o próprio fade, BarOpacity)
++		g.root.Children().InsertAbove(g.bar, g.folha ? (wuc::Visual)g.folha : (wuc::Visual)g.top);
+ 	}
+ 	if (!(mask & 1))
+ 	{
+ 		g.bar.Opacity(0.f);
++		g.barraAntes = 0.f;
+ 		return;
+ 	}
+ 	float d = g.d, box = 32 * d;
+@@ -948,10 +1340,12 @@ void MacCompBar(int mask, RECT options)
+ 	g.bar.Offset({ cx - box / 2, cy - box / 2, 0 });
+ 	Draw(g.barS, [&](ID2D1DeviceContext* dc) {
+ 		// person.2 (SF Symbols, de dentro da SF Pro), no tamanho dos ícones ao lado
+-		Text(dc, L"\xDBC0\xDE6B", L"SF Pro", 13 * d, DWRITE_FONT_WEIGHT_REGULAR, box / 2, box / 2, 0.95f, box);
++		Text(dc, L"\xDBC0\xDE6B", MAC_SIMBOLOS, 13 * d, DWRITE_FONT_WEIGHT_REGULAR, box / 2, box / 2, 0.95f, box);
+ 	});
+ 	g.barHit[0] = { (LONG)(cx - 14 * d), (LONG)(cy - 14 * d), (LONG)(cx + 14 * d), (LONG)(cy + 14 * d) };
+-	g.bar.Opacity(1.f);
++	g.bar.Opacity(g.saiu ? 0.f : 1.f);  // já na saída: só aparece se a tela voltar
++	g.subBarra = g.bar.Offset();
++	g.barraAntes = 1.f;
+ 	Log(L"trocar usuário no canto: %d,%d (ícones do Windows em %d..%d)", (int)cx, (int)cy, (int)options.left, (int)options.right);
+ }
+ 
+@@ -1160,7 +1554,7 @@ namespace
+ 	com_ptr<IDWriteTextLayout> SecLabel(const wchar_t* s, float size, float boxW)
+ 	{
+ 		com_ptr<IDWriteTextFormat> tf;
+-		if (FAILED(g.dw->CreateTextFormat(L"SF Pro Text", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
++		if (FAILED(g.dw->CreateTextFormat(L"SF Pro Text", MacFontes(), DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
+ 			return nullptr;
+ 		tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+ 		tf->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+@@ -1209,7 +1603,7 @@ namespace
+ 			{
+ 				br->SetColor(D2D1::ColorF(0.62f, 0.62f, 0.66f, 1));
+ 				dc->FillEllipse(D2D1::Ellipse({ k.cx, k.avY }, k.avR, k.avR), br.get());
+-				Text(dc, L"\xDBC0\xDE6A", L"SF Pro", k.avR * 0.95f, DWRITE_FONT_WEIGHT_REGULAR, k.cx, k.avY + 2 * d, 0.95f, 4 * k.avR);  // person.fill
++				Text(dc, L"\xDBC0\xDE6A", MAC_SIMBOLOS, k.avR * 0.95f, DWRITE_FONT_WEIGHT_REGULAR, k.cx, k.avY + 2 * d, 0.95f, 4 * k.avR);  // person.fill
+ 			}
+ 			if (!sec.name.empty())
+ 				Text(dc, sec.name.c_str(), L"SF Pro Text", 15 * d, DWRITE_FONT_WEIGHT_BOLD, k.cx, k.nameY, 1.f, 600 * d);
+@@ -1227,7 +1621,7 @@ namespace
+ 				dc->FillEllipse(D2D1::Ellipse({ x, k.rowY }, k.r, k.r), br.get());
+ 				br->SetColor(D2D1::ColorF(1, 1, 1, hot ? 0.45f : 0.20f));
+ 				dc->DrawEllipse(D2D1::Ellipse({ x, k.rowY }, k.r - 0.5f, k.r - 0.5f), br.get(), 1.f);
+-				Text(dc, sec.glyph[i].c_str(), L"SF Pro", 21 * d, DWRITE_FONT_WEIGHT_REGULAR, x, k.rowY, 1.f, 4 * k.r);
++				Text(dc, sec.glyph[i].c_str(), MAC_SIMBOLOS, 21 * d, DWRITE_FONT_WEIGHT_REGULAR, x, k.rowY, 1.f, 4 * k.r);
+ 				if (auto l = SecLabel(g.menuItems[i].c_str(), 12 * d, k.step - 10 * d))
+ 				{
+ 					br->SetColor(D2D1::ColorF(0, 0, 0, 0.25f));
+@@ -1345,7 +1739,7 @@ namespace
+ 	com_ptr<IDWriteTextLayout> WrapLayout(const wchar_t* s, float size, DWRITE_FONT_WEIGHT wt, float boxW)
+ 	{
+ 		com_ptr<IDWriteTextFormat> tf;
+-		if (FAILED(g.dw->CreateTextFormat(L"SF Pro Text", nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
++		if (FAILED(g.dw->CreateTextFormat(L"SF Pro Text", MacFontes(), wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
+ 			return nullptr;
+ 		tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+ 		tf->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+@@ -1389,7 +1783,7 @@ void MacCompAlert(const wchar_t* title, const wchar_t* msg, const wchar_t* cance
+ 		br->SetColor(D2D1::ColorF(1, 1, 1, 0.16f));
+ 		dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sh + 0.5f, sh + 0.5f, sh + W - 0.5f, sh + H - 0.5f), r - 0.5f, r - 0.5f), br.get(), 1.f);
+ 		// exclamationmark.triangle.fill em amarelo do Mac
+-		if (auto li = Layout(L"\xDBC0\xDDFF", L"SF Pro", 36 * d, DWRITE_FONT_WEIGHT_REGULAR, W))
++		if (auto li = Layout(L"\xDBC0\xDDFF", MAC_SIMBOLOS, 36 * d, DWRITE_FONT_WEIGHT_REGULAR, W))
+ 		{
+ 			DWRITE_TEXT_METRICS m{};
+ 			li->GetMetrics(&m);
+@@ -1651,20 +2045,134 @@ void MacCompLimpo(const BYTE* pbgra, int w, int h)
+ 		dc->CreateBitmap(D2D1::SizeU(w, h), pbgra, w * 4,
+ 			D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), bmp.put());
+ 		if (bmp)
++		{
+ 			dc->DrawBitmap(bmp.get());
++			g.limpoOk = true;
++		}
+ 	});
+ 	g.limpo.Opacity(0.f);
+ }
+ 
+-// saída do desbloqueio, como no macOS 27 (medido quadro a quadro num vídeo de um MacBook): aceita a senha, o
+-// bloco do usuário some na hora (~0,1 s) e o relógio, a data e o canto se dissolvem em ~0,45 s
+-void MacCompSaida()
++// até quando a resposta ao Windows espera a tela subir (GetTickCount64; 0 = não espera). Lido de outra thread
++static std::atomic<ULONGLONG> g_saidaSegura{ 0 };
++
++// quantos ms ainda faltam para a tela terminar de subir (logonviewmanager.cpp, depois de a senha ser aceita)
++DWORD MacCompSaidaFalta()
+ {
+-	if (!g.ok)
++	ULONGLONG ate = g_saidaSegura, agora = GetTickCount64();
++	return ate > agora ? (DWORD)(std::min)(ate - agora, (ULONGLONG)1000) : 0;
++}
++
++// desfaz a saída: o Windows mostrou a tela de novo no mesmo processo (tela nova, lista, campo aberto, senha
++// errada). Sem isto o bloco e o campo ficariam fora da tela, e a pessoa digitaria às cegas
++void MacCompVoltaDaSaida()
++{
++	if (!g.ok || !g.saiu)
+ 		return;
+-	Log(L"saída: bloco some, relógio e data se dissolvem");
+-	Animate(BlockOpacity, g.block.Opacity(), 0.f, 0, 110, 0);
+-	Animate(LimpoOpacity, 0.f, 1.f, 60, 450, 2);
++	for (auto& t : g_tw)
++		if (t.prop == Subida || t.prop == BarOpacity || t.prop == LimpoOpacity || t.prop == BlockOpacity)
++			t.on = false;
++	Log(L"saída desfeita: a tela voltou");
++	g_saidaSegura = 0;
++	g_vbOn = false;
++	g.saiu = g.saindo = false;
++	g.limpo.Opacity(0.f);
++	g.folha.Opacity(0.f);
++	g.folha.Offset({ 0, 0, 0 });
++	g.folha.Brush(nullptr);  // a imagem da tela inteira não fica guardada na placa
++	g.folhaS = nullptr;
++	g.top.Offset({ 0, 0, 0 });
++	if (g.bar)
++	{
++		g.bar.Offset(g.subBarra);
++		g.bar.Opacity(g.barraAntes);
++	}
++	Place();
++	g.block.Opacity(g.visible ? 1.f : 0.f);
++}
++
++// desenha a folha: a tela de bloqueio e, embaixo dela, uma sombra curta (a folha passa por cima do mesmo papel, e
++// sem a sombra a borda não aparece)
++static bool DesenhaFolha(const BYTE* pbgra, int w, int h, float sombra)
++{
++	bool ok = false;
++	try
++	{
++		g.folhaS = NewSurface((float)w, (float)h + sombra);
++		Draw(g.folhaS, [&](ID2D1DeviceContext* dc) {
++			com_ptr<ID2D1Bitmap> bmp;
++			dc->CreateBitmap(D2D1::SizeU(w, h), pbgra, w * 4,
++				D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), bmp.put());
++			if (!bmp)
++				return;
++			dc->DrawBitmap(bmp.get());
++			ok = true;
++			D2D1_GRADIENT_STOP gs[] = { { 0.f, D2D1::ColorF(0, 0, 0, 0.28f) }, { 1.f, D2D1::ColorF(0, 0, 0, 0.f) } };
++			com_ptr<ID2D1GradientStopCollection> stops;
++			com_ptr<ID2D1LinearGradientBrush> gb;
++			if (SUCCEEDED(dc->CreateGradientStopCollection(gs, 2, stops.put()))
++				&& SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({ 0, (float)h }, { 0, (float)h + sombra }), stops.get(), gb.put())))
++				dc->FillRectangle(D2D1::RectF(0, (float)h, (float)w, (float)h + sombra), gb.get());
++		});
++		if (ok)
++		{
++			g.folha.Brush(g.compositor.CreateSurfaceBrush(g.folhaS));
++			g.folha.Size({ (float)w, (float)h + sombra });
++			g.folha.Offset({ 0, 0, 0 });
++		}
++	}
++	catch (winrt::hresult_error const& e)
++	{
++		Log(L"saída: a folha falhou (0x%08X)", (unsigned)e.code());
++		ok = false;
++	}
++	return ok;
++}
++
++// saída do desbloqueio (o Windows já aceitou a senha ou a digital: ReportResult com sucesso; aqui é só desenho).
++// A tela SOBE, em vez de só sumir: a tela de bloqueio inteira (pbgra: papel, relógio, data, energia; linhas de
++// cima para baixo, 4 bytes por ponto) vira uma folha que sobe com a barra e o bloco do usuário, e embaixo fica o
++// papel limpo. A área de trabalho não pode aparecer embaixo: o LogonUI fica na área segura do Windows, que não a
++// enxerga. Papel dinâmico: o vídeo fica e sobem o relógio, a barra e o bloco. Sem a
++// imagem, fica o dissolver do macOS 27. Não segue a opção de animações do Windows, como a entrada e a pílula.
++void MacCompSaida(const BYTE* pbgra, int w, int h)
++{
++	if (!g.ok || g.saiu)
++		return;
++	RECT rc = {};
++	GetClientRect(g.host, &rc);
++	bool video = (bool)g.reader;
++	float sombra = video ? 0.f : 28 * g.d;
++	// a imagem tem de ser do tamanho da janela: senão a tela daria um pulo ao virar folha
++	bool sobe = rc.bottom > 0
++		&& (video || (g.limpoOk && pbgra && w == rc.right && h == rc.bottom && DesenhaFolha(pbgra, w, h, sombra)));
++	g.saiu = true;
++	g.subBarra = g.bar ? g.bar.Offset() : wfn::float3{};
++	g.barraAntes = g.bar ? g.bar.Opacity() : 1.f;
++	if (!sobe)
++	{
++		Log(L"saída: bloco some, relógio e data se dissolvem");
++		Animate(BlockOpacity, g.block.Opacity(), 0.f, 0, 110, 0);
++		Animate(LimpoOpacity, 0.f, 1.f, 60, 450, 2);
++		if (g.bar)
++			Animate(BarOpacity, g.barraAntes, 0.f, 60, 450, 2);  // ela fica por cima do papel limpo
++		return;
++	}
++	Log(L"saída: a tela sobe (%s)", video ? L"papel dinâmico" : L"folha");
++	g.subBloco = g.block.Offset();
++	g.saindo = true;
++	if (!video)
++	{
++		g.folha.Opacity(1.f);  // igual ao que a janela já mostra: nada muda na tela até ela andar
++		g.limpo.Opacity(1.f);
++	}
++	// O Windows fecha a tela ~150 ms depois de receber a resposta do ReportResult, e só o começo da subida aparecia.
++	// Agora a resposta espera (MacCompSaidaFalta) até perto do fim; o resto da subida cabe nesses ~150 ms.
++	const int dura = 900, segura = 750;
++	g_subidaMarco = 0;
++	QuadrosDoMonitor();
++	Animate(Subida, 0.f, -((float)rc.bottom + sombra), 0, dura, 4);
++	g_saidaSegura = GetTickCount64() + segura;
+ }
+ 
+ // camada com relógio, data e ícones (fundo transparente, pré-multiplicado) por cima do vídeo
+@@ -1751,8 +2259,8 @@ void MacCompOcupado()
+ bool MacCompEntrando()
+ {
+ 	for (auto& t : g_tw)
+-		if (t.on && t.prop == BlackOpacity && t.to == 0.f)
+-			return true;
++		if (t.on && ((t.prop == BlackOpacity && t.to == 0.f) || t.prop == Subida || (g.saiu && t.prop == LimpoOpacity)))
++			return true;  // (na saída também: o Windows pede o fundo ~50 ms depois de aceitar, e a subida travava 140 ms)
+ 	return false;
+ }
+ 
+@@ -1811,6 +2319,7 @@ void MacCompFadeBlack(bool on)
+ 		Animate(BlackOpacity, g.black.Opacity(), 1.f, 0, 700, 2);
+ 		return;
+ 	}
++	MacCompVoltaDaSaida();
+ 	g.wantIn = true;
+ 	if (g.black.Opacity() > 0.5f)
+ 		MacCompOcupado();  // tela entrando: o Windows costuma refazer a lista logo em seguida, espera assentar
+diff --git a/shell/auth/authux/consolelogon/lib/macfontes.h b/shell/auth/authux/consolelogon/lib/macfontes.h
+new file mode 100644
+index 0000000..f2fb0ae
+--- /dev/null
++++ b/shell/auth/authux/consolelogon/lib/macfontes.h
+@@ -0,0 +1,154 @@
++﻿#pragma once
++// estilo Mac: as fontes SF da tela de bloqueio. O LogonUI roda como SYSTEM e não vê as fontes instaladas só no
++// usuário (%LOCALAPPDATA%\Microsoft\Windows\Fonts, que é como o WacOS instala as SF): o texto caía na Segoe UI e
++// os SF Symbols (área privada U+100000, de dentro da SF Pro) viravam quadrados brancos. O instalar.ps1 copia as SF
++// usadas aqui para %SystemRoot%\Web\Screen\macOS\fontes; esta coleção junta essa pasta às fontes do sistema.
++// Sem a pasta, ou se algo falhar, devolve nullptr: o DirectWrite usa a coleção do sistema, como antes.
++// Só desenho: nada aqui participa da senha ou da digital.
++#include <windows.h>
++#include <dwrite_3.h>
++#pragma comment(lib, "dwrite.lib")
++
++// família dos SF Symbols: a SF Pro Text traz os mesmos glifos da SF Pro (que o WacOS não instala) e é a que vai
++// para a pasta acima
++#define MAC_SIMBOLOS L"SF Pro Text"
++
++inline IDWriteFontCollection* MacFontesCriar()
++{
++	wchar_t pasta[MAX_PATH];
++	UINT n = GetWindowsDirectoryW(pasta, MAX_PATH);
++	if (!n || n > MAX_PATH - 40)
++		return nullptr;
++	wcscat_s(pasta, L"\\Web\\Screen\\macOS\\fontes\\");
++	IDWriteFactory5* f = nullptr;
++	if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), (IUnknown**)&f)))
++		return nullptr;
++	IDWriteFontCollection1* col = nullptr;
++	IDWriteFontSetBuilder1* b = nullptr;
++	if (SUCCEEDED(f->CreateFontSetBuilder(&b)))
++	{
++		int achadas = 0;
++		wchar_t filtro[MAX_PATH];
++		swprintf_s(filtro, L"%s*.otf", pasta);
++		WIN32_FIND_DATAW fd;
++		HANDLE h = FindFirstFileW(filtro, &fd);
++		if (h != INVALID_HANDLE_VALUE)
++		{
++			do
++			{
++				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
++					continue;
++				wchar_t arq[MAX_PATH];
++				if (swprintf_s(arq, L"%s%s", pasta, fd.cFileName) <= 0)
++					continue;
++				IDWriteFontFile* ff = nullptr;
++				if (SUCCEEDED(f->CreateFontFileReference(arq, nullptr, &ff)))
++				{
++					if (SUCCEEDED(b->AddFontFile(ff)))
++						++achadas;
++					ff->Release();
++				}
++				// o campo de senha nativo (restrictededit.cpp) desenha a dica pelo GDI: só este processo vê
++				AddFontResourceExW(arq, FR_PRIVATE, nullptr);
++			} while (FindNextFileW(h, &fd));
++			FindClose(h);
++		}
++		IDWriteFontSet* sys = nullptr;
++		if (achadas && SUCCEEDED(f->GetSystemFontSet(&sys)))
++		{
++			b->AddFontSet(sys);
++			IDWriteFontSet* set = nullptr;
++			if (SUCCEEDED(b->CreateFontSet(&set)))
++			{
++				if (FAILED(f->CreateFontCollectionFromFontSet(set, &col)))
++					col = nullptr;
++				set->Release();
++			}
++			sys->Release();
++		}
++		b->Release();
++	}
++	f->Release();
++	return col;  // fica viva o processo todo (uma só, criada na primeira vez)
++}
++
++// a coleção das SF (ou nullptr = a do sistema). Criada uma vez só (estático local: seguro entre threads)
++inline IDWriteFontCollection* MacFontes()
++{
++	static IDWriteFontCollection* c = MacFontesCriar();
++	return c;
++}
++
++// a família existe na coleção usada para desenhar? Sem a SF, um SF Symbol vira quadrado (ver MacTrocaSimbolo)
++inline bool MacTemFamilia(const wchar_t* familia)
++{
++	IDWriteFontCollection* c = MacFontes();
++	IDWriteFontCollection* sys = nullptr;
++	if (!c)
++	{
++		IDWriteFactory* f = nullptr;
++		if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&f)))
++			return false;
++		f->GetSystemFontCollection(&sys);
++		f->Release();
++		c = sys;
++	}
++	UINT32 i = 0;
++	BOOL tem = FALSE;
++	if (c)
++		c->FindFamilyName(familia, &i, &tem);
++	if (sys)
++		sys->Release();
++	return tem != FALSE;
++}
++
++// o texto é um SF Symbol (área privada do plano 16: par de substitutos com o alto em DBC0..DBFF)
++inline bool MacEhSimbolo(const wchar_t* s)
++{
++	return s && s[0] >= 0xDBC0 && s[0] <= 0xDBFF;
++}
++
++// o símbolo pode ser desenhado (a família dos símbolos está à mão). Conferido uma vez só
++inline bool MacSimbolosOk()
++{
++	static bool ok = MacTemFamilia(MAC_SIMBOLOS);
++	return ok;
++}
++
++// a fonte de ícones do próprio Windows, para o PC sem nenhuma SF (issue #18): todos os usuários a veem, o SYSTEM
++// também. As duas usam os mesmos códigos. nullptr = nem ela existe
++inline const wchar_t* MacFonteReserva()
++{
++	static const wchar_t* f = MacTemFamilia(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons"
++		: MacTemFamilia(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : nullptr;
++	return f;
++}
++
++// antes de desenhar: um SF Symbol sem a SF à mão vira o ícone parecido do Windows. false = não há com que desenhar
++// (melhor nada do que um quadrado branco). O que não é símbolo passa como está
++inline bool MacTrocaSimbolo(const wchar_t*& s, const wchar_t*& familia)
++{
++	if (!MacEhSimbolo(s) || MacSimbolosOk())
++		return true;
++	static const struct { const wchar_t* sf; const wchar_t* win; } troca[] = {
++		{ L"\xDBC0\xDC7C", L"\xEA3A" },  // arrow.right.circle: só o círculo (a seta é desenhada por cima, maccomp.cpp)
++		{ L"\xDBC0\xDE6B", L"\xE716" },  // person.2
++		{ L"\xDBC0\xDE6C", L"\xE716" },  // person.2.fill
++		{ L"\xDBC0\xDE6A", L"\xEA8C" },  // person.fill
++		{ L"\xDBC0\xDDF3", L"\xE765" },  // keyboard
++		{ L"\xDBC0\xDDFF", L"\xE814" },  // exclamationmark.triangle.fill
++		{ L"\xDBC0\xDFA1", L"\xE72E" },  // lock.fill
++		{ L"\xDBC3\xDEF5", L"\xF3B1" },  // encerrar sessão
++		{ L"\xDBC1\xDFD6", L"\xE8D7" },  // chave
++		{ L"\xDBC1\xDC8A", L"\xE711" },  // forçar encerrar
++	};
++	if (MacFonteReserva())
++		for (auto& t : troca)
++			if (wcscmp(s, t.sf) == 0)
++			{
++				s = t.win;
++				familia = MacFonteReserva();
++				return true;
++			}
++	return false;
++}
+diff --git a/shell/auth/authux/consolelogon/lib/macfundo.h b/shell/auth/authux/consolelogon/lib/macfundo.h
+index 0e1a9c1..d308391 100644
+--- a/shell/auth/authux/consolelogon/lib/macfundo.h
++++ b/shell/auth/authux/consolelogon/lib/macfundo.h
+@@ -9,6 +9,7 @@
+ #include <stdio.h>
+ #include <wchar.h>
+ #include "macidioma.h"
++#include "macfontes.h"  // as SF de %SystemRoot%\Web\Screen\macOS\fontes (o SYSTEM não vê as do usuário)
+ #pragma comment(lib, "d2d1.lib")
+ #pragma comment(lib, "dwrite.lib")
+ #pragma comment(lib, "windowscodecs.lib")
+@@ -74,8 +75,10 @@ static const wchar_t* MacInputName()
+ 
+ static IDWriteTextLayout* MacLayout(IDWriteFactory* dw, const wchar_t* s, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float boxW)
+ {
++	if (!MacTrocaSimbolo(s, family))
++		return nullptr;
+ 	IDWriteTextFormat* tf = nullptr;
+-	if (FAILED(dw->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), &tf)))
++	if (FAILED(dw->CreateTextFormat(family, MacFontes(), weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), &tf)))
+ 		return nullptr;
+ 	tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+ 	tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+@@ -383,7 +386,7 @@ static HBITMAP MacComposeBackground(HBITMAP wallpaper, int W, int H, const RECT*
+ 			UINT dpi = GetDpiForSystem();
+ 			float d = (dpi ? dpi : 96) / 96.f;
+ 			float cy = 18 * d, gx = W - 122 * d;
+-			if (auto* l = MacLayout(dw, L"\xDBC0\xDDF3", L"SF Pro", 13 * d, DWRITE_FONT_WEIGHT_NORMAL, 60 * d))  // keyboard (SF Symbols)
++			if (auto* l = MacLayout(dw, L"\xDBC0\xDDF3", MAC_SIMBOLOS, 13 * d, DWRITE_FONT_WEIGHT_NORMAL, 60 * d))  // keyboard (SF Symbols)
+ 			{
+ 				MacDrawInkCentered(dc, l, gx, cy, br);
+ 				l->Release();
+diff --git a/shell/auth/authux/consolelogon/lib/macidioma.h b/shell/auth/authux/consolelogon/lib/macidioma.h
+index b88c753..d9c4922 100644
+--- a/shell/auth/authux/consolelogon/lib/macidioma.h
++++ b/shell/auth/authux/consolelogon/lib/macidioma.h
+@@ -14,6 +14,7 @@ enum MacTexto
+ 	MT_Cancelar, MT_OutrasPessoas, MT_PerderReiniciar, MT_PerderDesligar,
+ 	MT_BloquearTela, MT_TrocarUsuario, MT_EncerrarSessao, MT_AlterarSenha, MT_ForcarEncerrarApps, MT_ForcarEncerrar,
+ 	MT_Bloqueado, MT_Conectado, MT_Desconectado, MT_SegurancaWindows, MT_Usuario,
++	MT_TouchIdOuSenha,
+ 	MT_Total
+ };
+ 
+@@ -183,6 +184,11 @@ inline const wchar_t* MacTxt(MacTexto t)
+ 		// MT_Usuario (credencial sem nome)
+ 		{ L"Usuário", L"User", L"Benutzer", L"Usuario", L"Utilisateur", L"Utente", L"ユーザ", L"사용자", L"Użytkownik",
+ 		  L"Пользователь", L"Kullanıcı", L"Người dùng", L"用户" },
++		// MT_TouchIdOuSenha (dica embaixo do Touch ID, com a digital cadastrada)
++		{ L"Touch ID ou digite a senha", L"Touch ID or Enter Password", L"Touch ID oder Passwort eingeben",
++		  L"Touch ID o introduce la contraseña", L"Touch ID ou saisir le mot de passe", L"Touch ID o inserisci la password",
++		  L"Touch ID またはパスワードを入力", L"Touch ID 또는 암호 입력", L"Touch ID lub wprowadź hasło",
++		  L"Touch ID или введите пароль", L"Touch ID veya parolayı girin", L"Touch ID hoặc nhập mật khẩu", L"触控 ID 或输入密码" },
+ 	};
+ 	return k[t][MacIdioma()];
+ }
+diff --git a/shell/auth/authux/consolelogon/lib/macoverlay.inl b/shell/auth/authux/consolelogon/lib/macoverlay.inl
+index 5beec62..6462bab 100644
+--- a/shell/auth/authux/consolelogon/lib/macoverlay.inl
++++ b/shell/auth/authux/consolelogon/lib/macoverlay.inl
+@@ -321,7 +321,10 @@ void MacOverlayDraw()
+ 	static bool locked = false;
+ 	static DWORD lockShownAt = 0;
+ 	static HBITMAP lastBg = nullptr;
+-	if (!edit || !IsWindowVisible(fh))
++	// Touch ID (credencial da digital): não há campo, mas o bloco fica (foto, nome, ícone e dica), na posição
++	// fechada. Antes ele sumia 1,5 s depois de a tela abrir, por falta de campo.
++	bool touch = !edit && g_macTouchId;
++	if ((!edit && !touch) || !IsWindowVisible(fh))
+ 	{
+ 		// enviando o PIN ou o Windows recriando o campo (no PIN errado): o bloco do Mac fica parado; só some
+ 		// se o campo não voltar em 1,5 s (outra tela) — antes ele sumia por alguns quadros e "pulava"
+@@ -366,7 +369,8 @@ void MacOverlayDraw()
+ 		MacCompGlassFor(pill);
+ 	}
+ 	MacCompLayout(pill, true);
+-	MacCompDots(GetWindowTextLengthW(edit));
++	if (edit)
++		MacCompDots(GetWindowTextLengthW(edit));
+ }
+ 
+ static void MacOverlayDrawLayered()
+@@ -529,6 +533,17 @@ static VOID CALLBACK MacOverlayTick(HWND, UINT, UINT_PTR, DWORD)
+ 	if (edit && !g_macRevealed && !g_macStatus && !MacListaAberta() && GetTickCount() - g_macShownAt > 1300)
+ 		MacReveal(L"sempre aberta");
+ 	int len = edit ? GetWindowTextLengthW(edit) : -1;
++	// Touch ID: o campo de senha aberto a partir da digital, vazio e 5 s sem tecla, volta para a digital
++	if (len == 0 && g_macVeioDoTouch && g_macTemBio && !g_macTouchId && !g_macPendente && g_macRevealed && !g_macStatus &&
++		!MacListaAberta() && !MacCompAlertOpen() && !MacCompMenuOpen())
++	{
++		DWORD agora = GetTickCount();
++		DWORD calado = agora - g_macUltimaTecla;
++		if (g_macLastFail && agora - g_macLastFail < calado)
++			calado = agora - g_macLastFail;  // depois de errar a senha, conta a partir do erro
++		if (calado > 5000)
++			MacVoltaTouchId(L"5 s com o campo vazio");
++	}
+ 	// lista de usuários na tela (Trocar Usuário na tela de logon): o campo do usuário que estava aberto continua
+ 	// lá, igual, então nada abaixo mudaria — esconde o bloco aqui mesmo, a cada 200 ms
+ 	static bool lastList = false;
+diff --git a/shell/auth/authux/consolelogon/lib/restrictededit.cpp b/shell/auth/authux/consolelogon/lib/restrictededit.cpp
+index fb13075..a87de2c 100644
+--- a/shell/auth/authux/consolelogon/lib/restrictededit.cpp
++++ b/shell/auth/authux/consolelogon/lib/restrictededit.cpp
+@@ -196,6 +196,17 @@ LRESULT CDUIRestrictedEdit::_sSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam,
+ 	}
+ 	if (uMsg == WM_WINDOWPOSCHANGED || uMsg == WM_SHOWWINDOW)
+ 		MacEditChanged();
++	// senha sem Enter (logonframe.cpp): o Enter automático só passa se o campo ainda estiver como quando foi pedido
++	if ((uMsg == WM_CHAR || uMsg == WM_KEYDOWN) && wParam == VK_RETURN)
++	{
++		bool automatico = uMsg == WM_CHAR && lParam == MAC_ENTER_AUTO;
++		if (automatico ? !MacEnvioPode(hWnd) : MacEnvioEnterSobrando(hWnd))
++			return 0;
++		if (automatico)
++			lParam = 1;
++		if (uMsg == WM_CHAR && !MacEnvioRegistra(hWnd, automatico))
++			return 0;
++	}
+ 	if (uMsg == WM_CHAR || uMsg == WM_LBUTTONDOWN ||
+ 		(uMsg == WM_KEYDOWN && wParam != VK_LWIN && wParam != VK_RWIN && wParam != VK_SHIFT && wParam != VK_CONTROL && wParam != VK_MENU))
+ 	{
+@@ -231,6 +242,8 @@ LRESULT CDUIRestrictedEdit::_sSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam,
+ 		int len = GetWindowTextLengthW(hWnd);
+ 		if (s != e || (int)e != len)
+ 			DefSubclassProc(hWnd, EM_SETSEL, len, len);
++		if (uMsg == WM_CHAR && wParam >= 0x20 && wParam != 0x7F)
++			MacEnvioDigitou(hWnd);
+ 		return r;
+ 	}
+ 	if (uMsg == WM_SETFOCUS)
+diff --git a/shell/auth/authux/consolelogon/lib/usertileelement.cpp b/shell/auth/authux/consolelogon/lib/usertileelement.cpp
+index 5b20f74..f6fd7e7 100644
+--- a/shell/auth/authux/consolelogon/lib/usertileelement.cpp
++++ b/shell/auth/authux/consolelogon/lib/usertileelement.cpp
+@@ -268,7 +268,10 @@ void CDUIUserTileElement::OnEvent(DirectUI::Event* pEvent)
+ 	if (pEvent->peTarget == m_submitButton && pEvent->uidType == DirectUI::Button::Click() && pEvent->nStage == DirectUI::GMF_BUBBLED)
+ 	{
+ 		if (m_dataSourceCredential.Get())
++		{
++			MacEnvioRegistra(nullptr, false);  // a seta vale como o Enter
+ 			LOG_IF_FAILED(m_dataSourceCredential->Submit());
++		}
+ 		else
+ 		{
+ 			LOG_HR_MSG(E_FAIL,"m_dataSourceCredential is null");
