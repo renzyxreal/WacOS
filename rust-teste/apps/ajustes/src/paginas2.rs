@@ -607,6 +607,7 @@ pub fn ilha_dinamica() -> Page {
     let mut ilha = vec![toggle("Ilha Dinâmica", is1("ilha", "0"), flag_set_rb("ilha"), "Mostra no topo da tela a música tocando, timers, notificações, downloads, o volume e uma estante de arquivos. Passe o ponteiro sobre ela para abrir.")];
     let on = setting("ilha", "0") == "1";
     if on {
+        ilha.push(toggle("Mostrar em jogos em tela cheia", is1("ilha_em_jogos", "0"), flag_set("ilha_em_jogos"), "Em tela cheia exclusiva, a ilha fica oculta para manter o foco no jogo."));
         // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
         ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
             "ilha" => 1,

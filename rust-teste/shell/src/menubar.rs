@@ -3876,7 +3876,8 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
     }
     let mut rev = false;
     unsafe {
-        if on && !mon.0.is_null() && !bloqueio::active() && shell::setting("barra_tela_cheia", "1") == "1" {
+        if on && !mon.0.is_null() && !bloqueio::active() && !crate::jogo::fullscreen_game(janela) && shell::setting("barra_tela_cheia", "1") == "1" {
+            let d3d = SHQueryUserNotificationState().map(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
             // o app em tela cheia, mesmo com o foco em outro monitor (issue #126)
             rev = !janela_de_jogo(if janela.0.is_null() { GetForegroundWindow() } else { janela });
         }
@@ -3892,18 +3893,23 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
         if rev || !s().max_mon.0.is_null() {
             SetTimer(s().bar, 2, 50, None);
         }
-        let alheias = shell::alheias_no_topo(); // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
+        let mut alheias = None; // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
         for b in todas() {
             let hide = escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
             if hide == !IsWindowVisible(b).as_bool() {
                 continue;
+            }
+            if !hide {
+                alheias.get_or_insert_with(shell::alheias_no_topo);
             }
             let _ = ShowWindow(b, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
             if !hide {
                 let _ = SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
-        shell::devolve_alheias(&alheias);
+        if let Some(alheias) = alheias {
+            shell::devolve_alheias(&alheias);
+        }
     }
 }
 pub fn height() -> i32 {
@@ -4014,6 +4020,10 @@ pub fn displays() {
             TRUE
         }
         let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut mons as *mut _ as isize));
+        // A second WM_DISPLAYCHANGE restores the desktop layout when the game exits.
+        if mons.iter().any(|(mon, _, _)| crate::jogo::temporary_resolution(*mon)) {
+            return;
+        }
         let prim = mons.iter().find(|m| m.2).map(|m| (m.0, m.1)).unwrap_or_else(|| {
             let hm = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

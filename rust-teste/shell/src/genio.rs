@@ -1558,7 +1558,7 @@ fn start(h: HWND, slot: RECT, restore: bool) {
 }
 fn wanted(h: HWND) -> bool {
     unsafe {
-        if h.0.is_null() || apps::is_shell_window(h) || GetAncestor(h, GA_ROOT) != h || crate::janelas::fora_de_tudo(h) {
+        if h.0.is_null() || apps::is_shell_window(h) || GetAncestor(h, GA_ROOT) != h || crate::janelas::fora_de_tudo(h) || crate::jogo::game_window(h) {
             return false;
         }
         let st = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
@@ -1743,7 +1743,7 @@ pub fn phase(h: HWND) -> i32 {
 }
 /// clique na miniatura do Dock: a janela sai do lugar dela (tela) e volta pelo funil
 pub fn restore(h: HWND, from_slot: RECT) -> bool {
-    if s().ov.0.is_null() || !ligado() {
+    if s().ov.0.is_null() || !ligado() || crate::jogo::game_window(h) {
         return false;
     }
     start(h, from_slot, true);

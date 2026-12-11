@@ -22,6 +22,7 @@ use crate::{apps, backdrop, cantos, log, menubar, mesa, shell};
 /// lido também por outras threads (índice)
 static ON: AtomicBool = AtomicBool::new(false);
 /// o jogo está na frente (o vidro real só sai enquanto ele estiver, issue #160)
+static GAME_PID: AtomicU32 = AtomicU32::new(0);
 static FRENTE: AtomicBool = AtomicBool::new(false);
 type PosFn = unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32);
 struct S {
@@ -42,8 +43,6 @@ fn s() -> &'static mut S {
 static AVISOS: AtomicU32 = AtomicU32::new(0);
 static DE_JANELA: AtomicU32 = AtomicU32::new(0);
 
-/// motores e bibliotecas de jogos (classe da janela principal)
-const CLASSES: &[&str] = &["UnrealWindow", "UnityWndClass", "SDL_app", "GLFW30", "Valve001", "CryENGINE", "RiotWindowClass", "LWJGL", "SFML_Window", "OgreD3D11Wnd", "TankWindowClass"];
 /// pastas de jogos das lojas
 const PATHS: &[&str] = &["\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\ea games\\", "\\electronic arts\\", "\\ubisoft game launcher\\games\\", "\\gog galaxy\\games\\", "\\rockstar games\\", "\\call of duty\\", "\\overwatch\\"];
 /// o que fica em tela cheia e não é jogo (vídeo, apresentação, navegador, os launchers: o Riot Client abre no login)
@@ -67,13 +66,22 @@ fn covers_monitor(h: HWND) -> bool {
     unsafe {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let mut r = RECT::default();
-        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() || GetWindowRect(h, &mut r).is_err() {
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() || GetClientRect(h, &mut r).is_err() {
+            return false;
+        }
+        let mut origin = POINT::default();
+        if !comum::windows::Win32::Graphics::Gdi::ClientToScreen(h, &mut origin).as_bool() {
             return false;
         }
         let m = mi.rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+        client_covers_display(origin, r, m)
     }
 }
+fn client_covers_display(origin: POINT, client: RECT, monitor: RECT) -> bool {
+    origin.x <= monitor.left && origin.y <= monitor.top
+        && origin.x + client.right >= monitor.right && origin.y + client.bottom >= monitor.bottom
+}
+
 /// a janela da frente é de um jogo? (e por quê, para o log). Só lê o nome do .exe (anti-cheat)
 fn is_game(fg: HWND, pid: u32) -> Option<(String, &'static str)> {
     if fg.0.is_null() || pid == 0 || pid == unsafe { GetCurrentProcessId() } || apps::is_shell_window(fg) {
@@ -91,6 +99,7 @@ fn is_game(fg: HWND, pid: u32) -> Option<(String, &'static str)> {
     if s().extra.iter().any(|e| exe == *e || path.contains(e.as_str())) {
         return Some((exe, "jogos.txt"));
     }
+    if crate::jogos::classe_de_jogo(&cls) {
     // o Roblox não fica em pasta de loja e a classe da janela dele (WINDOWSCLIENT) é genérica: vai pelo .exe
     if exe == "robloxplayerbeta.exe" {
         return Some((exe, "Roblox"));
@@ -102,7 +111,7 @@ fn is_game(fg: HWND, pid: u32) -> Option<(String, &'static str)> {
         return Some((exe, "pasta de jogos"));
     }
     // Direct3D em tela cheia exclusiva (o Windows sabe): jogo
-    if unsafe { SHQueryUserNotificationState() }.is_ok_and(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN) && covers_monitor(fg) {
+    if fg == unsafe { GetForegroundWindow() } && unsafe { SHQueryUserNotificationState() }.is_ok_and(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN) && covers_monitor(fg) {
         return Some((exe, "Direct3D em tela cheia"));
     }
     None
@@ -205,20 +214,31 @@ fn apply(on: bool) {
 }
 fn check(fg: HWND) {
     let st = s();
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    let known = pid != 0 && ((ativo() && pid == st.pid) || pid == GAME_PID.load(Ordering::Relaxed));
+    let detected = if known { None } else { is_game(fg, pid) };
+    let frente = known || detected.is_some();
+    GAME_PID.store(if frente { pid } else { 0 }, Ordering::Relaxed);
     if !st.enabled {
         return;
     }
+    if let Some((exe, why)) = detected {
+        st.pid = pid;
+        st.name = exe;
+        st.gone = 0;
+        log!("modo jogo: {} detectado ({why})", st.name);
+        if !ativo() {
+            apply(true);
+            return;
+        }
+    }
     if ativo() {
-        // issue #160: com o jogo aberto mas outro app (ou a mesa) na frente, o vidro real volta; o vidro comum ficava
-        // cinza no Dock e nos widgets com a mesa do WacOS no lugar da do Windows
-        let mut fp = 0u32;
-        unsafe { GetWindowThreadProcessId(fg, Some(&mut fp)) };
-        let frente = fp == st.pid;
         if frente != FRENTE.load(Ordering::Relaxed) {
             FRENTE.store(frente, Ordering::Relaxed);
             backdrop::reload();
         }
-        if has_window(st.pid) {
+        if frente || has_window(st.pid) {
             st.gone = 0;
             return;
         }
@@ -229,16 +249,7 @@ fn check(fg: HWND) {
         apply(false);
         st.pid = 0;
         st.gone = 0;
-        return;
     }
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
-    let Some((exe, why)) = is_game(fg, pid) else { return };
-    st.pid = pid;
-    st.name = exe;
-    st.gone = 0;
-    log!("modo jogo: {} detectado ({why})", st.name);
-    apply(true);
 }
 unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
     check(GetForegroundWindow());
@@ -263,9 +274,13 @@ pub fn reload() {
     let was = st.enabled;
     st.enabled = shell::setting("modo_jogo", "1") != "0";
     load_extra();
+    GAME_PID.store(0, Ordering::Relaxed);
     if was && !st.enabled && ativo() {
         apply(false);
         st.pid = 0;
+    }
+    if !shell::foto() {
+        check(unsafe { GetForegroundWindow() });
     }
 }
 pub fn foreground(h: HWND) {
@@ -338,5 +353,59 @@ pub fn na_frente() -> bool {
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    pid != 0 && pid == s().pid
+    pid != 0 && pid == GAME_PID.load(Ordering::Relaxed)
+}
+
+/// A game may switch the current display mode before its window finishes resizing.
+pub fn temporary_resolution(mon: comum::windows::Win32::Graphics::Gdi::HMONITOR) -> bool {
+    use comum::windows::core::PCWSTR;
+    use comum::windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+        if !GetMonitorInfoW(mon, &mut info.monitorInfo).as_bool() {
+            return false;
+        }
+        let device = PCWSTR(info.szDevice.as_ptr());
+        let mut desktop = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let mut current = desktop;
+        EnumDisplaySettingsW(device, ENUM_REGISTRY_SETTINGS, &mut desktop).as_bool()
+            && EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut current).as_bool()
+            && (desktop.dmPelsWidth, desktop.dmPelsHeight) != (current.dmPelsWidth, current.dmPelsHeight)
+    }
+}
+
+pub fn exclusive_display(mon: comum::windows::Win32::Graphics::Gdi::HMONITOR) -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN) || temporary_resolution(mon)
+}
+
+pub fn fullscreen_game(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid != 0 && pid == GAME_PID.load(Ordering::Relaxed)
+        && (covers_monitor(h) || exclusive_display(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }))
+}
+
+// A minimized game no longer covers a monitor. Identify it before the Dock
+// starts its restore animation, which otherwise places a window over the game.
+pub fn game_window(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (ativo() && pid != 0 && pid == s().pid) || is_game(h, pid).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_uses_the_current_monitor_bounds_and_client_origin() {
+        for (left, width, height) in [(0, 1280, 960), (0, 1920, 1080), (-1920, 1920, 1080)] {
+            let monitor = RECT { left, top: 0, right: left + width, bottom: height };
+            let client = RECT { left: 0, top: 0, right: width, bottom: height };
+            assert!(client_covers_display(POINT { x: left, y: 0 }, client, monitor));
+            assert!(!client_covers_display(POINT { x: left, y: 36 }, client, monitor));
+            assert!(!client_covers_display(POINT { x: left, y: 0 }, RECT { bottom: height - 1, ..client }, monitor));
+        }
+    }
 }

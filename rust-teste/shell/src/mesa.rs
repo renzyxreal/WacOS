@@ -3994,13 +3994,11 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LR
     DefWindowProcW(h, m, wp, l)
 }
 /// Win+D sem o Explorador: minimiza as janelas dos apps; de novo, devolve
-fn show_desktop_toggle() {
+pub(super) fn show_desktop(game: Option<HWND>) {
     let st = s();
     unsafe {
-        if !st.shown.iter().any(|h| IsWindow(*h).as_bool() && IsIconic(*h).as_bool()) {
-            st.shown.clear();
-        }
-        if !st.shown.is_empty() {
+        st.shown.retain(|h| IsWindow(*h).as_bool() && IsIconic(*h).as_bool());
+        if game.is_none() && !st.shown.is_empty() {
             // devolve de trás para a frente: a que estava na frente termina na frente
             for h in st.shown.iter().rev() {
                 if IsWindow(*h).as_bool() && IsIconic(*h).as_bool() {
@@ -4045,8 +4043,14 @@ fn show_desktop_toggle() {
             st.frente_antes = if !f.0.is_null() && !apps::is_shell_window(f) { f.0 as isize } else { 0 };
         }
         let host = if st.live || live_wallpaper_now() { focus_wallpaper_desktop() } else { HWND::default() };
-        unsafe extern "system" fn cb(h: HWND, mode: LPARAM) -> BOOL {
+        unsafe extern "system" fn cb(h: HWND, data: LPARAM) -> BOOL {
+            let (game, mode) = *(data.0 as *const (HWND, SHOW_WINDOW_CMD));
             if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || apps::is_shell_window(h) {
+                return TRUE;
+            }
+            if h == game {
+                s().shown.push(h);
+                let _ = ShowWindowAsync(h, mode);
                 return TRUE;
             }
             let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
@@ -4064,11 +4068,12 @@ fn show_desktop_toggle() {
             }
             s().shown.push(h);
             crate::genio::pause(1200); // todas de uma vez, sem o gênio (várias animações juntas travavam com Win+D repetido)
-            let _ = ShowWindowAsync(h, SHOW_WINDOW_CMD(mode.0 as i32));
+            let _ = ShowWindowAsync(h, mode);
             TRUE
         }
         let mode = if host.0.is_null() { SW_MINIMIZE } else { SW_SHOWMINNOACTIVE };
-        let _ = EnumWindows(Some(cb), LPARAM(mode.0 as isize));
+        let data = (game.unwrap_or_default(), mode);
+        let _ = EnumWindows(Some(cb), LPARAM(&data as *const _ as isize));
     }
 }
 // ================================================================== API
@@ -4276,7 +4281,7 @@ pub fn win_key(vk: u16) {
                 }
             }
         },
-        'D' => show_desktop_toggle(),
+        'D' => show_desktop(None),
         'S' => shell::abrir(Some("open"), "ms-screenclip:", "", "", SW_SHOWNORMAL), // Win+Shift+S: o recorte
         _ => {}
     }
