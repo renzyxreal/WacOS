@@ -1906,6 +1906,7 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: 
         return;
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
+        seletor::foreground(h);
         revelar::foreground(h);
         jogo::foreground(h);
     }

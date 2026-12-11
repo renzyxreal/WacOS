@@ -52,6 +52,7 @@ const PATHS: &[&str] = &["\\steamapps\\common\\", "\\epic games\\", "\\riot game
 const NOT_GAMES: &[&str] = &[
     "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe", "vlc.exe", "mpc-hc64.exe", "mpc-be64.exe", "mpv.exe", "potplayermini64.exe", "powerpnt.exe", "obs64.exe", "steam.exe", "steamwebhelper.exe",
     "epicgameslauncher.exe", "explorer.exe", "applicationframehost.exe", "riot client.exe", "riotclientux.exe", "riotclientuxrender.exe", "riotclientservices.exe", "eadesktop.exe", "ealauncher.exe", "upc.exe", "ubisoftconnect.exe",
+    "leagueclient.exe", "leagueclientux.exe", "leagueclientuxrender.exe",
     "battle.net.exe", "galaxyclient.exe", "rockstarlauncher.exe", "epicwebhelper.exe", "hoyoplay.exe",
     // o Wallpaper Engine fica em steamapps\common, mas é app de papel de parede: com a janela dele na frente o modo jogo
     // ligava e o vidro real ficava fosco (PR #262)

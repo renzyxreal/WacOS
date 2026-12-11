@@ -22,6 +22,25 @@ const RADIUS: f32 = 15.0;
 const T_SHOW: usize = 1;
 const T_SHOWNOW: usize = 2;
 const WM_SHOWNOW: u32 = WM_APP + 31; // o vidro já está na tela: mostra as janelas
+const MAX_JANELAS_RECENTES: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Foco {
+    hwnd: HWND,
+    pid: u32,
+}
+
+fn pid_da_janela(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+    pid
+}
+
+fn registra_foco(janelas: &mut Vec<Foco>, foco: Foco) {
+    janelas.retain(|j| j.hwnd != foco.hwnd);
+    janelas.insert(0, foco);
+    janelas.truncate(MAX_JANELAS_RECENTES);
+}
 
 #[derive(Clone, Copy)]
 struct M {
@@ -55,6 +74,7 @@ struct S {
     glass: bool,
     s: ui::GpuSurface,
     list: Vec<Entry>,
+    janelas_recentes: Vec<Foco>,
     sel: usize,
     frente_na_lista: bool,
     active: bool,
@@ -68,7 +88,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), back: HWND::default(), glass: false, s: ui::GpuSurface::default(), list: Vec::new(), sel: 0, frente_na_lista: false, active: false, visible: false, k: 1.0, m: metricas(), cache: HashMap::new(), cache_rt: 0, foto: None })
+    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), back: HWND::default(), glass: false, s: ui::GpuSurface::default(), list: Vec::new(), janelas_recentes: Vec::new(), sel: 0, frente_na_lista: false, active: false, visible: false, k: 1.0, m: metricas(), cache: HashMap::new(), cache_rt: 0, foto: None })
 }
 fn sc() -> f32 {
     if s().foto.is_some() {
@@ -88,19 +108,39 @@ fn panel_w() -> f32 {
     let m = &s().m;
     m.pad_x * 2.0 + s().list.len() as f32 * m.pitch + (m.tile - m.pitch)
 }
-/// ordem de uso: a ordem das janelas na tela (a de cima é a mais recente), depois os minimizados
+pub fn foreground(h: HWND) {
+    if apps::is_app_window(h) {
+        let pid = pid_da_janela(h);
+        if pid != 0 {
+            registra_foco(&mut s().janelas_recentes, Foco { hwnd: h, pid });
+        }
+    }
+}
+
+/// Ordem do foco, seguida pelas janelas ainda sem histórico e pelos apps minimizados.
 fn collect() {
-    let st = s();
-    st.list.clear();
     if apps::refresh() {
         crate::dock::update();
     }
+    let fg = unsafe { GetForegroundWindow() };
+    foreground(fg);
+    let st = s();
+    st.list.clear();
+    st.janelas_recentes.retain(|j| pid_da_janela(j.hwnd) == j.pid);
     let mut order: Vec<String> = Vec::new();
     let mut add = |id: &str| {
         if !order.iter().any(|x| x == id) {
             order.push(id.to_string());
         }
     };
+    // A ordem Z muda quando um jogo em tela cheia sai de foco e minimiza.
+    for janela in &st.janelas_recentes {
+        if let Some(a) = apps::of_window(janela.hwnd) {
+            if a.wins.iter().any(|w| w.hwnd == janela.hwnd) {
+                add(&a.id);
+            }
+        }
+    }
     unsafe {
         let me = comum::windows::Win32::System::Threading::GetCurrentProcessId();
         let mut h = GetTopWindow(None).unwrap_or_default();
@@ -127,7 +167,6 @@ fn collect() {
         }
     }
     // fechou a janela da frente: ninguém está "na frente" e o 1º da lista já é o app anterior (issue #4)
-    let fg = unsafe { GetForegroundWindow() };
     st.frente_na_lista = !order.is_empty() && apps::of_window(fg).is_some_and(|a| a.id == order[0]);
     fill(order);
 }
@@ -473,11 +512,11 @@ pub fn is_active() -> bool {
 }
 /// Tab/Shift+Tab com o Alt seguro (vem do gancho de teclado)
 pub fn step(dir: i32) {
-    let st = s();
-    if !st.active {
+    if !s().active {
         let t0 = anim::now();
         collect();
         log!("seletor: lista em {:.1} ms", anim::now() - t0);
+        let st = s();
         if st.list.is_empty() {
             return;
         }
@@ -495,6 +534,7 @@ pub fn step(dir: i32) {
         show(); // aparece junto com o Tab, como o Cmd+Tab do Mac
         return;
     }
+    let st = s();
     let n = st.list.len() as i32;
     st.sel = (((st.sel as i32 + dir) % n + n) % n) as usize;
     if !st.visible {
@@ -539,6 +579,26 @@ pub fn key(vk: u32) {
 pub fn release() {
     if s().active {
         commit();
+    }
+}
+
+#[cfg(test)]
+mod foco_tests {
+    use super::*;
+
+    #[test]
+    fn janela_anterior_fica_antes_dos_apps_menos_recentes() {
+        let janela = |id: usize| Foco { hwnd: HWND(id as *mut _), pid: id as u32 };
+        let discord = janela(1);
+        let jogo = janela(2);
+        let blitz = janela(3);
+        let mut historico = Vec::new();
+        for foco in [discord, jogo, blitz] {
+            registra_foco(&mut historico, foco);
+        }
+        assert_eq!(historico, [blitz, jogo, discord]);
+        registra_foco(&mut historico, jogo);
+        assert_eq!(historico, [jogo, blitz, discord]);
     }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)
