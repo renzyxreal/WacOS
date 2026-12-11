@@ -15,6 +15,7 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Globalization::*;
 use comum::windows::Win32::Graphics::Dwm::*;
+use comum::windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONULL};
 use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::*;
@@ -309,9 +310,21 @@ pub fn alheias_no_topo() -> Vec<HWND> {
 }
 /// devolve as alheias por cima, na mesma ordem
 pub fn devolve_alheias(v: &[HWND]) {
+    if v.is_empty() {
+        return;
+    }
     unsafe {
+        // Raising an always-on-top window on the game's monitor can interrupt exclusive fullscreen.
+        let exclusive_monitor = if SHQueryUserNotificationState().is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN) {
+            MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL)
+        } else {
+            HMONITOR::default()
+        };
         for w in v.iter().rev() {
             if IsWindow(*w).as_bool() && IsWindowVisible(*w).as_bool() {
+                if !exclusive_monitor.is_invalid() && MonitorFromWindow(*w, MONITOR_DEFAULTTONULL) == exclusive_monitor {
+                    continue;
+                }
                 let _ = SetWindowPos(*w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
             }
         }

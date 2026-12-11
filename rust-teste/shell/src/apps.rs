@@ -1911,7 +1911,7 @@ static ABRINDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 static ABRIU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static ABRIU_EM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ABRINDO_EV: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static TROCAS_DE_FOCO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FOCUS_SWITCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
     use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     let h = HWND(ABRIU.load(Ordering::Relaxed) as *mut c_void);
@@ -1939,14 +1939,14 @@ unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
         return; // um painel nosso aberto depois (menu, Launchpad): fica
     }
     if ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-        return; // o usuário já escolheu outra janela
+        return; // The user already selected a different window.
     }
     log!("apps: o app aberto foi para trás (frente: {cls}); trazendo de volta");
     let _ = KillTimer(None, id);
     shell::traz_pra_frente(h);
 }
 unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    let trocas = TROCAS_DE_FOCO.load(Ordering::SeqCst);
+    let switches = FOCUS_SWITCHES.load(Ordering::SeqCst);
     let quando = ABRINDO.load(Ordering::SeqCst);
     if obj != OBJID_WINDOW.0 || h.0.is_null() || quando == 0 {
         return;
@@ -1962,7 +1962,7 @@ unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibili
         return;
     }
     ABRIU.store(h.0 as isize, Ordering::Relaxed);
-    if TROCAS_DE_FOCO.load(Ordering::SeqCst) != trocas {
+    if FOCUS_SWITCHES.load(Ordering::SeqCst) != switches {
         let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
         return;
     }
@@ -1981,10 +1981,10 @@ pub fn espera_abrir() {
         unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
     }
 }
-/// Uma troca explícita cancela a tentativa de dar foco ao aplicativo que acabou de abrir.
-pub fn cancela_foco_de_abertura() {
+/// Cancel the launch focus request when the user explicitly switches apps.
+pub fn cancel_launch_focus() {
     ABRINDO.store(0, Ordering::SeqCst);
-    TROCAS_DE_FOCO.fetch_add(1, Ordering::SeqCst);
+    FOCUS_SWITCHES.fetch_add(1, Ordering::SeqCst);
     ABRIU.store(0, Ordering::Relaxed);
 }
 
@@ -2118,18 +2118,18 @@ pub fn activate(a: &mut App) {
         launch(a, "");
         return;
     }
-    cancela_foco_de_abertura();
+    cancel_launch_focus();
     unsafe {
-        let janelas = || a.wins.iter().map(|w| w.hwnd).filter(|&h| IsWindow(h).as_bool());
-        if let Some(jogo) = crate::jogo::janela_para_ativar(janelas()) {
-            s().hidden.remove(&(jogo.0 as isize));
-            if IsIconic(jogo).as_bool() {
-                shell::restaurar(jogo);
+        let windows = || a.wins.iter().map(|w| w.hwnd).filter(|&h| IsWindow(h).as_bool());
+        if let Some(game) = crate::jogo::fullscreen_window_to_activate(windows()) {
+            s().hidden.remove(&(game.0 as isize));
+            if IsIconic(game).as_bool() {
+                shell::restaurar(game);
             }
-            force_foreground(jogo);
+            force_foreground(game);
             return;
         }
-        let back: Vec<HWND> = janelas().filter(|&h| is_hidden(h)).collect();
+        let back: Vec<HWND> = windows().filter(|&h| is_hidden(h)).collect();
         if !back.is_empty() {
             crate::jogo::minimizar_para(back[0]);
             for h in back.iter().skip(1).rev() {
@@ -2148,17 +2148,17 @@ pub fn activate(a: &mut App) {
             log!("dock: {} volta ({} janelas)", a.name, back.len());
             return;
         }
-        let abertas = || janelas().filter(|&h| !IsIconic(h).as_bool());
-        if let Some(alvo) = abertas().next() {
-            crate::jogo::minimizar_para(alvo);
-            for h in abertas().rev() {
+        let open_windows = || windows().filter(|&h| !IsIconic(h).as_bool());
+        if let Some(target) = open_windows().next() {
+            crate::jogo::minimizar_para(target);
+            for h in open_windows().rev() {
                 let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
-            force_foreground(alvo);
-        } else if let Some(alvo) = janelas().next() {
-            crate::jogo::minimizar_para(alvo);
-            shell::restaurar(alvo);
-            force_foreground(alvo);
+            force_foreground(target);
+        } else if let Some(target) = windows().next() {
+            crate::jogo::minimizar_para(target);
+            shell::restaurar(target);
+            force_foreground(target);
         }
     }
 }

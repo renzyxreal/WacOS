@@ -75,12 +75,10 @@ static MAC_KEYS: AtomicBool = AtomicBool::new(true);
 static WIN_H_VOZ: AtomicBool = AtomicBool::new(false);
 /// issue #91: Ajustes > Teclado > "Alt+Tab: seletor de apps do Mac" (seletor_mac=0 deixa o Alt+Tab para o Windows)
 static SELETOR_MAC: AtomicBool = AtomicBool::new(true);
-/// Ajustes > Teclado > "Alt+Tab: seletor do Mac também em jogos" (07/12/2026, pedido do usuário). Desligado (seletor_jogo=0)
-/// volta ao comportamento do issue #360: com um jogo na frente, o Alt+Tab fica com o Windows
+/// Prefer the Mac switcher for games. Exclusive fullscreen always uses the Windows switcher.
 static SELETOR_JOGO: AtomicBool = AtomicBool::new(true);
-/// respeita o seletor nativo na ida e na volta de um jogo em tela cheia
 fn alt_tab_do_windows_no_jogo() -> bool {
-    !SELETOR_JOGO.load(Ordering::Relaxed) && crate::jogo::alterna_com_windows()
+    crate::jogo::use_windows_switcher(SELETOR_JOGO.load(Ordering::Relaxed))
 }
 static SPOT_ATALHO: AtomicI32 = AtomicI32::new(0);
 static FULL_HOOK: AtomicBool = AtomicBool::new(true);
@@ -337,7 +335,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             && !down_now(VK_RMENU)
             && !down_now(VK_RCONTROL);
         if (alt && !down_now(VK_CONTROL) && !SWAPPED_CTRL.load(Ordering::Relaxed)) || cmd {
-            apps::cancela_foco_de_abertura();
+            apps::cancel_launch_focus();
         }
     }
     if remap_mac_keyboard(k, down) {
@@ -560,7 +558,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     if SELETOR_MAC.load(Ordering::Relaxed) && is(VK_TAB) && down && !st.win_down && alt && !ctrl && !ALT_TAB.load(Ordering::Relaxed) && (ALT_TAB_WIN.load(Ordering::Relaxed) || alt_tab_do_windows_no_jogo()) {
         if !ALT_TAB_WIN.swap(true, Ordering::Relaxed) {
-            log_fora("Alt+Tab com o Windows: jogo na frente (issue #360)".into());
+            log_fora("Alt+Tab routed to the Windows game switcher".into());
         }
         return next();
     }
@@ -1865,7 +1863,7 @@ pub fn janela_cheia(mon: HMONITOR) -> Option<HWND> {
     let h = HWND(FS_JANELA.load(Ordering::Relaxed) as *mut _);
     (!h.0.is_null() && unsafe { IsWindow(h).as_bool() && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == mon } && is_fullscreen(h)).then_some(h)
 }
-fn check_fullscreen() {
+pub(crate) fn check_fullscreen() {
     static VISTO: AtomicIsize = AtomicIsize::new(0);
     unsafe {
         let mut fg = GetForegroundWindow();

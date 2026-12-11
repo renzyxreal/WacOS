@@ -22,24 +22,24 @@ const RADIUS: f32 = 15.0;
 const T_SHOW: usize = 1;
 const T_SHOWNOW: usize = 2;
 const WM_SHOWNOW: u32 = WM_APP + 31; // o vidro já está na tela: mostra as janelas
-const MAX_JANELAS_RECENTES: usize = 64;
+const MAX_RECENT_WINDOWS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Foco {
+struct WindowFocus {
     hwnd: HWND,
     pid: u32,
 }
 
-fn pid_da_janela(hwnd: HWND) -> u32 {
+fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
     pid
 }
 
-fn registra_foco(janelas: &mut Vec<Foco>, foco: Foco) {
-    janelas.retain(|j| j.hwnd != foco.hwnd);
-    janelas.insert(0, foco);
-    janelas.truncate(MAX_JANELAS_RECENTES);
+fn record_focus(history: &mut Vec<WindowFocus>, focus: WindowFocus) {
+    history.retain(|entry| entry.hwnd != focus.hwnd);
+    history.insert(0, focus);
+    history.truncate(MAX_RECENT_WINDOWS);
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +74,7 @@ struct S {
     glass: bool,
     s: ui::GpuSurface,
     list: Vec<Entry>,
-    janelas_recentes: Vec<Foco>,
+    recent_windows: Vec<WindowFocus>,
     sel: usize,
     frente_na_lista: bool,
     active: bool,
@@ -88,7 +88,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), back: HWND::default(), glass: false, s: ui::GpuSurface::default(), list: Vec::new(), janelas_recentes: Vec::new(), sel: 0, frente_na_lista: false, active: false, visible: false, k: 1.0, m: metricas(), cache: HashMap::new(), cache_rt: 0, foto: None })
+    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), back: HWND::default(), glass: false, s: ui::GpuSurface::default(), list: Vec::new(), recent_windows: Vec::new(), sel: 0, frente_na_lista: false, active: false, visible: false, k: 1.0, m: metricas(), cache: HashMap::new(), cache_rt: 0, foto: None })
 }
 fn sc() -> f32 {
     if s().foto.is_some() {
@@ -110,14 +110,14 @@ fn panel_w() -> f32 {
 }
 pub fn foreground(h: HWND) {
     if apps::is_app_window(h) {
-        let pid = pid_da_janela(h);
+        let pid = window_pid(h);
         if pid != 0 {
-            registra_foco(&mut s().janelas_recentes, Foco { hwnd: h, pid });
+            record_focus(&mut s().recent_windows, WindowFocus { hwnd: h, pid });
         }
     }
 }
 
-/// Ordem do foco, seguida pelas janelas ainda sem histórico e pelos apps minimizados.
+/// List recently focused windows first, then windows without focus history and minimized apps.
 fn collect() {
     if apps::refresh() {
         crate::dock::update();
@@ -126,17 +126,17 @@ fn collect() {
     foreground(fg);
     let st = s();
     st.list.clear();
-    st.janelas_recentes.retain(|j| pid_da_janela(j.hwnd) == j.pid);
+    st.recent_windows.retain(|j| window_pid(j.hwnd) == j.pid);
     let mut order: Vec<String> = Vec::new();
     let mut add = |id: &str| {
         if !order.iter().any(|x| x == id) {
             order.push(id.to_string());
         }
     };
-    // A ordem Z muda quando um jogo em tela cheia sai de foco e minimiza.
-    for janela in &st.janelas_recentes {
-        if let Some(a) = apps::of_window(janela.hwnd) {
-            if a.wins.iter().any(|w| w.hwnd == janela.hwnd) {
+    // Minimizing a fullscreen game changes its Z order.
+    for window in &st.recent_windows {
+        if let Some(a) = apps::of_window(window.hwnd) {
+            if a.wins.iter().any(|w| w.hwnd == window.hwnd) {
                 add(&a.id);
             }
         }
@@ -583,22 +583,22 @@ pub fn release() {
 }
 
 #[cfg(test)]
-mod foco_tests {
+mod focus_tests {
     use super::*;
 
     #[test]
-    fn janela_anterior_fica_antes_dos_apps_menos_recentes() {
-        let janela = |id: usize| Foco { hwnd: HWND(id as *mut _), pid: id as u32 };
-        let discord = janela(1);
-        let jogo = janela(2);
-        let blitz = janela(3);
-        let mut historico = Vec::new();
-        for foco in [discord, jogo, blitz] {
-            registra_foco(&mut historico, foco);
+    fn previous_window_comes_before_less_recent_apps() {
+        let window = |id: usize| WindowFocus { hwnd: HWND(id as *mut _), pid: id as u32 };
+        let discord = window(1);
+        let game = window(2);
+        let blitz = window(3);
+        let mut history = Vec::new();
+        for focus in [discord, game, blitz] {
+            record_focus(&mut history, focus);
         }
-        assert_eq!(historico, [blitz, jogo, discord]);
-        registra_foco(&mut historico, jogo);
-        assert_eq!(historico, [jogo, blitz, discord]);
+        assert_eq!(history, [blitz, game, discord]);
+        record_focus(&mut history, game);
+        assert_eq!(history, [game, blitz, discord]);
     }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)

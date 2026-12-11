@@ -23,9 +23,10 @@ use crate::{apps, backdrop, cantos, log, menubar, mesa, shell};
 static ON: AtomicBool = AtomicBool::new(false);
 /// o jogo está na frente (o vidro real só sai enquanto ele estiver, issue #160)
 static FRENTE: AtomicBool = AtomicBool::new(false);
-/// O gancho de teclado consulta a sessão sem acessar o estado da thread do Shell.
-static PID: AtomicU32 = AtomicU32::new(0);
-static JANELA_CHEIA: AtomicIsize = AtomicIsize::new(0);
+/// The keyboard hook reads the game session without accessing Shell thread state.
+static GAME_PID: AtomicU32 = AtomicU32::new(0);
+static FULLSCREEN_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static EXCLUSIVE_WINDOW: AtomicIsize = AtomicIsize::new(0);
 type PosFn = unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32);
 struct S {
     enabled: bool,
@@ -151,6 +152,14 @@ unsafe extern "system" fn posicao(hk: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
         f(hk, ev, h, obj, child, tid, t);
     }
 }
+/// Games can regain focus before restoring their fullscreen bounds. Hide the Dock and menu bar when those bounds return.
+unsafe extern "system" fn on_game_location(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+    if obj == OBJID_WINDOW.0 && child == CHILDID_SELF as i32 && !h.0.is_null() && h == GetForegroundWindow() {
+        remember_fullscreen_window(h, false);
+        crate::principal::check_fullscreen();
+    }
+}
+
 fn ganchos(on: bool) {
     let st = s();
     unsafe {
@@ -158,7 +167,17 @@ fn ganchos(on: bool) {
             let _ = UnhookWinEvent(st.posicao);
             st.posicao = HWINEVENTHOOK::default();
         }
-        if !on || st.ganchos.is_empty() || shell::foto() {
+        if shell::foto() {
+            return;
+        }
+        if !on {
+            let pid = GAME_PID.load(Ordering::Relaxed);
+            if pid != 0 {
+                st.posicao = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_game_location), pid, 0, WINEVENT_OUTOFCONTEXT);
+            }
+            return;
+        }
+        if st.ganchos.is_empty() {
             return;
         }
         // todos dispensam as janelas do próprio Shell (o normal): o Windows já filtra
@@ -179,7 +198,7 @@ fn apply(on: bool) {
     ON.store(on, Ordering::Relaxed);
     FRENTE.store(on, Ordering::Relaxed);
     if on {
-        log!("modo jogo: ligado ({}, pid {})", st.name, PID.load(Ordering::Relaxed));
+        log!("modo jogo: ligado ({}, pid {})", st.name, GAME_PID.load(Ordering::Relaxed));
     } else {
         log!("modo jogo: desligado ({} fechou)", st.name);
     }
@@ -189,7 +208,7 @@ fn apply(on: bool) {
     cantos::pausar(on); // sem ler o ponteiro 20x/s
     crate::gestos::pausar(on);
     crate::mouse_atalhos::pausar(on);
-    ganchos(!on); // sem os avisos de posição
+    ganchos(!on); // During Game Mode, listen only for location changes from the game process.
     eco(on);
     if on {
         // Fortnite, 07/12/2026: com a placa de vídeo cheia (8 GB) o jogo jogava texturas na RAM e travava (HITCHHUNTER:
@@ -202,13 +221,14 @@ fn apply(on: bool) {
             crate::voz::whisper_fecha_jogo();
         });
     } else {
-        JANELA_CHEIA.store(0, Ordering::Relaxed);
-        PID.store(0, Ordering::Relaxed);
+        FULLSCREEN_WINDOW.store(0, Ordering::Relaxed);
+        EXCLUSIVE_WINDOW.store(0, Ordering::Relaxed);
+        GAME_PID.store(0, Ordering::Relaxed);
         crate::aviso_jogo::sumir();
         mesa::depois_do_jogo(); // a troca de tela que ficou para depois
     }
 }
-fn check(fg: HWND, periodico: bool) {
+fn check(fg: HWND, periodic: bool) {
     let st = s();
     if !st.enabled {
         return;
@@ -216,10 +236,10 @@ fn check(fg: HWND, periodico: bool) {
     if ativo() {
         // issue #160: com o jogo aberto mas outro app (ou a mesa) na frente, o vidro real volta; o vidro comum ficava
         // cinza no Dock e nos widgets com a mesa do WacOS no lugar da do Windows
-        let pid = PID.load(Ordering::Relaxed);
-        let frente = pid_da_janela(fg) == pid;
+        let pid = GAME_PID.load(Ordering::Relaxed);
+        let frente = window_pid(fg) == pid;
         if frente {
-            lembra_tela_cheia(fg, periodico);
+            remember_fullscreen_window(fg, periodic);
         }
         if frente != FRENTE.load(Ordering::Relaxed) {
             FRENTE.store(frente, Ordering::Relaxed);
@@ -237,10 +257,10 @@ fn check(fg: HWND, periodico: bool) {
         st.gone = 0;
         return;
     }
-    let pid = pid_da_janela(fg);
+    let pid = window_pid(fg);
     let Some((exe, why)) = is_game(fg, pid) else { return };
-    PID.store(pid, Ordering::Relaxed);
-    lembra_tela_cheia(fg, false);
+    GAME_PID.store(pid, Ordering::Relaxed);
+    remember_fullscreen_window(fg, false);
     st.name = exe;
     st.gone = 0;
     log!("modo jogo: {} detectado ({why})", st.name);
@@ -295,7 +315,7 @@ pub fn ativo() -> bool {
 pub fn vidro_pausado() -> bool {
     ON.load(Ordering::Relaxed) && FRENTE.load(Ordering::Relaxed)
 }
-fn pid_da_janela(h: HWND) -> u32 {
+fn window_pid(h: HWND) -> u32 {
     let mut pid = 0;
     if !h.0.is_null() {
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
@@ -303,115 +323,133 @@ fn pid_da_janela(h: HWND) -> u32 {
     pid
 }
 
-fn lembra_tela_cheia(h: HWND, periodico: bool) {
-    let raiz = unsafe { GetAncestor(h, GA_ROOT) };
-    let h = if raiz.0.is_null() { h } else { raiz };
+fn remember_fullscreen_window(h: HWND, periodic: bool) {
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let h = if root.0.is_null() { h } else { root };
+    let handle = h.0 as isize;
     if crate::principal::is_fullscreen(h) {
-        JANELA_CHEIA.store(h.0 as isize, Ordering::Relaxed);
-    } else if periodico && unsafe { !IsIconic(h).as_bool() } {
-        // Ao voltar do Alt+Tab, alguns jogos ainda estão recuperando o tamanho da tela.
-        let _ = JANELA_CHEIA.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
+        FULLSCREEN_WINDOW.store(handle, Ordering::Relaxed);
+        if let Ok(state) = unsafe { SHQueryUserNotificationState() } {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN {
+                EXCLUSIVE_WINDOW.store(handle, Ordering::Relaxed);
+            } else if periodic {
+                let _ = EXCLUSIVE_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        }
+    } else if periodic && unsafe { !IsIconic(h).as_bool() } {
+        // Some games take time to restore their fullscreen bounds after Alt+Tab.
+        let _ = FULLSCREEN_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
+        let _ = EXCLUSIVE_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
-fn ultima_tela_cheia(pid: u32) -> Option<HWND> {
-    let h = HWND(JANELA_CHEIA.load(Ordering::Relaxed) as *mut _);
-    (pid != 0 && pid_da_janela(h) == pid).then_some(h)
+fn last_fullscreen_window(pid: u32) -> Option<HWND> {
+    let h = HWND(FULLSCREEN_WINDOW.load(Ordering::Relaxed) as *mut _);
+    (pid != 0 && window_pid(h) == pid).then_some(h)
 }
 
-/// Prefere a janela do jogo a um launcher ou painel que dividam o mesmo ícone.
-pub fn janela_para_ativar(janelas: impl IntoIterator<Item = HWND>) -> Option<HWND> {
-    let h = ultima_tela_cheia(PID.load(Ordering::Relaxed))?;
-    janelas.into_iter().find(|&janela| janela == h)
+/// Prefer the fullscreen game over a launcher or panel that shares its app icon.
+pub fn fullscreen_window_to_activate(windows: impl IntoIterator<Item = HWND>) -> Option<HWND> {
+    let h = last_fullscreen_window(GAME_PID.load(Ordering::Relaxed))?;
+    windows.into_iter().find(|&window| window == h)
 }
 
-fn janela_tela_cheia(pid: u32, monitor: HMONITOR) -> Option<HWND> {
-    let mut busca = (pid, monitor, None);
-    unsafe extern "system" fn procurar(h: HWND, l: LPARAM) -> BOOL {
-        let (pid, monitor, encontrado) = &mut *(l.0 as *mut (u32, HMONITOR, Option<HWND>));
-        if pid_da_janela(h) == *pid
+fn fullscreen_window_on_monitor(pid: u32, monitor: HMONITOR) -> Option<HWND> {
+    let mut search = (pid, monitor, None);
+    unsafe extern "system" fn find_window(h: HWND, l: LPARAM) -> BOOL {
+        let (pid, monitor, found) = &mut *(l.0 as *mut (u32, HMONITOR, Option<HWND>));
+        if window_pid(h) == *pid
             && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == *monitor
             && crate::principal::is_fullscreen(h)
         {
-            *encontrado = Some(h);
+            *found = Some(h);
             return FALSE;
         }
         TRUE
     }
-    unsafe { let _ = EnumWindows(Some(procurar), LPARAM(&mut busca as *mut _ as isize)); }
-    busca.2
+    unsafe { let _ = EnumWindows(Some(find_window), LPARAM(&mut search as *mut _ as isize)); }
+    search.2
 }
 
-/// Libera o monitor do jogo antes da troca. O minimizador não escolhe outra janela para receber o foco.
+/// Minimize the game on the destination monitor without giving focus to another window.
 pub fn minimizar_para(alvo: HWND) {
-    let pid = PID.load(Ordering::Relaxed);
-    let alvo_pid = pid_da_janela(alvo);
-    if pid == 0 || alvo_pid == 0 || alvo_pid == pid {
+    let pid = GAME_PID.load(Ordering::Relaxed);
+    let target_pid = window_pid(alvo);
+    if pid == 0 || target_pid == 0 || target_pid == pid {
         return;
     }
     let monitor = unsafe { MonitorFromWindow(alvo, MONITOR_DEFAULTTONEAREST) };
-    let Some(jogo) = janela_tela_cheia(pid, monitor) else { return };
-    if unsafe { ShowWindowAsync(jogo, SW_SHOWMINNOACTIVE).as_bool() } {
-        JANELA_CHEIA.store(jogo.0 as isize, Ordering::Relaxed);
-        log!("modo jogo: pedida a minimização de {} para trocar de app", s().name);
+    let Some(game) = fullscreen_window_on_monitor(pid, monitor) else { return };
+    if unsafe { ShowWindowAsync(game, SW_SHOWMINNOACTIVE).as_bool() } {
+        FULLSCREEN_WINDOW.store(game.0 as isize, Ordering::Relaxed);
+        log!("game mode: requested minimizing {} to switch apps", s().name);
     }
 }
 
 pub fn na_frente() -> bool {
-    let pid = PID.load(Ordering::Relaxed);
-    pid != 0 && pid_da_janela(unsafe { GetForegroundWindow() }) == pid
+    let pid = GAME_PID.load(Ordering::Relaxed);
+    pid != 0 && window_pid(unsafe { GetForegroundWindow() }) == pid
 }
 
-/// Quando o seletor nativo foi escolhido para jogos, ele também deve trazer de volta o jogo em tela cheia.
-pub fn alterna_com_windows() -> bool {
-    let pid = PID.load(Ordering::Relaxed);
-    pid != 0 && (pid_da_janela(unsafe { GetForegroundWindow() }) == pid || ultima_tela_cheia(pid).is_some())
+/// Let Windows handle both directions of an exclusive fullscreen switch.
+pub fn use_windows_switcher(prefer_mac_for_games: bool) -> bool {
+    let pid = GAME_PID.load(Ordering::Relaxed);
+    let fullscreen = last_fullscreen_window(pid);
+    if prefer_mac_for_games {
+        return fullscreen.is_some_and(|h| h.0 as isize == EXCLUSIVE_WINDOW.load(Ordering::Relaxed));
+    }
+    pid != 0 && (window_pid(unsafe { GetForegroundWindow() }) == pid || fullscreen.is_some())
 }
 
 #[cfg(test)]
-mod alternancia_tests {
+mod switching_tests {
     use super::*;
     use comum::windows::core::w;
 
     #[test]
-    fn escolhe_a_janela_do_jogo_minimizada_no_lugar_do_launcher() {
-        struct Janela {
+    fn prefers_the_minimized_game_over_its_launcher() {
+        struct TestWindow {
             hwnd: HWND,
         }
-        impl Drop for Janela {
+        impl Drop for TestWindow {
             fn drop(&mut self) {
                 unsafe { let _ = DestroyWindow(self.hwnd); }
             }
         }
-        let janela = || Janela { hwnd: unsafe {
+        let window = || TestWindow { hwnd: unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), w!("Alternância de jogo"),
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("Game switch test"),
                 WS_POPUP | WS_MINIMIZE, 0, 0, 320, 240, None, None, None, None,
             ).unwrap()
         } };
-        let jogo = janela();
-        let launcher = janela();
-        let pid = pid_da_janela(jogo.hwnd);
+        let game = window();
+        let launcher = window();
+        let pid = window_pid(game.hwnd);
         assert_ne!(pid, 0);
 
-        struct Sessao;
-        impl Drop for Sessao {
+        struct GameSession;
+        impl Drop for GameSession {
             fn drop(&mut self) {
-                PID.store(0, Ordering::Relaxed);
-                JANELA_CHEIA.store(0, Ordering::Relaxed);
+                GAME_PID.store(0, Ordering::Relaxed);
+                FULLSCREEN_WINDOW.store(0, Ordering::Relaxed);
+                EXCLUSIVE_WINDOW.store(0, Ordering::Relaxed);
             }
         }
-        let _sessao = Sessao;
-        PID.store(pid, Ordering::Relaxed);
-        JANELA_CHEIA.store(jogo.hwnd.0 as isize, Ordering::Relaxed);
+        let _session = GameSession;
+        GAME_PID.store(pid, Ordering::Relaxed);
+        FULLSCREEN_WINDOW.store(game.hwnd.0 as isize, Ordering::Relaxed);
 
-        assert!(unsafe { IsIconic(jogo.hwnd).as_bool() });
-        assert_eq!(janela_para_ativar([launcher.hwnd, jogo.hwnd]), Some(jogo.hwnd));
-        assert_eq!(janela_para_ativar([launcher.hwnd]), None);
-        assert!(alterna_com_windows());
-        assert_eq!(ultima_tela_cheia(pid.wrapping_add(1)), None);
-        let antiga = jogo.hwnd;
-        drop(jogo);
-        assert_eq!(janela_para_ativar([launcher.hwnd, antiga]), None);
+        assert!(unsafe { IsIconic(game.hwnd).as_bool() });
+        assert_eq!(fullscreen_window_to_activate([launcher.hwnd, game.hwnd]), Some(game.hwnd));
+        assert_eq!(fullscreen_window_to_activate([launcher.hwnd]), None);
+        assert!(use_windows_switcher(false));
+        assert!(!use_windows_switcher(true));
+        EXCLUSIVE_WINDOW.store(game.hwnd.0 as isize, Ordering::Relaxed);
+        assert!(use_windows_switcher(true));
+        assert_eq!(last_fullscreen_window(pid.wrapping_add(1)), None);
+        let destroyed = game.hwnd;
+        drop(game);
+        assert_eq!(fullscreen_window_to_activate([launcher.hwnd, destroyed]), None);
+        assert!(!use_windows_switcher(true));
     }
 }
