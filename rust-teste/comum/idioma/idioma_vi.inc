@@ -1,4 +1,4 @@
-﻿// Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
+// Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
 { L"Adicionar ao Dock", L"Thêm vào Dock" },
 { L"Adicionado ao Dock", L"Đã thêm vào Dock" },
 { L"Já está no Dock", L"Đã có trong Dock" },
@@ -952,3 +952,10 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Vẽ kính thật bằng shader Direct3D: thấu kính được tính tại mọi điểm của viền, màu sắc tách ra ở mép và độ bóng có thêm phản chiếu. Nếu card đồ họa từ chối, tự động quay lại kính thông thường." },
 { L"Nome escuro em papel de parede claro", L"Tên tối trên hình nền sáng" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Khi tắt, tên luôn có màu trắng với bóng đổ, giống như trên Mac." },
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"Khi trò chơi ở cửa sổ trước, WacOS tắt kính thật, hiệu ứng theo chuột và Góc nóng, đồng thời giảm mức dùng CPU cho đến khi thoát game. WacOS cũng giải phóng bộ nhớ đồ họa và tạm dừng nghe từ khóa đánh thức. Trò chơi chưa được nhận diện có thể thêm vào jogos.txt trong thư mục cài đặt." },
+{ L"Avisar quando o Modo Jogo ligar", L"Thông báo khi bật Chế độ trò chơi" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Hiển thị \"Đã bật Chế độ trò chơi\" ở đầu màn hình trong vài giây khi nhận diện trò chơi." },
+{ L"Modo Jogo ligado", L"Đã bật Chế độ trò chơi" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"Ưu tiên CPU và đồ họa cho trò chơi" },
+{ L"Confere de novo no GitLab.", L"Kiểm tra lại trên GitLab." },
+{ L"O WacOS confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"WacOS kiểm tra GitLab khi đăng nhập và mỗi 6 giờ, đồng thời hiển thị thông báo khi có phiên bản mới." },
