@@ -92,7 +92,7 @@ impl Default for Preset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Running { deadline: u64 },
-    Paused { remaining: u64 },
+    Paused { remaining: u64, deadline: u64 },
     Finished,
 }
 
@@ -111,15 +111,22 @@ impl Timer {
     pub fn remaining(&self, now: u64) -> u64 {
         match self.state {
             State::Running { deadline } => deadline.saturating_sub(now),
-            State::Paused { remaining } => remaining,
+            State::Paused { remaining, .. } => remaining,
             State::Finished => 0,
+        }
+    }
+
+    pub fn ring_deadline(&self) -> Option<u64> {
+        match self.state {
+            State::Running { deadline } | State::Paused { deadline, .. } => Some(deadline),
+            State::Finished => None,
         }
     }
 
     pub fn toggle(&mut self, now: u64) {
         self.state = match self.state {
-            State::Running { deadline } if deadline > now => State::Paused { remaining: deadline - now },
-            State::Paused { remaining } => State::Running { deadline: now + remaining },
+            State::Running { deadline } if deadline > now => State::Paused { remaining: deadline - now, deadline },
+            State::Paused { remaining, .. } => State::Running { deadline: now + remaining },
             other => other,
         };
     }
@@ -216,11 +223,14 @@ mod tests {
         let mut second = Timer::new(2, preset, 2_000);
         first.toggle(5_000);
         assert_eq!(first.remaining(12_000), 6_000);
+        assert_eq!(first.ring_deadline(), Some(11_000));
         second.toggle(12_000);
         assert!(second.finish_if_due(12_000));
+        assert_eq!(second.ring_deadline(), None);
         assert!(!second.finish_if_due(13_000));
         assert!(!first.finish_if_due(12_000));
         first.toggle(13_000);
+        assert_eq!(first.ring_deadline(), Some(19_000));
         assert_eq!(first.remaining(16_000), 3_000);
         assert!(first.finish_if_due(19_000));
     }
