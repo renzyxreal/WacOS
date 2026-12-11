@@ -1155,17 +1155,31 @@ fn trocou_tema() {
     }
 }
 
-/// Carrega um PNG como bitmap do Direct2D no rt atual
+/// Carrega uma imagem do disco como bitmap do Direct2D no rt atual
 pub fn load_bitmap(caminho: &std::path::Path) -> Option<ID2D1Bitmap> {
     unsafe {
         let w_ = wic()?;
         let p = wz(&caminho.to_string_lossy());
         let dec = w_.CreateDecoderFromFilename(pc(&p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let fr = dec.GetFrame(0).ok()?;
-        let cv = w_.CreateFormatConverter().ok()?;
-        cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-        rt().CreateBitmapFromWicBitmap(&cv, None).ok()
+        decoded_bitmap(&w_, &dec)
     }
+}
+
+/// Carrega uma imagem embutida sem precisar gravá-la no disco
+pub fn load_bitmap_bytes(bytes: &[u8]) -> Option<ID2D1Bitmap> {
+    unsafe {
+        let w_ = wic()?;
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let dec = w_.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        decoded_bitmap(&w_, &dec)
+    }
+}
+
+unsafe fn decoded_bitmap(w_: &IWICImagingFactory, dec: &IWICBitmapDecoder) -> Option<ID2D1Bitmap> {
+    let fr = dec.GetFrame(0).ok()?;
+    let cv = w_.CreateFormatConverter().ok()?;
+    cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    rt().CreateBitmapFromWicBitmap(&cv, None).ok()
 }
 
 /// O tratamento comum das mensagens (WM_PAINT chama `paint`)

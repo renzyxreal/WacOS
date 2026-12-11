@@ -1,8 +1,10 @@
 //! Fundo do painel do tempo, desenhado em Direct2D com as condições do Open-Meteo.
 
-use comum::app2d::{circle, fill, line, pop_clip, push_clip, rt};
-use comum::windows::Win32::Graphics::Direct2D::ID2D1RadialGradientBrush;
-use comum::{ell, linear, pt, radial, rgb, Cor, Ponto, RectF};
+use comum::app2d::{circle, fill, line, load_bitmap_bytes, pop_clip, push_clip, rt};
+use comum::windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap, ID2D1RadialGradientBrush, ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+};
+use comum::{ell, linear, pt, radial, rf, rgb, Cor, Ponto, RectF};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sky {
@@ -53,53 +55,115 @@ impl Sky {
         };
         (rgb(top.0, top.1, top.2, 1.0), rgb(horizon.0, horizon.1, horizon.2, 1.0))
     }
+
+    fn photo(self, day: bool) -> Option<(Photo, f32, f32)> {
+        let (photo, opacity_day, opacity_night, travel) = match self {
+            Self::Clear if day => (Photo::Clear, 1.0, 1.0, 0.0),
+            Self::Clear => (Photo::Night, 0.95, 0.95, 0.022),
+            Self::Clouds(1) => (Photo::PartlyCloudy, 0.72, 0.23, 0.075),
+            Self::Clouds(2) => (Photo::PartlyCloudy, 0.98, 0.28, 0.10),
+            Self::Clouds(_) => (Photo::Overcast, 0.94, 0.38, 0.09),
+            Self::Fog => (Photo::Overcast, 0.41, 0.22, 0.06),
+            Self::Rain(_) | Self::Storm => (Photo::Rain, 0.96, 0.60, 0.10),
+            Self::Snow(_) => (Photo::Overcast, 0.75, 0.36, 0.075),
+            Self::Unknown => return None,
+        };
+        Some((photo, if day { opacity_day } else { opacity_night }, travel))
+    }
 }
 
-pub fn draw(area: RectF, sky: Sky, day: bool, seconds: f32) {
-    let (width, height) = (area.right - area.left, area.bottom - area.top);
-    if width <= 0.0 || height <= 0.0 {
-        return;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Photo {
+    Clear,
+    PartlyCloudy,
+    Overcast,
+    Rain,
+    Night,
+}
+
+impl Photo {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Clear => include_bytes!("../assets/sky/clear.jpg"),
+            Self::PartlyCloudy => include_bytes!("../assets/sky/partly-cloudy.jpg"),
+            Self::Overcast => include_bytes!("../assets/sky/overcast.jpg"),
+            Self::Rain => include_bytes!("../assets/sky/rain.jpg"),
+            Self::Night => include_bytes!("../assets/sky/night.jpg"),
+        }
     }
-    let (top, horizon) = sky.colors(day);
-    unsafe {
+}
+
+#[derive(Default)]
+pub struct SkyPhotos {
+    source: Option<(Photo, ID2D1RenderTarget)>,
+    bitmap: Option<ID2D1Bitmap>,
+}
+
+impl SkyPhotos {
+    fn bitmap(&mut self, photo: Photo) -> Option<&ID2D1Bitmap> {
+        let target = rt();
+        if !self.source.as_ref().is_some_and(|(key, previous)| *key == photo && previous == target) {
+            self.bitmap = load_bitmap_bytes(photo.bytes());
+            self.source = Some((photo, target.clone()));
+        }
+        self.bitmap.as_ref()
+    }
+
+    pub fn draw(&mut self, area: RectF, sky: Sky, day: bool, seconds: f32, wind: f32) {
+        if area.right <= area.left || area.bottom <= area.top {
+            return;
+        }
+        let (top, horizon) = sky.colors(day);
         let stops = [(0.0, top), (0.65, horizon), (1.0, top)];
-        if let Some(brush) = linear(rt(), &stops, pt(area.left, area.top), pt(area.right, area.bottom)) {
+        gradient(area, &stops);
+        let Some((photo, opacity, travel)) = sky.photo(day) else { return };
+        push_clip(area);
+        if let Some(bitmap) = self.bitmap(photo) {
+            photo_background(bitmap, area, opacity, travel, seconds);
+        }
+        match sky {
+            Sky::Fog => fog(area, seconds, day),
+            Sky::Rain(level) => rain(area, seconds, level, wind),
+            Sky::Snow(level) => snow(area, seconds, level),
+            Sky::Storm => {
+                storm_light(area, seconds);
+                rain(area, seconds, 3, wind);
+            }
+            _ => {}
+        }
+        // Suaviza a fotografia na região dos dados para manter o contraste do texto.
+        let stops = [
+            (0.0, rgb(8, 18, 34, 0.10)),
+            (0.28, rgb(8, 18, 34, 0.26)),
+            (1.0, rgb(8, 18, 34, 0.36)),
+        ];
+        gradient(area, &stops);
+        pop_clip();
+    }
+}
+
+fn gradient(area: RectF, stops: &[(f32, Cor)]) {
+    unsafe {
+        if let Some(brush) = linear(rt(), stops, pt(area.left, area.top), pt(area.left, area.bottom)) {
             rt().FillRectangle(&area, &brush);
         } else {
-            fill(area, top, 0.0);
+            fill(area, stops[0].1, 0.0);
         }
     }
-    push_clip(area);
-    if matches!(sky, Sky::Clear | Sky::Clouds(1..=2)) {
-        if day {
-            daylight(area, sky);
-        } else {
-            stars(area, seconds);
-        }
-    }
-    match sky {
-        Sky::Clouds(density) => clouds(area, seconds, density, day),
-        Sky::Fog => fog(area, seconds, day),
-        Sky::Rain(level) => {
-            clouds(area, seconds, 3, false);
-            rain(area, seconds, level);
-        }
-        Sky::Snow(level) => {
-            clouds(area, seconds, 2, day);
-            snow(area, seconds, level);
-        }
-        Sky::Storm => {
-            clouds(area, seconds, 3, false);
-            storm_light(area, seconds);
-            rain(area, seconds, 3);
-        }
-        Sky::Clear | Sky::Unknown => {}
-    }
-    pop_clip();
 }
 
-fn point(area: RectF, x: f32, y: f32) -> Ponto {
-    pt(area.left + (area.right - area.left) * x, area.top + (area.bottom - area.top) * y)
+fn photo_background(bitmap: &ID2D1Bitmap, area: RectF, opacity: f32, travel: f32, seconds: f32) {
+    let image = unsafe { bitmap.GetSize() };
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    let scale = (image.width / width).min(image.height / height) / (1.0 + travel * 2.2);
+    let (crop_w, crop_h) = (width * scale, height * scale);
+    let spare = (image.width - crop_w) * 0.5;
+    let x = spare + spare.min(image.width * travel) * (seconds * 0.039).sin();
+    let y = (image.height - crop_h) * 0.5;
+    let crop = rf(x, y, x + crop_w, y + crop_h);
+    unsafe {
+        rt().DrawBitmap(bitmap, Some(&area), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&crop));
+    }
 }
 
 fn noise(seed: u32) -> f32 {
@@ -124,69 +188,20 @@ fn glow(brush: &ID2D1RadialGradientBrush, center: Ponto, rx: f32, ry: f32, opaci
     }
 }
 
-fn daylight(area: RectF, sky: Sky) {
-    let sun = point(area, 0.84, 0.16);
-    let radius = (area.right - area.left).min(area.bottom - area.top);
-    if let Some(light) = soft_brush(rgb(255, 218, 149, 0.52)) {
-        glow(&light, sun, radius * 0.48, radius * 0.40, 0.68);
-        glow(&light, sun, radius * 0.19, radius * 0.19, 0.83);
-    }
-    if matches!(sky, Sky::Clear | Sky::Clouds(1)) {
-        circle(sun, (radius * 0.023).clamp(7.0, 20.0), rgb(255, 242, 202, 0.88), true, 0.0);
-    }
-}
-
-fn stars(area: RectF, seconds: f32) {
-    for i in 0..62 {
-        let k = i * 7;
-        let c = point(area, noise(k), noise(k + 1) * 0.82);
-        let flicker = (seconds * 0.85 + noise(k + 2) * 15.0).sin();
-        let alpha = (0.16 + noise(k + 3) * 0.49 + flicker * 0.12) * (1.0 - noise(k + 1) * 0.54);
-        circle(c, 0.45 + noise(k + 4) * 0.9, rgb(211, 230, 255, alpha), true, 0.0);
-    }
-}
-
-fn clouds(area: RectF, seconds: f32, density: u8, day: bool) {
-    let (width, height) = (area.right - area.left, area.bottom - area.top);
-    let tint = if day { rgb(222, 240, 252, 0.66) } else { rgb(143, 162, 192, 0.48) };
-    let stops = [(0.0, tint), (0.46, Cor { a: tint.a * 0.80, ..tint }), (0.76, Cor { a: tint.a * 0.31, ..tint }), (1.0, Cor { a: 0.0, ..tint })];
-    let Some(light) = (unsafe { radial(rt(), &stops, pt(0.0, 0.0), pt(0.0, 0.0), 1.0, 1.0) }) else { return };
-    let Some(shade) = soft_brush(rgb(8, 18, 37, 0.53)) else { return };
-    let count = u32::from(density) + 2;
-    let bank_width = (width * (0.14 + f32::from(density) * 0.04)).clamp(88.0, 360.0);
-    for i in 0..count {
-        let k = i * 51;
-        let span = width + 4.0 * bank_width;
-        let phase = (i as f32 / count as f32 + noise(k) * 0.13 + seconds * (3.5 + noise(k + 1) * 4.0) / span).rem_euclid(1.0);
-        let x = area.left - 2.0 * bank_width + phase * span;
-        let y = area.top + height * (0.15 + (i % 3) as f32 * 0.11 + noise(k + 2) * 0.057);
-        let ry = (height * (0.074 + noise(k + 3) * 0.075)).clamp(32.0, 120.0);
-        // A sombra e os volumes menores dão profundidade sem contornos duros.
-        glow(&shade, pt(x, y + ry * 0.46), bank_width * 1.35, ry, 0.67);
-        glow(&light, pt(x, y + ry * 0.16), bank_width * 1.33, ry * 0.72, 0.53);
-        for j in 0..7 {
-            let n = k + 5 + j * 5;
-            let px = x + (j as f32 / 6.0 - 0.5) * bank_width * 1.85;
-            let py = y - ry * (0.11 + noise(n) * 0.69);
-            glow(&light, pt(px, py), bank_width * (0.27 + noise(n + 1) * 0.35), ry * (0.43 + noise(n + 2) * 0.62), 0.34 + noise(n + 3) * 0.49);
-        }
-    }
-}
-
 fn fog(area: RectF, seconds: f32, day: bool) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
-    let tint = if day { rgb(203, 228, 221, 0.51) } else { rgb(143, 175, 185, 0.44) };
+    let tint = if day { rgb(200, 222, 225, 0.40) } else { rgb(143, 175, 185, 0.34) };
     let Some(brush) = soft_brush(tint) else { return };
-    for layer in 0..5 {
-        let n = layer * 9 + 311;
-        let radius = width * (0.49 + noise(n) * 0.40);
+    for layer in 0..4 {
+        let n = layer * 17 + 311;
+        let radius = width * (0.35 + noise(n) * 0.42);
         let span = width + 2.0 * radius;
-        let direction = if layer % 2 == 0 { 1.0 } else { -1.0 };
         for i in 0..3 {
-            let phase = (i as f32 / 3.0 + noise(n + 1) + seconds * direction * (3.2 + layer as f32 * 2.5) / span).rem_euclid(1.0);
+            let phase = (i as f32 / 3.0 + noise(n + 1) + seconds * (2.0 + layer as f32 * 3.0) / span).rem_euclid(1.0);
             let x = area.left - radius + phase * span;
-            let y = area.top + height * (0.25 + layer as f32 * 0.16 + noise(n + 2 + i) * 0.068);
-            glow(&brush, pt(x, y), radius, height * (0.05 + noise(n + 5 + i) * 0.11), 0.51 + noise(n + 2 + i) * 0.25);
+            let lift = (seconds * 0.062 + noise(n + 8 + i) * 6.0).sin() * 0.028;
+            let y = area.top + height * (0.28 + layer as f32 * 0.17 + noise(n + 2 + i) * 0.17 + lift);
+            glow(&brush, pt(x, y), radius, height * (0.09 + noise(n + 5 + i) * 0.17), 0.45 + noise(n + 2 + i) * 0.45);
         }
     }
 }
@@ -195,24 +210,29 @@ fn storm_light(area: RectF, seconds: f32) {
     let strength = (1.0 - (seconds.rem_euclid(15.0) - 9.0).abs() / 0.53).max(0.0).powi(2);
     if strength > 0.0 {
         if let Some(brush) = soft_brush(rgb(184, 194, 240, 0.33)) {
-            glow(&brush, point(area, 0.81, 0.16), (area.right - area.left) * 0.4, (area.bottom - area.top) * 0.35, strength);
+            let (width, height) = (area.right - area.left, area.bottom - area.top);
+            glow(&brush, pt(area.left + width * 0.81, area.top + height * 0.16), width * 0.4, height * 0.35, strength);
         }
     }
 }
 
-fn rain(area: RectF, seconds: f32, level: u8) {
+fn rain(area: RectF, seconds: f32, level: u8, wind: f32) {
     let width = area.right - area.left;
     let height = area.bottom - area.top;
-    let count = ((width / 7.0) as u32).clamp(28, 155) * u32::from(level) / 2;
+    let count = ((width / 5.0) as u32).clamp(28, 190) * u32::from(level) / 2;
+    let slope = 0.14 + wind.max(0.0).min(90.0) * 0.007;
     for i in 0..count {
         let k = i * 7 + 101;
-        let depth = 0.3 + noise(k) * 0.7;
-        let length = (6.0 + f32::from(level) * 7.0) * depth;
-        let dx = length * 0.37;
+        let depth = 0.20 + noise(k) * 0.80;
+        let length = (5.0 + f32::from(level) * 8.0) * depth;
+        let dx = length * slope;
         let fall = seconds * (160.0 + 320.0 * depth);
         let y = area.top - length + (noise(k + 1) * height + fall).rem_euclid(height + 2.0 * length);
-        let x = area.left - length + (noise(k + 2) * width - fall * 0.37).rem_euclid(width + 2.0 * length);
-        line(pt(x, y), pt(x - dx, y + length), rgb(182, 216, 247, 0.13 + depth * 0.27), 0.45 + depth * 0.72);
+        let x = area.left - length + (noise(k + 2) * width - fall * slope).rem_euclid(width + 2.0 * length);
+        let weight = 0.35 + depth * 0.72;
+        let mid = pt(x - dx * 0.44, y + length * 0.44);
+        line(pt(x, y), mid, rgb(182, 211, 244, 0.055 + depth * 0.10), weight);
+        line(mid, pt(x - dx, y + length), rgb(187, 216, 248, 0.08 + depth * 0.24), weight);
     }
 }
 

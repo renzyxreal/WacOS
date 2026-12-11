@@ -17,7 +17,7 @@ use comum::windows::Win32::System::Time::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
-use sky::Sky;
+use sky::{Sky, SkyPhotos};
 
 const SB_W: f32 = 230.0;
 const WM_DATA: u32 = WM_APP + 5;
@@ -86,6 +86,7 @@ struct App {
     g_total: f32,
     reduce_motion: bool,
     sky_started: Option<Instant>,
+    sky_photos: SkyPhotos,
     tf: std::collections::HashMap<&'static str, IDWriteTextFormat>,
 }
 static A: Global<Option<App>> = Global::new(None);
@@ -564,7 +565,7 @@ fn grad_fill(r: RectF, a_: Cor, b: Cor, p0: Ponto, p1: Ponto, rad: f32) {
 fn sky_fill(r: RectF, w: &Wx) {
     let scene = if w.ok { Sky::from_code(w.code) } else { Sky::Unknown };
     let seconds = a().sky_started.map_or(0.0, |started| started.elapsed().as_secs_f32());
-    sky::draw(r, scene, w.day, seconds);
+    a().sky_photos.draw(r, scene, w.day, seconds, w.wind);
 }
 fn glass_card(r: RectF) {
     fill(r, rgb(255, 255, 255, 0.15), 18.0);
