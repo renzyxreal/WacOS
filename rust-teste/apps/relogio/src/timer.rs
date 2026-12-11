@@ -1,7 +1,7 @@
 pub const MAX_SECONDS: u32 = 24 * 60 * 60;
 pub const RECENT_LIMIT: usize = 5;
 pub const PRESET_MINUTES: [u32; 7] = [1, 3, 5, 10, 15, 30, 60];
-// As mesmas opções de sons do Timer da Ilha, disponíveis no pacote em sons/mac.
+// The Island timer uses the same sounds from the packaged sons/mac directory.
 pub const INSTALLED_TONES: [&str; 10] = ["Glass", "Hero", "Ping", "Pop", "Purr", "Submarine", "Funk", "Tink", "Blow", "Sosumi"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

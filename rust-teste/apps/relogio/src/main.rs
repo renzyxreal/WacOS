@@ -327,7 +327,7 @@ extern "system" fn timer_field_sub(h: HWND, m: u32, w_: WPARAM, l: LPARAM, id: u
 
 fn edit_duration(unit: Unit) {
     let value = format!("{:02}", unit.value(a().tm_preset.seconds));
-    // Mantém o EDIT nativo para foco e teclado e desenha o valor no mesmo lugar com DirectWrite.
+    // Keep the native edit control for focus and keyboard input. Draw its value in place with DirectWrite.
     let pixel = 1.0 / sc();
     field_open(rf(0.0, 0.0, pixel, pixel), &value, pixel, false, move |value, key| {
         a().tm_editing = None;
@@ -375,12 +375,12 @@ fn edit_timer_name(id: i32, r: RectF) {
 }
 
 fn tone_label(tone: Tone) -> String {
-    tr(match tone {
-        Tone::Default => "Padrão",
-        Tone::Chime => "Notificações",
-        Tone::Silent => "Nenhum",
-        Tone::Installed(name) => return name.into(),
-    })
+    match tone {
+        Tone::Default => tr("Padrão"),
+        Tone::Chime => tr_pick("Notificações", "Notifications"),
+        Tone::Silent => tr_pick("Nenhum", "None"),
+        Tone::Installed(name) => name.into(),
+    }
 }
 
 fn preset_label(preset: &Preset) -> String {
@@ -458,7 +458,7 @@ fn timer_quick_menu(r: RectF) {
         let Ok(menu) = CreatePopupMenu() else { return };
         append_menu(menu, MF_STRING, 1, &format!("{}…", tr("Criar")));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_menu(menu, MF_GRAYED, 0, &tr("Duração"));
+        append_menu(menu, MF_GRAYED, 0, &tr_pick("Duração", "Duration"));
         for (i, minutes) in timer::PRESET_MINUTES.into_iter().enumerate() {
             let label = if minutes == 60 { "1 h".into() } else { format!("{minutes} min") };
             append_menu(menu, MF_STRING, 10 + i, &label);
@@ -814,7 +814,7 @@ fn timer_ring(center: Ponto, radius: f32, ratio: f32, track: Cor, progress: Cor)
 }
 
 fn timer_ring_time(utc_now: u64, now: u64, deadline: u64) -> Option<String> {
-    // O countdown usa o relógio monotônico, enquanto a hora exibida é a hora local.
+    // The countdown uses a monotonic clock. The displayed ring time uses local time.
     let offset_ms = i64::try_from(i128::from(deadline) - i128::from(now)).ok()?;
     let ticks = utc_now.checked_add_signed(offset_ms.checked_mul(10_000)?)?;
     let time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
@@ -933,7 +933,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         let paused = matches!(item.state, TimerState::Paused { .. });
         timer_ring(center, radius, fraction, divider, if paused { gray } else { accent });
         let done = item.state == TimerState::Finished;
-        let label = if done { tr("Concluído") } else { fmt_time(ms + 999, false) };
+        let label = if done { tr_pick("Concluído", "Done") } else { fmt_time(ms + 999, false) };
         let font = if done { BTN } else if text_w(tf(TIMER_DIAL), &label) <= radius * 2.0 - 18.0 { TIMER_DIAL } else { TIMER_INPUT_SMALL };
         text(&label, tf(font), rf(center.x - radius + 8.0, center.y - 25.0, center.x + radius - 8.0, center.y + 25.0), txt);
         if let Some(time) = item.ring_deadline().and_then(|deadline| timer_ring_time(utc_now, now, deadline)) {
