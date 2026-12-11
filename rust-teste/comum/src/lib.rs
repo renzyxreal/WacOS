@@ -43,6 +43,7 @@ pub mod temperatura;
 pub mod url_busca; // URLs que o Shell aceita buscar (fontes da Ilha)
 pub mod util;
 pub mod vidro;
+pub mod weather_sky;
 
 pub use cfmt::Arg;
 pub use idioma::{tr, tr_pick};

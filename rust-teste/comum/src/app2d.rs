@@ -1155,17 +1155,31 @@ fn trocou_tema() {
     }
 }
 
-/// Carrega um PNG como bitmap do Direct2D no rt atual
+/// Load an image file as a bitmap for the current Direct2D render target.
 pub fn load_bitmap(caminho: &std::path::Path) -> Option<ID2D1Bitmap> {
     unsafe {
         let w_ = wic()?;
         let p = wz(&caminho.to_string_lossy());
         let dec = w_.CreateDecoderFromFilename(pc(&p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let fr = dec.GetFrame(0).ok()?;
-        let cv = w_.CreateFormatConverter().ok()?;
-        cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-        rt().CreateBitmapFromWicBitmap(&cv, None).ok()
+        decoded_bitmap(rt(), &w_, &dec)
     }
+}
+
+/// Decode an embedded image directly from memory.
+pub fn load_bitmap_bytes(target: &ID2D1RenderTarget, bytes: &[u8]) -> Option<ID2D1Bitmap> {
+    unsafe {
+        let w_ = wic()?;
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let dec = w_.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        decoded_bitmap(target, &w_, &dec)
+    }
+}
+
+unsafe fn decoded_bitmap(target: &ID2D1RenderTarget, w_: &IWICImagingFactory, dec: &IWICBitmapDecoder) -> Option<ID2D1Bitmap> {
+    let fr = dec.GetFrame(0).ok()?;
+    let cv = w_.CreateFormatConverter().ok()?;
+    cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    target.CreateBitmapFromWicBitmap(&cv, None).ok()
 }
 
 /// O tratamento comum das mensagens (WM_PAINT chama `paint`)
