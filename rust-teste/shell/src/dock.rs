@@ -1935,14 +1935,29 @@ fn paint_back() {
             st.last_bg = rf(0.0, 0.0, 0.0, 0.0);
             return;
         }
+        let was_visible = IsWindowVisible(st.back).as_bool();
         let same = st.bg.left == st.last_bg.left && st.bg.top == st.last_bg.top && st.bg.right == st.last_bg.right && st.bg.bottom == st.last_bg.bottom;
-        if same && IsWindowVisible(st.back).as_bool() {
+        if same && was_visible {
             return;
         }
+        // Ao reaparecer (ex.: ocultar automático sobre app maximizado/tela cheia), garante que o Dock volte ao topo
+        // (o Windows pode rebaixar janelas TOPMOST atrás de apps DirectComposition/Mica em primeiro plano).
+        if !was_visible {
+            let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            menus_por_cima();
+        }
+        // Só posiciona o vidro atrás de thumb_wnd quando thumb_wnd está realmente visível; quando escondida,
+        // thumb_wnd fica no fundo da ordem Z e puxava o vidro do Dock para trás das janelas dos outros apps.
+        let after = if !st.thumb_wnd.0.is_null() && IsWindowVisible(st.thumb_wnd).as_bool() {
+            let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            st.thumb_wnd
+        } else {
+            st.icons
+        };
         st.last_bg = st.bg;
         let rad = dock_radius();
         if st.glass {
-            let _ = SetWindowPos(st.back, if st.thumb_wnd.0.is_null() { st.icons } else { st.thumb_wnd }, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             backdrop::set(st.back, w as f32, h as f32, rad * k, glass_tint());
             return;
         }
@@ -1952,7 +1967,7 @@ fn paint_back() {
         y += inn;
         w -= 2 * inn;
         h -= 2 * inn;
-        let _ = SetWindowPos(st.back, if st.thumb_wnd.0.is_null() { st.icons } else { st.thumb_wnd }, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let Some(rt) = ui::begin(&mut st.sb, w, h, k) else { return };
         let dark = ui::dark();
         let mut fill = if dark { col(0.11, 0.11, 0.12, 0.30) } else { col(1.0, 1.0, 1.0, 0.20) };
@@ -4705,11 +4720,14 @@ fn raise_v() {
     }
     let alheias = shell::alheias_no_topo();
     unsafe {
-        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if !st.thumb_wnd.0.is_null() {
+        let after = if !st.thumb_wnd.0.is_null() && IsWindowVisible(st.thumb_wnd).as_bool() {
             let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // miniaturas acima do vidro
-        }
+            st.thumb_wnd
+        } else {
+            st.icons
+        };
+        let _ = SetWindowPos(st.back, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     menus_por_cima();
     shell::devolve_alheias(&alheias);
