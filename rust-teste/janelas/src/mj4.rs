@@ -299,8 +299,10 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     let mut recusa = !i.sem_botoes_dir && i.patch_r <= 0.0;
     let mut porque: i32 = if recusa { 1 } else { 0 }; // 1 botões do app não medidos, 2 desenho do app debaixo dos botões do Mac
     if gancho_vivo() {
-        medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
-    } else if !i.sem_botoes_dir {
+        if !semaforos_direita() {
+            medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
+        }
+    } else if !i.sem_botoes_dir && !semaforos_direita() {
         // só numa faixa de ±10 pt em volta do centro dos botões
         let cy = y0 + (lights_y(i, bh as f32 / sc) * sc) as i32;
         let (ba, bb) = (ya.max(cy - (10.0 * sc) as i32), yb.min(cy + (10.0 * sc) as i32));
@@ -471,7 +473,8 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             y += 1;
         }
         // (5) o grupo do app logo antes dos botões do Windows vai para a borda direita (só com a faixa filha)
-        if i.filho && i.cromo && i.patch_r > 0.0 {
+        // (com semaforos_direita os botões do Mac ocupam essa borda: o grupo fica onde está, coberto)
+        if i.filho && i.cromo && i.patch_r > 0.0 && !semaforos_direita() {
             let pr0 = x1 - (i.patch_r * sc) as i32;
             let need = (24.0 * sc) as i32;
             let mut e1 = -1;

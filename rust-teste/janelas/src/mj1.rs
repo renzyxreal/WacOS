@@ -950,9 +950,16 @@ pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
 /// estão
 pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
-    // a barra unificada do macOS 27 (os apps do WacOS) também segue o ajuste: o light_x usa o mesmo recuo da barra
-    // unificada (26, 49 e 72 pt da borda) e o app deixa essa faixa livre do lado direito, como já faz do esquerdo
-    (i.custom && i.direita) || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0)
+    // o ajuste vale na barra padrão, na unificada do macOS 27 (os apps do WacOS) e nos apps com barra própria
+    // (barra_mac_propria=1: Chrome, Discord, Zen...): os três botões vão para o canto direito, na ordem do Windows.
+    // Com ele, a faixa pintada passa a ser a da direita (patch_left devolve 0) e o mj4 não leva mais grupos do app
+    // para o lado dos botões: o que o app desenha à esquerda fica onde está
+    G_DIREITA.load(Ordering::SeqCst) && !i.sem_botoes_dir
+}
+/// semaforos_direita=1 (Ajustes > Experimental): o mj4 não move o que o app desenha na barra, os botões do Mac
+/// ocupam a faixa da direita
+pub fn semaforos_direita() -> bool {
+    G_DIREITA.load(Ordering::SeqCst)
 }
 /// centro (pt) do botão k (0 vermelho, 1 amarelo, 2 verde) numa barra de ww pt; o desenho e o clique usam esta
 pub fn light_x(i: &Info, k: usize, ww: f32) -> f32 {
@@ -971,8 +978,8 @@ pub fn patch_l(i: &Info) -> f32 {
 }
 /// a faixa da esquerda pintada: os botões e, quando há, o grupo movido para depois deles
 pub fn patch_left(i: &Info) -> f32 {
-    if i.custom && i.direita {
-        return 0.0; // os botões estão na faixa da direita
+    if lights_right(i) {
+        return 0.0; // os botões (e a faixa pintada) estão na faixa da direita
     }
     let sc = scale(i.owner);
     let mut w_ = patch_l(i);
@@ -986,6 +993,9 @@ pub fn patch_left(i: &Info) -> f32 {
 }
 /// onde a linha das abas começa (gancho do Chrome)
 pub fn lead_w(i: &Info) -> f32 {
+    if lights_right(i) {
+        return 0.0; // a linha das abas começa na borda: os botões do Mac não estão à esquerda
+    }
     let (lx0, lp, lr) = lights_layout(i);
     lx0 + 2.0 * lp + lr + 4.0
 }
