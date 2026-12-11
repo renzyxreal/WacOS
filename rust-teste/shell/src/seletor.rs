@@ -313,10 +313,14 @@ fn show() {
         let mut c = POINT::default();
         let _ = GetCursorPos(&mut c);
         *CURSOR_REF.get() = c; // issue #324: só mexer o mouse muda a seleção
+        // Ajustes > Teclado > "Alt+Tab: seletor só na tela principal" (seletor_tela_principal=1): o seletor abre sempre
+        // no meio da tela principal, mesmo com o ponteiro em outra tela. Desligado, abre na tela do ponteiro
+        let travado = shell::setting("seletor_tela_principal", "0") == "1";
+        let tela = if travado { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) } else { MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY) };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(tela, &mut mi);
         let mon = mi.rcMonitor;
-        let k = sc();
+        let k = if travado { ui::scale_mon(tela) } else { sc() };
         st.k = 1f32.min((mon.right - mon.left) as f32 * 0.94 / k / panel_w()); // encolhe quando não cabe
         let (wpx, hpx) = ((panel_w() * st.k * k).round() as i32, (st.m.panel_h * st.k * k).round() as i32);
         let (x, y) = ((mon.left + mon.right - wpx) / 2, (mon.top + mon.bottom - hpx) / 2);
