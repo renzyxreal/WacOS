@@ -886,3 +886,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Rysuje prawdziwe szkło shaderem Direct3D: soczewka jest liczona w każdym punkcie krawędzi, kolory rozdzielają się na brzegu, a połysk zyskuje odbicie. Jeśli karta graficzna odmówi, samo wraca do zwykłego szkła." },
 { L"Nome escuro em papel de parede claro", L"Ciemne nazwy na jasnej tapecie" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Po wyłączeniu nazwy są zawsze białe z cieniem, jak na Macu." },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"Gdy gra przechodzi na pierwszy plan, WacOS wyłącza prawdziwe szkło, efekty podążające za myszą i Aktywne narożniki oraz zużywa mniej procesora, aż gra zostanie zamknięta. Zwalnia też pamięć wideo WacOS i wstrzymuje nasłuchiwanie imienia asystenta. Nierozpoznane gry można dopisać do jogos.txt w folderze ustawień." },
+{ L"Avisar quando o Modo Jogo ligar", L"Powiadamiaj o włączeniu trybu gry" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Pokazuje „Tryb gry włączony” u góry ekranu przez kilka sekund, gdy gra zostanie rozpoznana." },
+{ L"Modo Jogo ligado", L"Tryb gry włączony" },

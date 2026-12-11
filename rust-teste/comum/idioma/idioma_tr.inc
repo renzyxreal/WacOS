@@ -1122,3 +1122,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Gerçek camı bir Direct3D gölgelendiricisiyle çizer: mercek kenarın her noktasında hesaplanır, renkler kenarda ayrılır ve parlaklık yansıma kazanır. Ekran kartı reddederse kendiliğinden her zamanki cama döner." },
 { L"Nome escuro em papel de parede claro", L"Açık duvar kâğıdında koyu adlar" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Kapalıyken adlar, Mac’teki gibi her zaman gölgeli beyaz olur." },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"Bir oyun öne geldiğinde WacOS gerçek camı, fareyi izleyen efektleri ve Etkin Köşeler’i kapatır ve oyun kapanana kadar daha az işlemci kullanır. Ayrıca WacOS’un video belleğini boşaltır ve asistanın adını dinlemeyi duraklatır. Tanınmayan oyunlar ayarlar klasöründeki jogos.txt dosyasına eklenebilir." },
+{ L"Avisar quando o Modo Jogo ligar", L"Oyun Modu açıldığında bildir" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Bir oyun tanındığında ekranın üstünde birkaç saniye \"Oyun Modu açık\" gösterir." },
+{ L"Modo Jogo ligado", L"Oyun Modu açık" },

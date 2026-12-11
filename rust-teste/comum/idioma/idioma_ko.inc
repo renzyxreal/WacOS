@@ -886,3 +886,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Direct3D 셰이더로 실제 유리를 그립니다. 렌즈가 가장자리의 모든 지점에서 계산되고, 테두리에서 색이 갈라지며, 광택에 반사가 더해집니다. 그래픽 카드가 거부하면 자동으로 평소 유리로 돌아갑니다." },
 { L"Nome escuro em papel de parede claro", L"밝은 배경화면에서 이름을 어둡게 표시" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"끄면 Mac처럼 이름이 항상 그림자가 있는 흰색으로 표시됩니다." },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"게임이 앞으로 나오면 WacOS는 실제 유리, 마우스를 따라가는 효과와 핫 코너를 끄고 게임이 종료될 때까지 프로세서를 덜 사용합니다. 또한 WacOS의 비디오 메모리를 해제하고 어시스턴트 이름 듣기를 일시 정지합니다. 인식되지 않는 게임은 설정 폴더의 jogos.txt에 추가할 수 있습니다." },
+{ L"Avisar quando o Modo Jogo ligar", L"게임 모드가 켜지면 알림" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"게임이 인식되면 화면 상단에 \"게임 모드 켜짐\"을 몇 초 동안 표시합니다." },
+{ L"Modo Jogo ligado", L"게임 모드 켜짐" },

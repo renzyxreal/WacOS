@@ -952,3 +952,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Vẽ kính thật bằng shader Direct3D: thấu kính được tính tại mọi điểm của viền, màu sắc tách ra ở mép và độ bóng có thêm phản chiếu. Nếu card đồ họa từ chối, tự động quay lại kính thông thường." },
 { L"Nome escuro em papel de parede claro", L"Tên tối trên hình nền sáng" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Khi tắt, tên luôn có màu trắng với bóng đổ, giống như trên Mac." },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"Khi một trò chơi được đưa ra trước, WacOS sẽ tắt kính thật, các hiệu ứng đi theo chuột và Góc nóng, đồng thời dùng ít thời gian bộ xử lý hơn cho đến khi trò chơi thoát. Nó cũng giải phóng bộ nhớ video của WacOS và tạm dừng việc lắng nghe tên trợ lý. Các trò chơi không được nhận diện có thể được thêm vào jogos.txt trong thư mục cài đặt." },
+{ L"Avisar quando o Modo Jogo ligar", L"Thông báo khi Chế độ trò chơi bật" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Hiển thị \"Đã bật Chế độ trò chơi\" ở đầu màn hình trong vài giây khi nhận diện được trò chơi." },
+{ L"Modo Jogo ligado", L"Đã bật Chế độ trò chơi" },
