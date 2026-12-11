@@ -1,6 +1,8 @@
 pub const MAX_SECONDS: u32 = 24 * 60 * 60;
 pub const RECENT_LIMIT: usize = 5;
 pub const PRESET_MINUTES: [u32; 7] = [1, 3, 5, 10, 15, 30, 60];
+// As mesmas opções de sons do Timer da Ilha, disponíveis no pacote em sons/mac.
+pub const INSTALLED_TONES: [&str; 10] = ["Glass", "Hero", "Ping", "Pop", "Purr", "Submarine", "Funk", "Tink", "Blow", "Sosumi"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
@@ -49,10 +51,29 @@ pub enum Tone {
     Default,
     Chime,
     Silent,
+    Installed(&'static str),
 }
 
 impl Tone {
-    pub const ALL: [Self; 3] = [Self::Default, Self::Chime, Self::Silent];
+    pub const SYSTEM: [Self; 3] = [Self::Default, Self::Chime, Self::Silent];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Default => "0",
+            Self::Chime => "1",
+            Self::Silent => "2",
+            Self::Installed(name) => name,
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "0" => Some(Self::Default),
+            "1" => Some(Self::Chime),
+            "2" => Some(Self::Silent),
+            name => INSTALLED_TONES.into_iter().find(|&tone| tone == name).map(Self::Installed),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +197,16 @@ mod tests {
         assert_eq!(Unit::Seconds.step(59, 1), 59);
         assert_eq!(Unit::Hours.step(23 * 3600, 1), MAX_SECONDS);
         assert_eq!(Unit::Minutes.step(MAX_SECONDS, 1), MAX_SECONDS);
+    }
+
+    #[test]
+    fn sound_keys_preserve_legacy_recents_and_reject_paths() {
+        for (key, tone) in [("0", Tone::Default), ("1", Tone::Chime), ("2", Tone::Silent), ("Glass", Tone::Installed("Glass"))] {
+            assert_eq!(Tone::from_key(key), Some(tone));
+            assert_eq!(tone.key(), key);
+        }
+        assert_eq!(Tone::from_key("..\\Glass.wav"), None);
+        assert_eq!(Tone::from_key("Other"), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
+use comum::windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use comum::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::LibraryLoader::*;
@@ -362,7 +363,7 @@ fn timer_preset(id: i32) -> Option<&'static mut Preset> {
 fn edit_timer_name(id: i32, r: RectF) {
     let Some(preset) = timer_preset(id) else { return };
     let value = preset.name.clone();
-    field_open(rf(r.left + 8.0, r.top, r.right - 8.0, r.bottom), &value, 15.0, false, move |value, key| {
+    field_open(rf(r.left + 11.0, r.top, r.right - 11.0, r.bottom), &value, 12.0, false, move |value, key| {
         if key != VK_ESCAPE.0 as i32 {
             if let Some(preset) = timer_preset(id) {
                 preset.name = value.trim().chars().take(100).collect();
@@ -376,6 +377,7 @@ fn tone_label(tone: Tone) -> String {
         Tone::Default => "Padrão",
         Tone::Chime => "Notificações",
         Tone::Silent => "Nenhum",
+        Tone::Installed(name) => return name.into(),
     })
 }
 
@@ -384,20 +386,30 @@ fn preset_label(preset: &Preset) -> String {
     if preset.name.is_empty() { duration } else { format!("{} · {duration}", preset.name) }
 }
 
+fn timer_sound_dir() -> std::path::PathBuf {
+    install_dir().join("sons").join("mac")
+}
+
 fn timer_sound_menu(id: i32, r: RectF) {
     let Some(preset) = timer_preset(id) else { return };
     let current = preset.tone;
+    let sounds = timer_sound_dir();
+    let mut tones = Tone::SYSTEM.to_vec();
+    tones.extend(timer::INSTALLED_TONES.into_iter().filter(|name| sounds.join(format!("{name}.wav")).is_file()).map(Tone::Installed));
     let scale = sc();
     let scr = to_screen(wnd(), (r.left * scale) as i32, (r.bottom * scale) as i32);
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        for (i, tone) in Tone::ALL.into_iter().enumerate() {
+        for (i, &tone) in tones.iter().enumerate() {
+            if i == Tone::SYSTEM.len() {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
             append_menu(menu, MF_STRING | if tone == current { MF_CHECKED } else { MF_UNCHECKED }, i + 1, &tone_label(tone));
         }
         let choice = TrackPopupMenu(menu, TPM_RETURNCMD, scr.x, scr.y, 0, wnd(), None).0;
         let _ = DestroyMenu(menu);
         if choice > 0 {
-            if let (Some(tone), Some(preset)) = (Tone::ALL.get(choice as usize - 1), timer_preset(id)) {
+            if let (Some(tone), Some(preset)) = (tones.get(choice as usize - 1), timer_preset(id)) {
                 preset.tone = *tone;
             }
         }
@@ -412,7 +424,7 @@ fn load_recent_timers() {
         if !(1..=timer::MAX_SECONDS).contains(&seconds) {
             return None;
         }
-        let tone = *Tone::ALL.get(fields.next()?.parse::<usize>().ok()?)?;
+        let tone = Tone::from_key(fields.next()?).unwrap_or_default();
         Some(Preset { seconds, tone, name: unesc(fields.next()?) })
     }).take(timer::RECENT_LIMIT).collect();
 }
@@ -425,7 +437,7 @@ fn start_timer(preset: Preset) {
     app.tm_view = TimerView::All;
     app.tm_scroll = 0.0;
     timer::remember(&mut app.tm_recent, preset);
-    let lines: Vec<String> = app.tm_recent.iter().map(|p| format!("{}\t{}\t{}", p.seconds, p.tone as u8, esc(&p.name))).collect();
+    let lines: Vec<String> = app.tm_recent.iter().map(|p| format!("{}\t{}\t{}", p.seconds, p.tone.key(), esc(&p.name))).collect();
     write_lines(&app.file.with_extension("timers.txt"), &lines);
 }
 
@@ -735,29 +747,30 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
 }
 
 fn paint_timer_toolbar(sz: D2D_SIZE_F, dark: bool, glass: bool, txt: Cor, neutro: Cor) {
-    let add = rf(sz.width - 47.0, 8.0, sz.width - 11.0, 44.0);
+    let add = rf(sz.width - 44.0, 8.0, sz.width - 8.0, 44.0);
     let back_x = if glass { 60.0 } else { 12.0 };
-    let back = rf(back_x, 8.0, back_x + 40.0, 44.0);
+    let back = rf(back_x, 8.0, back_x + 36.0, 44.0);
     let back_enabled = a().tm_view != TimerView::All && !a().timers.is_empty();
     for (kind, r) in [(H::TmAdd, add), (H::TmBack, back)] {
         if kind == H::TmBack && !back_enabled {
             continue;
         }
         let hover = a().tm_hover == Some((kind, 0));
+        let radius = if kind == H::TmAdd { 9.0 } else { 18.0 };
+        let center = pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         if glass {
-            glass_button(r, dark, hover);
+            glass_button_radius(r, dark, hover, radius);
             bar_button(r);
         } else {
-            let radius = if kind == H::TmAdd { 18.0 } else { 9.0 };
             fill(r, neutro, radius);
             if hover {
                 fill(r, if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.08) }, radius);
             }
         }
         if kind == H::TmAdd {
-            icon_plus(pt((r.left + r.right) / 2.0, 26.0), txt, 7.0);
+            icon_plus(center, txt, 7.0);
         } else {
-            text("‹", tf(TIMER_INPUT_SMALL), r, txt);
+            timer_icon(TimerIcon::Back, r, txt);
         }
         hit(kind, 0, r);
     }
@@ -801,6 +814,7 @@ fn timer_ring(center: Ponto, radius: f32, ratio: f32, track: Cor, progress: Cor)
 #[derive(Clone, Copy)]
 enum TimerIcon {
     Play,
+    Back,
     Pause,
     Close,
 }
@@ -811,6 +825,7 @@ fn timer_icon(icon: TimerIcon, r: RectF, color: Cor) {
     let p = |dx: f32, dy: f32| pt(x + dx, y + dy);
     let strokes = match icon {
         TimerIcon::Play => [(p(-3.0, -6.0), p(4.0, 0.0)), (p(4.0, 0.0), p(-3.0, 6.0))],
+        TimerIcon::Back => [(p(3.0, -6.0), p(-4.0, 0.0)), (p(-4.0, 0.0), p(3.0, 6.0))],
         TimerIcon::Pause => [(p(-3.0, -6.0), p(-3.0, 6.0)), (p(3.0, -6.0), p(3.0, 6.0))],
         TimerIcon::Close => [(p(-5.0, -5.0), p(5.0, 5.0)), (p(5.0, -5.0), p(-5.0, 5.0))],
     };
@@ -886,7 +901,8 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         control(hits, name_r, "", col(0.0, 0.0, 0.0, 0.0), fg, H::TmName, id, true);
         text(&name, tf(CARDSUBL), rf(left + 11.0, name_r.top, right - 11.0, name_r.bottom), fg);
         let sound_r = rf(left, top + 33.0, right, top + 62.0);
-        control(hits, sound_r, "", neutro, txt, H::TmSound, id, true);
+        glass_field(sound_r, dark);
+        control(hits, sound_r, "", col(0.0, 0.0, 0.0, 0.0), txt, H::TmSound, id, true);
         text(&tone_label(preset.tone), tf(CARDSUBL), rf(left + 11.0, sound_r.top, right - 28.0, sound_r.bottom), txt);
         text("▾", tf(BTN), rf(right - 28.0, sound_r.top, right - 4.0, sound_r.bottom), txt);
     };
@@ -910,8 +926,9 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
             .find(|&font| text_w(tf(font), "88") + 6.0 <= cell)
             .unwrap_or(TIMER_INPUT_SMALL);
         let digit_font = tf(font);
+        let digit_size = unsafe { digit_font.GetFontSize() };
         let highlight_w = (text_w(digit_font, "88") + 4.0).min(cell);
-        let highlight_h = (unsafe { digit_font.GetFontSize() } * 0.81).min(86.0);
+        let highlight_h = (digit_size * 0.81).min(86.0);
         let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
         let orange = if dark { rgb(183, 89, 30, 1.0) } else { rgb(168, 73, 19, 1.0) };
         for (i, (unit, name)) in Unit::ALL.into_iter().zip(["hr", "min", "sec"]).enumerate() {
@@ -938,8 +955,11 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
             }
             app.hits.push(Hit { kind: H::TmEdit, arg: unit as i32, r });
             if i + 1 < Unit::ALL.len() {
-                let colon_font = if font == TIMER_INPUT { TIMER_INPUT_MEDIUM } else { font };
-                text(":", tf(colon_font), rf(r.right, r.top, r.right + 20.0, r.bottom), gray);
+                let cy = (r.top + r.bottom) / 2.0;
+                let gap = digit_size * 0.14;
+                for y in [cy - gap, cy + gap] {
+                    circle(pt(r.right + 10.0, y), digit_size * 0.031, gray, true, 0.0);
+                }
             }
         }
         settings(&mut app.hits, &app.tm_preset, 0, top + 133.0, width);
@@ -1159,6 +1179,14 @@ fn play_timer_tone(tone: Tone) {
         Tone::Default => w!("SystemExclamation"),
         Tone::Chime => w!("SystemNotification"),
         Tone::Silent => return,
+        Tone::Installed(name) => {
+            let path = timer_sound_dir().join(format!("{name}.wav"));
+            let path = wz(&path.to_string_lossy());
+            if unsafe { PlaySoundW(pc(&path), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) }.as_bool() {
+                return;
+            }
+            w!("SystemExclamation")
+        }
     };
     unsafe { let _ = PlaySoundW(alias, None, SND_ALIAS | SND_ASYNC); }
 }
@@ -1452,7 +1480,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 on_dpi(w_, l);
                 return LRESULT(0);
             }
-            WM_SETTINGCHANGE => {
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                let enabled = BOOL::from(dark());
+                let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, (&enabled as *const BOOL).cast(), std::mem::size_of::<BOOL>() as u32);
                 invalidate();
                 return LRESULT(0);
             }
@@ -1661,6 +1691,36 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
+fn update_clock_formats() {
+    let disp = if comum::tema::atual() != comum::tema::Tema::Leopard && has_font("SF Pro Display") { "SF Pro Display".to_string() } else { family() };
+    let ic = icon_family();
+    use DWRITE_TEXT_ALIGNMENT_CENTER as C;
+    use DWRITE_TEXT_ALIGNMENT_LEADING as L;
+    use DWRITE_TEXT_ALIGNMENT_TRAILING as T;
+    let f = |s: f32, w_: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, fam: Option<&str>| fmt_full(s, w_, al, false, fam);
+    a().tf = vec![
+        f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // SEG
+        f(44.0, DWRITE_FONT_WEIGHT_LIGHT, L, Some(&disp)), // BIG (à esquerda, como no fim do wWinMain do C++)
+        f(44.0, DWRITE_FONT_WEIGHT_LIGHT, T, Some(&disp)), // BIGR
+        f(84.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // HUGE
+        f(16.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // ROW
+        f(13.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // SUB
+        f(15.0, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // BTN
+        f(16.0, DWRITE_FONT_WEIGHT_NORMAL, C, Some(&ic)), // ICON
+        f(16.0, DWRITE_FONT_WEIGHT_NORMAL, T, None),     // MONO
+        f(11.0, DWRITE_FONT_WEIGHT_BOLD, L, None),       // CITYB
+        f(9.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),      // CITYT
+        f(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, C, None),  // DIAL
+        f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // CARD
+        f(12.0, DWRITE_FONT_WEIGHT_NORMAL, C, None),     // CARDSUB
+        f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
+        f(92.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // TIMER_INPUT
+        f(41.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_DIAL
+        f(34.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_INPUT_SMALL
+        f(68.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_INPUT_MEDIUM
+    ];
+}
+
 fn main() {
     if !app2d::init() {
         std::process::exit(1);
@@ -1706,33 +1766,8 @@ fn main() {
     }
     load();
     load_recent_timers();
-    let disp = if has_font("SF Pro Display") { "SF Pro Display".to_string() } else { family() };
-    let ic = icon_family();
-    use DWRITE_TEXT_ALIGNMENT_CENTER as C;
-    use DWRITE_TEXT_ALIGNMENT_LEADING as L;
-    use DWRITE_TEXT_ALIGNMENT_TRAILING as T;
-    let f = |s: f32, w_: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, fam: Option<&str>| fmt_full(s, w_, al, false, fam);
-    a().tf = vec![
-        f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // SEG
-        f(44.0, DWRITE_FONT_WEIGHT_LIGHT, L, Some(&disp)), // BIG (à esquerda, como no fim do wWinMain do C++)
-        f(44.0, DWRITE_FONT_WEIGHT_LIGHT, T, Some(&disp)), // BIGR
-        f(84.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // HUGE
-        f(16.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // ROW
-        f(13.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // SUB
-        f(15.0, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // BTN
-        f(16.0, DWRITE_FONT_WEIGHT_NORMAL, C, Some(&ic)), // ICON
-        f(16.0, DWRITE_FONT_WEIGHT_NORMAL, T, None),     // MONO
-        f(11.0, DWRITE_FONT_WEIGHT_BOLD, L, None),       // CITYB
-        f(9.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),      // CITYT
-        f(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, C, None),  // DIAL
-        f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // CARD
-        f(12.0, DWRITE_FONT_WEIGHT_NORMAL, C, None),     // CARDSUB
-        f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
-        f(92.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // TIMER_INPUT
-        f(41.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_DIAL
-        f(34.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_INPUT_SMALL
-        f(68.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_INPUT_MEDIUM
-    ];
+    update_clock_formats();
+    ao_trocar_tema(update_clock_formats);
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     let Some(h) = create_main("RelogioJanela", &tr("Relógio"), proc_, if aq { 1046 } else { 720 }, if aq { 768 } else { 640 }) else { std::process::exit(1) };

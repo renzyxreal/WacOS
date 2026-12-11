@@ -365,8 +365,12 @@ pub extern "system" fn unified_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usi
 
 /// botão redondo de vidro da barra do macOS 27 (no Sequoia, só o fundo leve com o ponteiro em cima, como no macOS 15)
 pub fn glass_button(r: RectF, dark: bool, hot: bool) {
+    glass_button_radius(r, dark, hot, (r.bottom - r.top) / 2.0);
+}
+
+pub fn glass_button_radius(r: RectF, dark: bool, hot: bool, radius: f32) {
     unsafe {
-        let rad = (r.bottom - r.top) / 2.0;
+        let rad = radius;
         if !crate::tema::vidro() {
             if hot {
                 br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.06) });
