@@ -897,7 +897,8 @@ pub const PATCH_R: f32 = 3.0 * 46.0 + 6.0;
 /// a medida do app, quando já se sabe (e o grupo levado para a borda direita, coberto)
 pub fn patch_r(i: &Info) -> f32 {
     if i.sem_botoes_dir {
-        return 0.0;
+        // Zen com semaforos_direita=1: a faixa cobre o canto direito do topo, como a do canto esquerdo
+        return if lights_right(i) { patch_l(i) } else { 0.0 };
     }
     let mut b = if i.patch_r > 0.0 { i.patch_r } else { PATCH_R };
     if i.gr_w > 0 {
@@ -946,7 +947,9 @@ pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
 /// estão
 pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
-    (i.custom && i.direita) || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0 && unified_bar(i.owner) == 0)
+    (i.custom && i.direita)
+        || (i.sem_botoes_dir && G_DIREITA.load(Ordering::SeqCst))
+        || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0 && unified_bar(i.owner) == 0)
 }
 /// centro (pt) do botão k (0 vermelho, 1 amarelo, 2 verde) numa barra de ww pt; o desenho e o clique usam esta
 pub fn light_x(i: &Info, k: usize, ww: f32) -> f32 {
@@ -965,7 +968,7 @@ pub fn patch_l(i: &Info) -> f32 {
 }
 /// a faixa da esquerda pintada: os botões e, quando há, o grupo movido para depois deles
 pub fn patch_left(i: &Info) -> f32 {
-    if i.custom && i.direita {
+    if i.custom && lights_right(i) {
         return 0.0; // os botões estão na faixa da direita
     }
     let sc = scale(i.owner);
@@ -1450,7 +1453,9 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         // dele e a ponta do Fechar aceso (vermelho) aparecia no canto (Chrome, 06/12/2026)
         let pr = patch_r(i);
         if pr > 0.0 {
-            b.SetColor(&cor_d2d(i.right_color, 1.0));
+            // Zen sem botões do Windows à direita: a cor do próprio topo é a medida à esquerda
+            let c = if i.sem_botoes_dir { i.left_color } else { i.right_color };
+            b.SetColor(&cor_d2d(c, 1.0));
             rt.FillRectangle(&rf(ww - pr, 0.0, ww, hh), b);
         }
         if i.filho {
@@ -2290,6 +2295,14 @@ pub fn medir_botoes(i: &mut Info) {
 /// na borda esquerda e a barra reaparecer, os semáforos voltam junto com ela.
 pub fn zen_compact_check(i: &mut Info) {
     if !i.custom || !i.sem_botoes_dir || i.hover_lights || i.press >= 0 || class_name(i.owner) != "MozillaWindowClass" {
+        return;
+    }
+    // semaforos_direita=1: os semáforos saíram do canto da barra lateral, nada a esconder quando ela recolhe
+    if lights_right(i) {
+        if i.oculto_compact {
+            i.oculto_compact = false;
+            place_overlay(i);
+        }
         return;
     }
     if !visible(i.owner) || iconic(i.owner) || fullscreen(i.owner) {
