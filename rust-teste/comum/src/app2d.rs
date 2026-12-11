@@ -1155,7 +1155,7 @@ fn trocou_tema() {
     }
 }
 
-/// Carrega uma imagem do disco como bitmap do Direct2D no rt atual
+/// Load an image file as a bitmap for the current Direct2D render target.
 pub fn load_bitmap(caminho: &std::path::Path) -> Option<ID2D1Bitmap> {
     unsafe {
         let w_ = wic()?;
@@ -1165,7 +1165,7 @@ pub fn load_bitmap(caminho: &std::path::Path) -> Option<ID2D1Bitmap> {
     }
 }
 
-/// Carrega uma imagem embutida sem precisar gravá-la no disco
+/// Decode an embedded image directly from memory.
 pub fn load_bitmap_bytes(target: &ID2D1RenderTarget, bytes: &[u8]) -> Option<ID2D1Bitmap> {
     unsafe {
         let w_ = wic()?;

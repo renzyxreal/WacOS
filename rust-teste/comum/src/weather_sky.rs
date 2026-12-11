@@ -1,4 +1,4 @@
-//! Fundo do painel do tempo, desenhado em Direct2D com as condições do Open-Meteo.
+//! Direct2D weather backgrounds based on Open-Meteo conditions.
 
 use crate::app2d::load_bitmap_bytes;
 use crate::{ell, linear, pt, radial, rf, rgb, Cor, Ponto, RectF};
@@ -144,7 +144,7 @@ impl SkyPhotos {
             }
             _ => {}
         }
-        // Suaviza a fotografia na região dos dados para manter o contraste do texto.
+        // Soften the photo behind the weather data to keep the text readable.
         let stops = [
             (0.0, rgb(8, 18, 34, 0.10)),
             (0.28, rgb(8, 18, 34, 0.26)),
@@ -260,7 +260,7 @@ fn snow(target: &ID2D1RenderTarget, area: RectF, seconds: f32, level: u8, wind: 
     let breeze = 4.0 + wind.max(0.0).min(85.0) * 0.48;
     let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(232, 244, 255, 1.0), None) }) else { return };
     let blur = soft_brush(target, rgb(232, 244, 255, 0.70));
-    // Os flocos mais próximos cruzam a tela depressa e passam levemente fora de foco.
+    // Nearby flakes cross the screen faster and appear slightly out of focus.
     for i in 0..count {
         let k = i * 9 + 201;
         let depth = noise(k);

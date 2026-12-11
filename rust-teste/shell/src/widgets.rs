@@ -1,7 +1,8 @@
 //! widgets.cpp: os widgets da mesa, como no macOS Sequoia: Relógio Mundial, Tempo, Relógio, Calendário e Nascer do Sol.
 //! Ficam logo acima da área de trabalho (abaixo de todas as janelas), arrastáveis; posições em ajustes.txt.
 //! Medidas da referência (Sequoia, 0,72 px por pt): pequeno 170 × 170 pt, médio 356 × 170 pt, 16 pt entre eles,
-//! canto de 21 pt. O Tempo usa o céu do app Clima. Os outros widgets usam as cores e o vidro do tema.
+//! canto de 21 pt.
+//! The Weather widget shares the Weather app's sky. Other widgets use the theme's colors and glass.
 //! O tempo vem do Open-Meteo (sem chave), a cada 15 min, para a cidade em ajustes.txt (padrão: a do fuso do Windows);
 //! a última resposta fica em %APPDATA%\Shell\tempo.json para aparecer já ao ligar.
 //! Modo foto: --painel=widgets (lê o tempo.json, não busca nada nem grava).
@@ -425,7 +426,7 @@ fn parse(j: &str) -> Option<Weather> {
     let code = number(&cur, "weather_code");
     w.code = if code.is_finite() { code as i32 } else { -1 };
     w.day = number(&cur, "is_day") > 0.5;
-    w.wind = (number(&cur, "wind_speed_10m") as f32).max(0.0); // também lê o cache antigo
+    w.wind = (number(&cur, "wind_speed_10m") as f32).max(0.0); // Older caches may omit wind speed.
     let (t, tp, c, d) = (array(&hr, "time"), array(&hr, "temperature_2m"), array(&hr, "weather_code"), array(&hr, "is_day"));
     let pp = array(&hr, "precipitation_probability");
     for i in 0..t.len().min(tp.len()).min(c.len()).min(d.len()) {
@@ -736,7 +737,7 @@ unsafe fn gradient(dc: &Dc, y0: f32, y1: f32, a: Cor, b: Cor) -> Option<ID2D1Lin
     let sc = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
     dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, y0), endPoint: pt(0.0, y1) }, None, &sc).ok()
 }
-/// O mesmo céu do painel do Clima, recortado nos cantos do widget.
+/// Draw the Weather app's sky within the widget's rounded corners.
 unsafe fn weather_background(dc: &Dc, photos: &mut SkyPhotos, area: RectF, wx: &Weather, seconds: f32, opacity: f32) {
     let Ok(target) = dc.cast::<ID2D1RenderTarget>() else { return };
     let radius = widget_radius();
@@ -2639,7 +2640,7 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_TIMER if wp.0 == TIMER_WEATHER_MOTION => {
             if let Some((i, _)) = st.weather_animation {
-                paint_frame(i, false); // o vidro e os outros widgets não precisam repintar
+                paint_frame(i, false); // Skip repainting the glass and other widgets.
             }
             LRESULT(0)
         }
