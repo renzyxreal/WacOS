@@ -26,12 +26,12 @@ use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
-use crate::sobre;
-use crate::revelar;
-use crate::ponteiro;
 use crate::jogo;
+use crate::ponteiro;
+use crate::revelar;
 use crate::seletor;
-use crate::{abrir, alertas, atalhos, barras, bloqueio, missioncontrol, quicklook, widgets, atualizacao, boot, brilho, cantos, dashboard, dialogs, encaixe, espacos, genio, gestos, indice, instalados, janelas, palco, limites, menus, migrar, notarapida, pastas, progresso, siri, som, sombras, memoria, tempo};
+use crate::sobre;
+use crate::{abrir, alertas, atalhos, atualizacao, barras, bloqueio, boot, brilho, cantos, dashboard, dialogs, encaixe, espacos, genio, gestos, indice, instalados, janelas, limites, memoria, menus, migrar, missioncontrol, notarapida, palco, pastas, progresso, quicklook, siri, som, sombras, tempo, widgets};
 use crate::{anim, apps, backdrop, central, dock, ilha, launchpad, leve, liquid, log, menubar, mesa, notificacoes, sentinela, shell, spotlight, tray, ui};
 
 const KEY_MARK: usize = 0x5348_4C4C; // teclas que nós mesmos injetamos
@@ -450,7 +450,21 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         return LRESULT(1);
     }
     // issue #568: os atalhos escolhidos pelo usuário valem antes dos fixos
-    let tecla_mod = [VK_LWIN, VK_RWIN, VK_LCONTROL, VK_RCONTROL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT].iter().any(|v| v.0 as u32 == vk);
+    let tecla_mod = [
+        VK_LWIN,
+        VK_RWIN,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_CONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_MENU,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_SHIFT,
+    ]
+    .iter()
+    .any(|v| v.0 as u32 == vk);
     if !tecla_mod {
         if !down && TECLA_PROPRIA.load(Ordering::Relaxed) == vk {
             TECLA_PROPRIA.store(0, Ordering::Relaxed);
@@ -876,7 +890,13 @@ fn log_fora(t: String) {
 fn poe_gancho() {
     unsafe {
         let velho = KB_HOOK.load(Ordering::Relaxed);
-        let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default(), 0).unwrap_or_default();
+        let h = SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(key_hook),
+            GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default(),
+            0,
+        )
+        .unwrap_or_default();
         KB_HOOK.store(h.0 as isize, Ordering::Relaxed);
         if velho != 0 {
             let _ = UnhookWindowsHookEx(HHOOK(velho as *mut _)); // já tirado pelo Windows: só falha
@@ -1036,7 +1056,9 @@ unsafe fn trata_tecla_crua(vkey: u16, solta: bool, dispositivo_real: bool, t: u3
         FALTAS.store(0, Ordering::Relaxed);
         if alt_tab && agora.wrapping_sub(ULT_LOG.load(Ordering::Relaxed)) > 10000 {
             ULT_LOG.store(agora, Ordering::Relaxed);
-            log_fora(format!("teclado: {exe} (de administrador) na frente: o Windows não passa as teclas dela ao Shell; o Alt+Tab foi o do Windows"));
+            log_fora(format!(
+                "teclado: {exe} (de administrador) na frente: o Windows não passa as teclas dela ao Shell; o Alt+Tab foi o do Windows"
+            ));
         }
         return;
     }
@@ -1057,7 +1079,9 @@ unsafe fn trata_tecla_crua(vkey: u16, solta: bool, dispositivo_real: bool, t: u3
         FALTAS.store(0, Ordering::Relaxed);
         poe_gancho();
         GANCHO_VISTO.store(agora, Ordering::Relaxed);
-        log_fora(format!("teclado: o gancho do teclado parou de receber as teclas ({f} seguidas sem ele): posto de novo"));
+        log_fora(format!(
+            "teclado: o gancho do teclado parou de receber as teclas ({f} seguidas sem ele): posto de novo"
+        ));
     }
 }
 /// a tecla crua no wParam do WM_APP_TECLA_CRUA: vk nos 16 bits de baixo, bit 16 = soltou, bit 17 = teclado de verdade
@@ -1215,7 +1239,15 @@ fn key_thread() {
         // o vigia do Iniciar do Windows (pedido de 02/12/2026) numa thread só dele: a cada troca de janela da frente ele
         // pergunta o programa dela, e isso na thread do gancho do teclado o atrasava (o Windows pulava a tecla seguinte)
         std::thread::spawn(|| {
-            let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(iniciar_evento), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            let _ = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(iniciar_evento),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 DispatchMessageW(&m);
@@ -1315,7 +1347,10 @@ fn sync_barra_secundaria() {
         secondary_taskbars_off();
         hide_taskbars();
     }
-    log!("barra do Windows nos outros monitores: {} pelo Ajustes", if agora { "à vista" } else { "escondida" });
+    log!(
+        "barra do Windows nos outros monitores: {} pelo Ajustes",
+        if agora { "à vista" } else { "escondida" }
+    );
 }
 fn hide_taskbars() {
     unsafe extern "system" fn cb(h: HWND, _: LPARAM) -> BOOL {
@@ -1414,7 +1449,19 @@ fn reg_dword(key: &str, name: &str) -> Option<u32> {
     let mut v = 0u32;
     let mut cb = 4u32;
     let (k, n) = (wz(key), wz(name));
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, pc(&k), pc(&n), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut cb)).ok().ok()? };
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            pc(&k),
+            pc(&n),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut _ as *mut _),
+            Some(&mut cb),
+        )
+        .ok()
+        .ok()?
+    };
     Some(v)
 }
 fn set_reg_dword(key: &str, name: &str, v: u32) -> bool {
@@ -1449,7 +1496,10 @@ fn secondary_taskbars_on() {
         shell::set_setting("barra_windows_monitores_antes", &had.map(|v| v.to_string()).unwrap_or_else(|| "x".into()));
     }
     if set_reg_dword(MM_KEY, "MMTaskbarEnabled", 1) {
-        log!("registro: MMTaskbarEnabled = 1 (antes: {:?}) - barra do Windows nos outros monitores (GitHub #14)", had);
+        log!(
+            "registro: MMTaskbarEnabled = 1 (antes: {:?}) - barra do Windows nos outros monitores (GitHub #14)",
+            had
+        );
         tell_explorer_tray();
     }
 }
@@ -1542,7 +1592,17 @@ pub fn apply_work_area() {
         if want == cur {
             return TRUE;
         }
-        log!("área de trabalho estava {},{}-{},{}; agora {},{}-{},{}", cur.left, cur.top, cur.right, cur.bottom, want.left, want.top, want.right, want.bottom);
+        log!(
+            "área de trabalho estava {},{}-{},{}; agora {},{}-{},{}",
+            cur.left,
+            cur.top,
+            cur.right,
+            cur.bottom,
+            want.left,
+            want.top,
+            want.right,
+            want.bottom
+        );
         // sem SPIF_SENDCHANGE: o aviso geral fazia o Explorador recalcular e desfazer
         let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut want as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         *(l.0 as *mut bool) = true;
@@ -1603,7 +1663,12 @@ fn restore() {
         unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, _: LPARAM) -> BOOL {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if GetMonitorInfoW(hm, &mut mi).as_bool() && mi.dwFlags & MONITORINFOF_PRIMARY == 0 {
-                let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut mi.rcMonitor as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+                let _ = SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut mi.rcMonitor as *mut _ as *mut _),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
             }
             TRUE
         }
@@ -1657,7 +1722,11 @@ unsafe extern "system" fn on_crash(ep: *const EXCEPTION_POINTERS) -> i32 {
     let rec = &*(*ep).ExceptionRecord;
     let at = rec.ExceptionAddress;
     let mut m = HMODULE::default();
-    let _ = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, PCWSTR(at as *const u16), &mut m);
+    let _ = GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        PCWSTR(at as *const u16),
+        &mut m,
+    );
     let mut name = [0u16; 260];
     GetModuleFileNameW(m, &mut name);
     log!("ERRO 0x{:08X} em {}+0x{:X}", rec.ExceptionCode.0, from_w(&name), at as usize - m.0 as usize);
@@ -1740,7 +1809,13 @@ fn preload_apps() {
         }
         std::thread::sleep(std::time::Duration::from_secs(3));
         let mut total = 0usize;
-        for f in [nomes::EXE_SETTINGS, nomes::EXE_NOTES, nomes::EXE_CALCULATOR, nomes::EXE_TERMINAL, nomes::EXE_MONITOR] {
+        for f in [
+            nomes::EXE_SETTINGS,
+            nomes::EXE_NOTES,
+            nomes::EXE_CALCULATOR,
+            nomes::EXE_TERMINAL,
+            nomes::EXE_MONITOR,
+        ] {
             if let Ok(b) = std::fs::read(format!("{}\\{f}", shell::dir())) {
                 total += b.len();
             }
@@ -1802,16 +1877,7 @@ fn is_fullscreen(mut fg: HWND) -> bool {
             // a até 2 px de cada borda também é tela cheia
             let mut w = RECT::default();
             let folga = |a: i32, b: i32| (a - b).abs() <= 2;
-            let quase = !com_titulo
-                && GetWindowRect(fg, &mut w).is_ok()
-                && w.left <= m.left
-                && w.top <= m.top
-                && w.right >= m.right
-                && w.bottom >= m.bottom
-                && folga(r.left, m.left)
-                && folga(r.top, m.top)
-                && folga(r.right, m.right)
-                && folga(r.bottom, m.bottom);
+            let quase = !com_titulo && GetWindowRect(fg, &mut w).is_ok() && w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom && folga(r.left, m.left) && folga(r.top, m.top) && folga(r.right, m.right) && folga(r.bottom, m.bottom);
             if !quase {
                 return false;
             }
@@ -1860,13 +1926,7 @@ fn check_fullscreen() {
         let fsj = HWND(FS_JANELA.load(Ordering::Relaxed) as *mut _);
         if fs {
             FS_JANELA.store(fg.0 as isize, Ordering::Relaxed);
-        } else if !locked
-            && !fsj.0.is_null()
-            && fg != fsj
-            && IsWindow(fsj).as_bool()
-            && is_fullscreen(fsj)
-            && (fg.0.is_null() || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(fsj, MONITOR_DEFAULTTONEAREST))
-        {
+        } else if !locked && !fsj.0.is_null() && fg != fsj && IsWindow(fsj).as_bool() && is_fullscreen(fsj) && (fg.0.is_null() || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(fsj, MONITOR_DEFAULTTONEAREST)) {
             fg = fsj; // a janela da frente está em outro monitor: o app em tela cheia continua lá
             fs = true;
         } else {
@@ -1874,7 +1934,12 @@ fn check_fullscreen() {
         }
         let fm = if fs { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } else { HMONITOR::default() };
         if fs && VISTO.load(Ordering::Relaxed) != fg.0 as isize {
-            log!("tela cheia: janela {:?} classe '{}' título '{}'", fg.0, shell::class_name(fg), shell::window_text(fg));
+            log!(
+                "tela cheia: janela {:?} classe '{}' título '{}'",
+                fg.0,
+                shell::class_name(fg),
+                shell::window_text(fg)
+            );
         }
         VISTO.store(if fs { fg.0 as isize } else { 0 }, Ordering::Relaxed);
         dock::set_fullscreen_mon(locked, fs, fm); // PR #355: some só o Dock do monitor da tela cheia
@@ -1935,7 +2000,15 @@ fn auto_appearance() {
     set_reg_dword(key, "SystemUsesLightTheme", want);
     log!("aparência automática: {}", if want == 1 { "clara" } else { "escura" });
     std::thread::spawn(|| unsafe {
-        let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ImmersiveColorSet").0 as isize), SMTO_ABORTIFHUNG, 200, None);
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(w!("ImmersiveColorSet").0 as isize),
+            SMTO_ABORTIFHUNG,
+            200,
+            None,
+        );
     });
 }
 fn reg_msg(n: &str) -> u32 {
@@ -1958,7 +2031,9 @@ fn cicla_janelas_do_app(para_tras: bool) {
         if fg.0.is_null() {
             return;
         }
-        let Some(app) = apps::list().iter().find(|a| a.wins.iter().any(|w| w.hwnd == fg)) else { return };
+        let Some(app) = apps::list().iter().find(|a| a.wins.iter().any(|w| w.hwnd == fg)) else {
+            return;
+        };
         let minhas: Vec<HWND> = app.wins.iter().filter(|w| !w.minimized && IsWindowVisible(w.hwnd).as_bool()).map(|w| w.hwnd).collect();
         // na ordem da pilha (de cima para baixo)
         let mut pilha = Vec::new();
@@ -2001,7 +2076,9 @@ unsafe fn remetente_wacos(w_: WPARAM) -> bool {
     if pid == GetCurrentProcessId() {
         return true;
     }
-    let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+    let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        return false;
+    };
     let mut nome = [0u16; 1024];
     let mut n = nome.len() as u32;
     let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(nome.as_mut_ptr()), &mut n).is_ok();
@@ -2010,7 +2087,9 @@ unsafe fn remetente_wacos(w_: WPARAM) -> bool {
         return false;
     }
     let exe = String::from_utf16_lossy(&nome[..n as usize]);
-    let Some((pasta, _)) = exe.rsplit_once('\\') else { return false };
+    let Some((pasta, _)) = exe.rsplit_once('\\') else {
+        return false;
+    };
     let pasta = pasta.to_lowercase();
     let minha = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_lowercase())).unwrap_or_default();
     pasta == minha || pasta == shell::dir().to_lowercase()
@@ -2361,7 +2440,10 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
     }
     if m == reg_msg("ShellMenuVerde") {
         // ponteiro parado no botão verde (DLL ou app nosso)
-        crate::verde::show(HWND(w_.0 as *mut _), POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: ((l.0 >> 16) & 0xFFFF) as i16 as i32 });
+        crate::verde::show(
+            HWND(w_.0 as *mut _),
+            POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: ((l.0 >> 16) & 0xFFFF) as i16 as i32 },
+        );
         return LRESULT(0);
     }
     if m == reg_msg("ShellJanelaFechar") {
@@ -2422,7 +2504,9 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             }
             0x4952_4953 | 0x5452_4953 | 0x4152_4953 | 0x4C49_5242 => {
                 // 'SIRI'/'SIRT' pergunta, 'SIRA' abre o campo, 'BRIL' mostra o brilho n na Ilha
-                let Some(t) = copydata_text(cd, 16384) else { return LRESULT(0) };
+                let Some(t) = copydata_text(cd, 16384) else {
+                    return LRESULT(0);
+                };
                 match cd.dwData {
                     0x4C49_5242 => ilha::brilho(t.trim().parse().unwrap_or(0)),
                     0x4152_4953 => post(WM_APP + 79, 0, 0),
@@ -2432,7 +2516,9 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             }
             0x4149_4C49 => {
                 // 'ILIA': uma frase para a IA da Ilha como se tivesse sido falada (scripts e testes sem microfone)
-                let Some(t) = copydata_text(cd, 16384) else { return LRESULT(0) };
+                let Some(t) = copydata_text(cd, 16384) else {
+                    return LRESULT(0);
+                };
                 ilha::assistente_texto(&t);
                 return LRESULT(1);
             }
@@ -2749,7 +2835,8 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         WM_APP_VOLUME => {
             let vk = w_.0 as u32;
             if vk == VK_F14.0 as u32 || vk == VK_F15.0 as u32 {
-                central::brilho_passo(if vk == VK_F15.0 as u32 { 1 } else { -1 }); // brilho (issue #38)
+                central::brilho_passo(if vk == VK_F15.0 as u32 { 1 } else { -1 });
+            // brilho (issue #38)
             } else if [VK_MEDIA_PLAY_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP].iter().any(|v| v.0 as u32 == vk) {
                 let c = if vk == VK_MEDIA_NEXT_TRACK.0 as u32 {
                     1
@@ -2806,7 +2893,11 @@ pub fn rodar(args: &[String]) -> i32 {
         let single = CreateMutexW(None, true, w!("ShellProprioUmaInstancia")).unwrap_or_default();
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // reinício: o Shell antigo ainda não largou: espera ele sair (até 60 s)
-            let r = if args.iter().any(|a| a == "--depois-de") { WaitForSingleObject(single, 60000) } else { WAIT_TIMEOUT };
+            let r = if args.iter().any(|a| a == "--depois-de") {
+                WaitForSingleObject(single, 60000)
+            } else {
+                WAIT_TIMEOUT
+            };
             if r != WAIT_OBJECT_0 && r != WAIT_ABANDONED {
                 return 0;
             }
@@ -2943,7 +3034,15 @@ pub fn rodar(args: &[String]) -> i32 {
         }
         crate::fixas::start();
         hide_taskbars();
-        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_barra_windows), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(on_barra_windows),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
         if barra_secundaria() {
             secondary_taskbars_on(); // GitHub #14
         } else {
@@ -2977,7 +3076,10 @@ pub fn rodar(args: &[String]) -> i32 {
         log!("pronto: {} apps no Dock", apps::list().len());
         // BETA-TEST (WacOSTroca --iniciar): o aviso de "subiu bem"; sem ele em 90 s o vigia volta para o C++
         if !shell::foto() {
-            let _ = std::fs::write(std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Shell").join("beta-ok.txt"), std::process::id().to_string());
+            let _ = std::fs::write(
+                std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Shell").join("beta-ok.txt"),
+                std::process::id().to_string(),
+            );
         }
         boot::done();
         crate::novidades::ao_iniciar(); // uma vez por versão, alguns segundos depois de subir

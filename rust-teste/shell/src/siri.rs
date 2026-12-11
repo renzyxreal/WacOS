@@ -93,18 +93,17 @@ fn contexto() -> String {
         let loc = wz("en-US");
         let nd = GetDateFormatEx(pc(&loc), ENUM_DATE_FORMATS_FLAGS(0), Some(&st), pc(&wz("dddd, MMMM d, yyyy")), Some(&mut data), None);
         let nh = GetTimeFormatEx(pc(&loc), TIME_FORMAT_FLAGS(0), Some(&st), pc(&wz("HH:mm")), Some(&mut hora));
-        let txt = |b: &[u16], n: i32| if n > 0 { from_w(&b[..n as usize - 1]) } else { String::new() };
+        let txt = |b: &[u16], n: i32| {
+            if n > 0 {
+                from_w(&b[..n as usize - 1])
+            } else {
+                String::new()
+            }
+        };
         let mut tz = TIME_ZONE_INFORMATION::default();
         let z = GetTimeZoneInformation(&mut tz);
         let bias = -(tz.Bias + if z == 2 { tz.DaylightBias } else { 0 }) as i64; // 2 = TIME_ZONE_ID_DAYLIGHT
-        let mut s = format!(
-            "Current local date and time on the user's PC: {}, {} (UTC{}{:02}:{:02}).",
-            txt(&data, nd),
-            txt(&hora, nh),
-            if bias < 0 { '-' } else { '+' },
-            bias.abs() / 60,
-            bias.abs() % 60
-        );
+        let mut s = format!("Current local date and time on the user's PC: {}, {} (UTC{}{:02}:{:02}).", txt(&data, nd), txt(&hora, nh), if bias < 0 { '-' } else { '+' }, bias.abs() / 60, bias.abs() % 60);
         let t = crate::widgets::resumo_tempo();
         if !t.is_empty() {
             s.push(' ');
@@ -118,9 +117,7 @@ fn contexto() -> String {
 /// conta ("gpt-6.2-astra ... not supported"), então a Ilha não respondia; o do app (0.171) responde. Depois o do PATH,
 /// o do npm e, por último, a cópia do .sandbox-bin.
 pub fn acha_codex() -> Option<String> {
-    let mut do_app: Vec<std::path::PathBuf> = std::fs::read_dir(r"C:\Program Files\WindowsApps")
-        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("OpenAI.Codex_"))).collect())
-        .unwrap_or_default();
+    let mut do_app: Vec<std::path::PathBuf> = std::fs::read_dir(r"C:\Program Files\WindowsApps").map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("OpenAI.Codex_"))).collect()).unwrap_or_default();
     // o nome traz a versão (OpenAI.Codex_26.1120.6357.0_x64__...): a maior primeiro
     do_app.sort_by_key(|p| {
         let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -153,8 +150,12 @@ pub fn modelos_codex() -> Vec<(String, String)> {
     v
 }
 fn modelos_codex_le() -> Vec<(String, String)> {
-    let Some(home) = std::env::var_os("USERPROFILE") else { return Vec::new() };
-    let Ok(t) = std::fs::read_to_string(std::path::PathBuf::from(home).join(".codex").join("models_cache.json")) else { return Vec::new() };
+    let Some(home) = std::env::var_os("USERPROFILE") else {
+        return Vec::new();
+    };
+    let Ok(t) = std::fs::read_to_string(std::path::PathBuf::from(home).join(".codex").join("models_cache.json")) else {
+        return Vec::new();
+    };
     let campo = |obj: &str, k: &str| -> Option<String> {
         let i = obj.find(&format!("\"{k}\""))?;
         let r = &obj[i + k.len() + 2..];
@@ -166,7 +167,9 @@ fn modelos_codex_le() -> Vec<(String, String)> {
     let partes: Vec<&str> = t.split("\"slug\"").skip(1).collect();
     for p in partes {
         let obj = format!("\"slug\"{p}");
-        let (Some(id), vis) = (campo(&obj, "slug"), campo(&obj, "visibility").unwrap_or_default()) else { continue };
+        let (Some(id), vis) = (campo(&obj, "slug"), campo(&obj, "visibility").unwrap_or_default()) else {
+            continue;
+        };
         if vis != "list" || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) {
             continue;
         }
@@ -179,6 +182,11 @@ fn modelos_codex_le() -> Vec<(String, String)> {
 pub fn tem_claude() -> bool {
     let no_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| ["claude.exe", "claude.cmd"].iter().any(|n| d.join(n).is_file()))).unwrap_or(false);
     no_path || std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join(".local").join("bin").join("claude.exe").is_file()).unwrap_or(false)
+}
+/// Antigravity CLI oficial; usa o login que o próprio CLI já mantém.
+pub fn acha_antigravity() -> Option<String> {
+    let no_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).find_map(|d| ["agy.exe", "agy"].iter().map(|n| d.join(n)).find(|p| p.is_file()))).flatten();
+    no_path.or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("agy").join("bin").join("agy.exe")).filter(|p| p.is_file())).map(|p| p.to_string_lossy().into_owned())
 }
 /// o comando do CLI com o modelo escolhido (siri_modelo): "--model" no Claude Code, "-m" no Codex; sem modelo (ou um
 /// que não é desse CLI), o padrão da conta do app
@@ -221,28 +229,171 @@ fn comando_cli_modelo(pv: &sr::Provedor, outro: Option<&str>, ag: bool) -> Strin
 fn agente() -> bool {
     shell::setting("ilha_ia_agente", "0") == "1"
 }
+/// Stable, isolated temporary working directory for one assistant conversation.
+pub(crate) fn workspace_for_conversation(id: &str) -> std::path::PathBuf {
+    let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(96).collect();
+    let safe = if safe.is_empty() { "default" } else { &safe };
+    let root = std::env::temp_dir().join("WacOS-Siri").join("workspaces");
+    let dir = root.join(safe);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        dir
+    } else {
+        root
+    }
+}
+pub(crate) fn workspace_for_current_conversation() -> std::path::PathBuf {
+    workspace_for_conversation(&crate::ilha::antigravity_conversation_id())
+}
+fn workspace_for_call(proprio: Option<&str>) -> std::path::PathBuf {
+    if proprio.is_some() {
+        workspace_for_current_conversation()
+    } else {
+        let dir = std::env::temp_dir().join("WacOS-Siri");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+}
+
+/// Per-turn MCP configuration for the local CLI providers. The CLI owns the MCP child and
+/// tears it down with the turn; WacOS only keeps the tiny provider config until the call ends.
+struct DesktopMcpTurn {
+    provider: DesktopMcpProvider,
+    config: std::path::PathBuf,
+    cleanup: Vec<std::path::PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesktopMcpProvider {
+    Codex,
+    Claude,
+}
+
+impl Drop for DesktopMcpTurn {
+    fn drop(&mut self) {
+        for path in &self.cleanup {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn desktop_mcp_turn(pv: &sr::Provedor, workspace: &std::path::Path, num: i32) -> Option<DesktopMcpTurn> {
+    let provider = if pv.caminho.starts_with("codex ") {
+        DesktopMcpProvider::Codex
+    } else if pv.caminho.starts_with("claude ") {
+        DesktopMcpProvider::Claude
+    } else {
+        return None;
+    };
+    let mcp = desktop_mcp()?;
+    let agents = workspace.join(".agents");
+    std::fs::create_dir_all(&agents).ok()?;
+    let id = format!("{}-{num}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos());
+    let config = match provider {
+        DesktopMcpProvider::Claude => agents.join(format!("desktop-mcp-{id}.json")),
+        DesktopMcpProvider::Codex => {
+            let codex_home = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join(".codex")))?;
+            std::fs::create_dir_all(&codex_home).ok()?;
+            codex_home.join(format!("wacos-desktop-{id}.config.toml"))
+        }
+    };
+    let ready = agents.join(format!("desktop-mcp-{id}.ready"));
+    let approval = agents.join(format!("desktop-approval-{id}.json"));
+    let _ = std::fs::remove_file(&ready);
+    let _ = std::fs::remove_file(&approval);
+    let mut env = serde_json::Map::new();
+    env.insert("WACOS_DESKTOP_MCP_READY_FILE".into(), serde_json::Value::String(ready.to_string_lossy().into_owned()));
+    env.insert("WACOS_DESKTOP_MCP_APPROVAL_FILE".into(), serde_json::Value::String(approval.to_string_lossy().into_owned()));
+    env.insert("WACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL".into(), serde_json::Value::String("1".into()));
+    match provider {
+        DesktopMcpProvider::Claude => {
+            let value = serde_json::json!({
+                "mcpServers": {
+                    "wacos_desktop": {
+                        "type": "stdio",
+                        "command": mcp.to_string_lossy(),
+                        "args": [],
+                        "env": env
+                    }
+                }
+            });
+            std::fs::write(&config, serde_json::to_vec(&value).ok()?).ok()?;
+        }
+        DesktopMcpProvider::Codex => {
+            let toml = format!("[mcp_servers.wacos_desktop]\nenabled = true\nrequired = true\ncommand = {}\nargs = []\ncwd = {}\n\n[mcp_servers.wacos_desktop.env]\nWACOS_DESKTOP_MCP_READY_FILE = {}\nWACOS_DESKTOP_MCP_APPROVAL_FILE = {}\nWACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL = \"1\"\n", toml_string(&mcp.to_string_lossy()), toml_string(&workspace.to_string_lossy()), toml_string(ready.to_string_lossy().as_ref()), toml_string(approval.to_string_lossy().as_ref()),);
+            std::fs::write(&config, toml).ok()?;
+        }
+    }
+    Some(DesktopMcpTurn { provider, config: config.clone(), cleanup: vec![config, ready, approval] })
+}
+
+fn toml_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn command_with_desktop_mcp(command: String, turn: &DesktopMcpTurn) -> String {
+    match turn.provider {
+        DesktopMcpProvider::Claude => {
+            let config = turn.config.to_string_lossy().replace('"', "\\\"");
+            command.replace(" -p", &format!(" --mcp-config \"{config}\" -p"))
+        }
+        DesktopMcpProvider::Codex => {
+            let profile = turn.config.file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".config")).unwrap_or("wacos-desktop");
+            command.replacen(" exec ", &format!(" --profile {profile} exec "), 1)
+        }
+    }
+}
+
 fn pergunta_cli(pv: &sr::Provedor, q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
     let ag = agente() && proprio.is_some();
     sr::LIMITE_CLI.store(if ag { 600 } else { 180 }, Ordering::Relaxed);
     let instr = match proprio {
-        Some(p) if ag => format!("{p}\n\nYou are running on the user's own Windows PC, in agent mode, with permission to run PowerShell commands, open apps and websites, and read, create and edit files in order to do what the user asks (their home folder is {}). Do the task yourself, then answer in one or two short sentences saying what you did. Before anything destructive or hard to undo (deleting or overwriting files, uninstalling, changing system or security settings, sending messages or e-mails, buying or paying, publishing, closing apps with unsaved work), do NOT do it: say exactly what you would do and ask the user to confirm; they will answer in the next message. Never type passwords. When the question needs current information, search the web first. Answer in plain words without links.\n\nUser: ", std::env::var("USERPROFILE").unwrap_or_default()),
+        Some(p) if ag => format!(
+            "{p}\n\nYou are running on the user's own Windows PC, in agent mode, with permission to run PowerShell commands, open apps and websites, and read, create and edit files in order to do what the user asks (their home folder is {}). Do the task yourself, then answer in one or two short sentences saying what you did. Before anything destructive or hard to undo (deleting or overwriting files, uninstalling, changing system or security settings, sending messages or e-mails, buying or paying, publishing, closing apps with unsaved work), do NOT do it: say exactly what you would do and ask the user to confirm; they will answer in the next message. Never type passwords. When the question needs current information, search the web first. Answer in plain words without links.\n\nUser: ",
+            std::env::var("USERPROFILE").unwrap_or_default()
+        ),
         Some(p) => format!("{p}\n\nDo not run commands or edit files yourself. When the question needs current information (news, prices, versions, weather, results), search the web first and answer in plain words without links.\n\nUser: "),
         None => sr::com_instrucoes(&format!("Answer briefly and clearly, in the same language as the question, in plain text without Markdown. Do not run commands or edit files. When the question needs current information, search the web first and answer without links. {}", contexto())) + "\n\nQuestion: ",
     };
-    let ultima = std::env::temp_dir().join("WacOS-Siri").join("ultima.txt");
+    let workspace = workspace_for_call(proprio);
+    let ultima = workspace.join("ultima.txt");
     let _ = std::fs::remove_file(&ultima);
     // outra pergunta feita ou o painel fechado: o CLI é encerrado na hora
     let cancel = move || NUM.load(Ordering::SeqCst) != num;
     // a Ilha com o Claude Code: ele fica aberto entre as perguntas (mais rápido; siri_claude_aberto.rs)
-    if proprio.is_some() && pv.caminho.starts_with("claude ") {
+    if proprio.is_some() && pv.caminho.starts_with("claude ") && !ag {
         // as perguntas simples vão para o Haiku (bem mais rápido); pedidos ao PC e perguntas longas, para o escolhido
         let cmd = comando_cli_modelo(pv, claude_modelo_para(q), ag);
-        if let Some((r, erro)) = claude_pergunta(&cmd, &format!("{instr}{q}"), &cancel, if ag { 600 } else { 180 }) {
+        if let Some((r, erro)) = claude_pergunta(&cmd, &format!("{instr}{q}"), &cancel, if ag { 600 } else { 180 }, &workspace) {
             return if r.is_empty() { (String::new(), true) } else { (limpa(&r), erro) };
         }
         log!("siri: o Claude Code aberto não respondeu; abre um só para esta pergunta");
     }
-    let (r, codigo, tempo) = sr::roda_cli(&comando_cli(pv, ag), &(instr + q), Some(&cancel));
+    let needs_mcp = ag && (pv.caminho.starts_with("codex ") || pv.caminho.starts_with("claude "));
+    let mcp_turn = if needs_mcp {
+        match desktop_mcp_turn(pv, &workspace, num) {
+            Some(turn) => Some(turn),
+            None => return (tr("The WacOS desktop MCP helper could not be prepared."), true),
+        }
+    } else {
+        None
+    };
+    let command = mcp_turn.as_ref().map(|mcp| command_with_desktop_mcp(comando_cli(pv, ag), mcp)).unwrap_or_else(|| comando_cli(pv, ag));
+    let prompt = if mcp_turn.is_some() { format!("{}\n\nThe WacOS desktop MCP server is connected for this Agent Mode turn. Use its window listing/activation, screenshot, UI inspection/invocation, click, and typing tools when they are needed. Complete multi-step tasks in order in this turn and check each tool result before continuing. If a desktop tool is unavailable or fails, say so; never claim an action succeeded without checking. Never interact with a full-screen app.", instr) } else { instr };
+    let (r, codigo, tempo) = sr::roda_cli_em(&command, &(prompt + q), Some(&cancel), &workspace);
     if codigo == ERROR_CANCELLED.0 {
         return (String::new(), true); // descartada
     }
@@ -278,6 +429,9 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         return (tr("Escolha um serviço para a Siri em Ajustes do Sistema > Apple Intelligence e Siri."), true);
     }
     let pv = &PROVEDORES[p];
+    if pv.fmt == Formato::Acp {
+        return pergunta_antigravity(q, num, proprio);
+    }
     if pv.fmt == Formato::Cli {
         return pergunta_cli(pv, q, num, proprio);
     }
@@ -558,12 +712,25 @@ unsafe fn brilho(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, t_ms: f64, forca:
         return;
     }
     let st = s();
-    let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) else { return };
+    let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) else {
+        return;
+    };
     const N: usize = 144;
     let gira = (t_ms / 2600.0) as f32; // as cores dão uma volta a cada 2,6 s
     if st.round.is_none() {
         st.round = ui::d2d()
-            .CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 }, None)
+            .CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )
             .ok();
     }
     let pts: Vec<Ponto> = (0..=N).map(|k| ponto_da_borda(&bx, rad, k as f32 / N as f32)).collect();
@@ -575,7 +742,8 @@ unsafe fn brilho(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, t_ms: f64, forca:
         dc.SetTarget(&cl);
         for k in 0..N {
             br.SetColor(&Cor { a: 1.0, ..cores[k] });
-            dc.DrawLine(pts[k], pts[k + 1], &br, 7.0 + 5.0 * ondas[k], st.round.as_ref()); // opaco: as pontas se sobrepõem
+            dc.DrawLine(pts[k], pts[k + 1], &br, 7.0 + 5.0 * ondas[k], st.round.as_ref());
+            // opaco: as pontas se sobrepõem
         }
         dc.SetTarget(alvo.as_ref());
         let _ = cl.Close();
@@ -622,7 +790,9 @@ unsafe fn orbe(dc: &ID2D1DeviceContext, c_: Ponto, r: f32, t: f64) {
     let a = (t / if busy { 700.0 } else { 2400.0 }) as f32;
     let pulso = if busy { 1.0 + 0.07 * (t / 260.0).sin() as f32 } else { 1.0 };
     let rr_ = r * pulso;
-    let Ok(br) = dc.CreateSolidColorBrush(&col(0.62, 0.38, 1.0, if busy { 0.22 } else { 0.12 }), None) else { return };
+    let Ok(br) = dc.CreateSolidColorBrush(&col(0.62, 0.38, 1.0, if busy { 0.22 } else { 0.12 }), None) else {
+        return;
+    };
     dc.FillEllipse(&ell(c_, rr_ + 5.0, rr_ + 5.0), &br); // halo
     let stops = [(0.0, col(0.98, 0.36, 0.62, 1.0)), (0.35, col(0.62, 0.38, 1.0, 1.0)), (0.7, col(0.25, 0.62, 1.0, 1.0)), (1.0, col(1.0, 0.62, 0.32, 1.0))];
     if let Some(lg) = linear(&rt, &stops, pt(c_.x + a.cos() * rr_, c_.y + a.sin() * rr_), pt(c_.x - a.cos() * rr_, c_.y - a.sin() * rr_)) {
@@ -676,7 +846,8 @@ fn tfs() -> (IDWriteTextFormat, IDWriteTextFormat) {
         .clone()
 }
 unsafe fn txt(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, tf: &IDWriteTextFormat, r: RectF) {
-    dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL); // emoji colorido
+    dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+    // emoji colorido
 }
 fn paint() {
     let st = s();
@@ -691,7 +862,7 @@ fn paint() {
     let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
     let mut a = if st.busy { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
     let mut ah = altura_texto(&a, &tf_a, text_w); // a altura do texto inteiro: o painel não cresce aos pulos enquanto ele "digita"
-    // a resposta aparece como se fosse digitada (issue #38): ~110 letras por segundo, no máximo 2,2 s
+                                                  // a resposta aparece como se fosse digitada (issue #38): ~110 letras por segundo, no máximo 2,2 s
     if !st.busy && !st.entrada && st.answer_at > 0.0 {
         let vel = 110.0f64.max(st.a.chars().count() as f64 / 2.2);
         let n = ((now - st.answer_at) / 1000.0 * vel).max(0.0) as usize;
@@ -739,7 +910,9 @@ fn paint() {
     let dc = match gdc {
         Some(d) => d,
         None => {
-            let Some(d) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
+            let Some(d) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else {
+                return;
+            };
             d
         }
     };
@@ -864,7 +1037,9 @@ fn paint_frente() {
         return;
     }
     let now = anim::now();
-    let Some(gd) = ui::gpu_begin(&mut st.s, st.wpx, st.hpx, sc()) else { return };
+    let Some(gd) = ui::gpu_begin(&mut st.s, st.wpx, st.hpx, sc()) else {
+        return;
+    };
     unsafe {
         let mut b2 = mat::ident();
         gd.GetTransform(&mut b2);
@@ -1200,6 +1375,9 @@ pub fn pronta() -> bool {
     if p == 0 || p >= PROVEDORES.len() {
         return false;
     }
+    if PROVEDORES[p].fmt == Formato::Acp {
+        return acha_antigravity().is_some();
+    }
     !PROVEDORES[p].precisa_chave || sr::arquivo_chave(p).exists()
 }
 /// mostra o painel (a mola de abrir); já aberto, fica onde está e só muda o conteúdo
@@ -1343,7 +1521,9 @@ fn foto_paint(h: f32) {
     let st = s();
     let k = ui::foto_scale();
     let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((h + 2.0 * M) * k).round() as i32);
-    let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
+    let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else {
+        return;
+    };
     unsafe {
         let mut base = mat::ident();
         dc.GetTransform(&mut base);
@@ -1364,7 +1544,9 @@ fn foto_conteudo(h: f32) {
     let st = s();
     let k = ui::foto_scale();
     let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((h + 2.0 * M) * k).round() as i32);
-    let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
+    let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else {
+        return;
+    };
     let (tf_q, tf_a) = tfs();
     unsafe {
         let mut base = mat::ident();
@@ -1404,4 +1586,5 @@ pub fn pergunta_ilha(sistema: &str, q: &str) -> (String, bool) {
     pergunta(q, NUM.load(Ordering::SeqCst), Some(&s))
 }
 include!("siri_claude_aberto.rs");
+include!("siri_agy.rs");
 include!("siri_agente_api.rs");

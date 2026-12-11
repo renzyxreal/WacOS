@@ -102,10 +102,12 @@ fn main() {
     for l in LINGUAS {
         let p = raiz.join(format!("idioma_{l}.inc"));
         println!("cargo:rerun-if-changed={}", p.display());
-        // idioma novo só no Rust (o árabe): sem o dicionário do C++, vale só o complemento de rust-teste/comum/idioma
-        let t = std::fs::read_to_string(&p).unwrap_or_default();
-        let t = t.trim_start_matches('\u{feff}');
-        let mut v = pares(t);
+        // Algumas línguas, como o árabe recém-adicionado, ainda não têm o
+        // arquivo legado em src/comum; nesses casos, os complementos Rust
+        // abaixo são a fonte completa das traduções disponíveis.
+        let mut v = std::fs::read_to_string(&p)
+            .map(|t| pares(t.trim_start_matches('\u{feff}')))
+            .unwrap_or_default();
         // complemento: traduções que entraram no main do C++ depois do ponto do porte (rust-teste/comum/idioma)
         // e os arquivos de cada assunto (ajustes-windows_<l>.inc: o Configurações do Windows no Ajustes), à parte para
         // várias sessões não mexerem no mesmo arquivo
