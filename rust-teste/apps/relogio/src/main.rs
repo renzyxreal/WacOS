@@ -16,6 +16,7 @@ use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::LibraryLoader::*;
 use comum::windows::Win32::System::SystemInformation::*;
 use comum::windows::Win32::System::Time::*;
+use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -27,6 +28,7 @@ const MAPA_LAT_BAIXO: f64 = -85.957;
 
 const WM_FIELDLOST: u32 = WM_APP + 77;
 const WM_CITYFOUND: u32 = WM_APP + 8;
+const TM_MAX: u32 = 24 * 60 * 60;
 
 const COORDS: [(f64, f64); 34] = [
     (-23.55, -46.63), (-22.91, -43.17), (-3.12, -60.02), (-3.73, -38.53), (38.72, -9.14), (51.51, -0.13), (48.86, 2.35),
@@ -65,8 +67,14 @@ enum H {
     TmPreset,
     TmMinus,
     TmPlus,
+    TmEdit,
     TmA,
     TmB,
+}
+impl H {
+    fn timer(self) -> bool {
+        matches!(self, Self::TmPreset | Self::TmMinus | Self::TmPlus | Self::TmEdit | Self::TmA | Self::TmB)
+    }
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -90,11 +98,14 @@ struct App {
     sw_start: u64,
     sw_acc: u64,
     laps: Vec<u64>,
-    tm_min: i32,
+    tm_duration: u32,
     tm_run: bool,
     tm_paused: bool,
     tm_end: u64,
     tm_left: u64,
+    tm_editing: bool,
+    tm_invalid: bool,
+    tm_hover: Option<(H, i32)>,
     hits: Vec<Hit>,
     map: Option<(usize, ID2D1Bitmap)>,
     tf: Vec<IDWriteTextFormat>,
@@ -121,6 +132,7 @@ const DIAL: usize = 11;
 const CARD: usize = 12;
 const CARDSUB: usize = 13;
 const CARDSUBL: usize = 14;
+const TIMER_SMALL: usize = 15;
 fn tf(i: usize) -> &'static IDWriteTextFormat {
     &a().tf[i]
 }
@@ -259,12 +271,75 @@ fn fmt_time(ms: u64, cs: bool) -> String {
 fn tm_left() -> u64 {
     let a = a();
     if !a.tm_run {
-        return a.tm_min as u64 * 60000;
+        return u64::from(a.tm_duration) * 1000;
     }
     if a.tm_paused {
         return a.tm_left;
     }
     a.tm_end.saturating_sub(tick64())
+}
+
+fn parse_duration(value: &str) -> Option<u32> {
+    fn number(part: &str) -> Option<u32> {
+        if !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    }
+    let mut fields = value.trim().rsplit(':');
+    let seconds = number(fields.next()?)?;
+    let minutes = number(fields.next()?)?;
+    let hours = fields.next().map_or(Some(0), number)?;
+    if fields.next().is_some() || seconds >= 60 || minutes >= 60 || hours > 24 {
+        return None;
+    }
+    let total = hours * 3600 + minutes * 60 + seconds;
+    (1..=TM_MAX).contains(&total).then_some(total)
+}
+
+fn tm_set_duration(seconds: u32) {
+    let a = a();
+    if !a.tm_run {
+        a.tm_duration = seconds;
+        a.tm_invalid = false;
+    }
+}
+
+fn edit_duration(r: RectF) {
+    if a().tm_run {
+        return;
+    }
+    let s = a().tm_duration;
+    let value = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+    a().tm_invalid = false;
+    field_open(rf(r.left + 10.0, r.top, r.right - 10.0, r.bottom), &value, 15.0, false, |value, key| {
+        a().tm_editing = false;
+        if key == VK_ESCAPE.0 as i32 {
+            return;
+        }
+        if let Some(seconds) = parse_duration(&value) {
+            tm_set_duration(seconds);
+        } else {
+            a().tm_invalid = true;
+        }
+    });
+    a().tm_editing = !app2d::s().field.h.0.is_null();
+}
+
+fn tm_toggle() {
+    let now = tick64();
+    let a = a();
+    if !a.tm_run && !a.tm_invalid {
+        a.tm_end = now + u64::from(a.tm_duration) * 1000;
+        a.tm_run = true;
+        a.tm_paused = false;
+    } else if a.tm_paused {
+        a.tm_end = now + a.tm_left;
+        a.tm_paused = false;
+    } else if a.tm_run && a.tm_end > now {
+        a.tm_left = a.tm_end - now;
+        a.tm_paused = true;
+    }
 }
 
 fn hit(kind: H, arg: i32, r: RectF) {
@@ -519,6 +594,91 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
     }
 }
 
+fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
+    let (run, paused, duration, editing, invalid, hover) = {
+        let a = a();
+        (a.tm_run, a.tm_paused, a.tm_duration, a.tm_editing, a.tm_invalid, a.tm_hover)
+    };
+    let left = tm_left();
+    let cx = sz.width / 2.0;
+    let half = ((sz.width - 32.0) / 2.0).clamp(80.0, 256.0);
+    let columns = if half < 206.0 { 4 } else { 7 };
+    let row_space = if columns == 4 { 40.0 } else { 0.0 };
+    let tb = a().tb;
+    let height = 306.0 + row_space;
+    let top = tb + ((sz.height - tb - height) / 2.0).max(12.0);
+    let card = rf(cx - half, top, cx + half, top + height);
+    let accent = if dark { rgb(255, 179, 76, 1.0) } else { rgb(147, 66, 0, 1.0) };
+    let tint = if dark { rgb(91, 60, 31, 1.0) } else { rgb(255, 226, 190, 1.0) };
+    let green = if dark { rgb(32, 117, 66, 1.0) } else { rgb(20, 114, 61, 1.0) };
+    let white = rgb(255, 255, 255, 1.0);
+    let panel = if dark { rgb(38, 38, 40, 1.0) } else { rgb(246, 246, 248, 1.0) };
+    fill(card, panel, 20.0);
+
+    let label = fmt_time(left + 999, false);
+    let readout = if text_w(tf(HUGE), &label) <= half * 2.0 - 24.0 { HUGE } else { TIMER_SMALL };
+    let time_rect = rf(card.left + 12.0, top + 12.0, card.right - 12.0, top + 120.0);
+    text(&label, tf(readout), time_rect, if run && !paused { accent } else { txt });
+
+    let control = |r: RectF, label: &str, bg: Cor, fg: Cor, kind: H, arg: i32, enabled: bool| {
+        fill(r, bg, 10.0);
+        if enabled {
+            if hover == Some((kind, arg)) {
+                let overlay = if kind == H::TmB && (!run || paused) {
+                    rgb(255, 255, 255, 0.10)
+                } else if dark {
+                    rgb(255, 255, 255, 0.16)
+                } else {
+                    rgb(0, 0, 0, 0.09)
+                };
+                fill(r, overlay, 10.0);
+            }
+            hit(kind, arg, r);
+        }
+        text(label, tf(BTN), r, if enabled { fg } else { gray });
+    };
+    let y = top + 136.0;
+    let action_w = (half - 20.0).min(150.0);
+    if run {
+        let progress = left as f32 / (duration as f32 * 1000.0);
+        let track = rf(card.left + 24.0, y, card.right - 24.0, y + 6.0);
+        fill(track, neutro, 3.0);
+        if left > 0 {
+            fill(rf(track.left, track.top, track.left + (track.right - track.left) * progress, track.bottom), if paused { gray } else { accent }, 3.0);
+        }
+        let by = top + height - 60.0;
+        control(rf(cx - action_w - 6.0, by, cx - 6.0, by + 44.0), &tr("Cancelar"), neutro, txt, H::TmA, 0, true);
+        let (label, bg, fg) = if paused { (tr("Retomar"), green, white) } else { (tr("Pausar"), tint, accent) };
+        control(rf(cx + 6.0, by, cx + 6.0 + action_w, by + 44.0), &label, bg, fg, H::TmB, 0, true);
+        return;
+    }
+
+    let presets = [1, 3, 5, 10, 15, 30, 60];
+    let preset_width = (half * 2.0 - 40.0 + 6.0) / columns as f32 - 6.0;
+    for (row, presets) in presets.chunks(columns).enumerate() {
+        let py = y + row as f32 * 40.0;
+        let px = cx - (presets.len() as f32 * (preset_width + 6.0) - 6.0) / 2.0;
+        for (i, &p) in presets.iter().enumerate() {
+            let x = px + i as f32 * (preset_width + 6.0);
+            let label = if p == 60 { "1 h".to_string() } else { format!("{p} min") };
+            let (bg, fg) = if duration == p * 60 { (tint, accent) } else { (neutro, txt) };
+            control(rf(x, py, x + preset_width, py + 34.0), &label, bg, fg, H::TmPreset, p as i32, true);
+        }
+    }
+    let ey = y + 46.0 + row_space;
+    let er = rf(cx - 62.0, ey, cx + 62.0, ey + 34.0);
+    control(rf(er.left - 46.0, ey, er.left - 6.0, er.bottom), "−", neutro, txt, H::TmMinus, 0, duration > 1);
+    control(er, &tr("Alterar…"), neutro, txt, H::TmEdit, 0, true);
+    control(rf(er.right + 6.0, ey, er.right + 46.0, er.bottom), "+", neutro, txt, H::TmPlus, 0, duration < TM_MAX);
+    if editing || invalid {
+        let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
+        let (hint, color) = if invalid { ("! HH:MM:SS", error) } else { ("HH:MM:SS", txt) };
+        text(hint, tf(CARDSUB), rf(er.left, er.bottom, er.right, er.bottom + 20.0), color);
+    }
+    let by = top + height - 60.0;
+    control(rf(cx - action_w / 2.0, by, cx + action_w / 2.0, by + 44.0), &tr("Iniciar"), if invalid { neutro } else { green }, white, H::TmB, 0, !invalid);
+}
+
 fn paint() {
     if !begin_paint() {
         return;
@@ -641,40 +801,7 @@ fn paint() {
                 i -= 1;
             }
         }
-        _ => {
-            let left = tm_left();
-            let (run, paused) = (a().tm_run, a().tm_paused);
-            text(&fmt_time(left + 999, false), tf(HUGE), rf(0.0, tb + 20.0, sz.width, tb + 150.0), if run && !paused { rgb(255, 159, 10, 1.0) } else { txt });
-            let cx = sz.width / 2.0;
-            let mut y = tb + 160.0;
-            if !run {
-                let presets = [1, 3, 5, 10, 15, 30, 60];
-                let pw = 64.0;
-                let px = cx - pw * 3.5 - 9.0;
-                for (i, &p) in presets.iter().enumerate() {
-                    let r = rf(px + i as f32 * (pw + 3.0), y, px + i as f32 * (pw + 3.0) + pw, y + 34.0);
-                    let on = a().tm_min == p;
-                    let b = if p >= 60 { format!("{} h", p / 60) } else { format!("{p} min") };
-                    fill(r, if on { rgb(255, 159, 10, 0.3) } else { neutro }, 8.0);
-                    text(&b, tf(BTN), r, if on { rgb(255, 159, 10, 1.0) } else { txt });
-                    hit(H::TmPreset, p, r);
-                }
-                button(rf(cx - 90.0, y + 50.0, cx - 50.0, y + 84.0), "−", neutro, txt, H::TmMinus, 0);
-                button(rf(cx + 50.0, y + 50.0, cx + 90.0, y + 84.0), "+", neutro, txt, H::TmPlus, 0);
-                text(&format!("{} min", a().tm_min), tf(ROW), rf(cx - 50.0, y + 50.0, cx + 50.0, y + 84.0), txt);
-                y += 110.0;
-            }
-            button(rf(cx - 190.0, y, cx - 30.0, y + 44.0), &tr("Cancelar"), neutro, if run { txt } else { gray }, H::TmA, 0);
-            let b = if !run {
-                tr("Iniciar")
-            } else if paused {
-                tr("Retomar")
-            } else {
-                tr("Pausar")
-            };
-            let (cb, cf_) = if run && !paused { (rgb(255, 159, 10, 0.25), rgb(255, 159, 10, 1.0)) } else { (rgb(48, 209, 88, 0.25), rgb(48, 209, 88, 1.0)) };
-            button(rf(cx + 30.0, y, cx + 190.0, y + 44.0), &b, cb, cf_, H::TmB, 0);
-        }
+        _ => paint_timer(sz, dark, txt, gray, neutro),
     }
     end_paint();
 }
@@ -932,6 +1059,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
         let ma = MSG_ABA.load(std::sync::atomic::Ordering::Relaxed);
         if ma != 0 && m == ma {
             if w_.0 <= 3 {
+                if a().tm_editing && w_.0 != 3 {
+                    field_close();
+                }
                 a().tab = w_.0 as i32;
                 let _ = comum::windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
             }
@@ -941,10 +1071,16 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_PAINT => return wm_paint(h, paint),
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
+                if a().tm_editing {
+                    field_close();
+                }
                 on_size(l);
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
+                if a().tm_editing {
+                    field_close();
+                }
                 on_dpi(w_, l);
                 return LRESULT(0);
             }
@@ -974,6 +1110,23 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 city_found(Box::from_raw(l.0 as *mut Custom));
                 return LRESULT(0);
             }
+            WM_MOUSEMOVE if a().tab == 3 => {
+                let (x, y) = (get_x_lparam(l) as f32 / sc(), get_y_lparam(l) as f32 / sc());
+                let hovered = a().hits.iter().find(|ht| ht.kind.timer() && in_rect(&ht.r, x, y)).map(|ht| (ht.kind, ht.arg));
+                if hovered != a().tm_hover {
+                    a().tm_hover = hovered;
+                    invalidate();
+                }
+                let mut tracking = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut tracking);
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                if a().tm_hover.take().is_some() {
+                    invalidate();
+                }
+                return LRESULT(0);
+            }
             WM_LBUTTONDOWN | WM_RBUTTONUP => {
                 if !app2d::s().field.h.0.is_null() {
                     field_close();
@@ -986,9 +1139,15 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     if !in_rect(&ht.r, x, y) {
                         continue;
                     }
+                    if ht.kind.timer() && (right || a().tab != 3) {
+                        return LRESULT(0);
+                    }
                     let a = a();
                     match ht.kind {
-                        H::Tab => a.tab = ht.arg,
+                        H::Tab => {
+                            a.tab = ht.arg;
+                            a.tm_hover = None;
+                        }
                         H::Add => {
                             if a.tab == 0 {
                                 add_city(scr)
@@ -1039,26 +1198,15 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             }
                         }
                         H::SwB => sw_toggle(),
-                        H::TmPreset => a.tm_min = ht.arg,
-                        H::TmMinus => a.tm_min = (a.tm_min - 1).max(1),
-                        H::TmPlus => a.tm_min = (a.tm_min + 1).min(24 * 60),
+                        H::TmPreset => tm_set_duration(ht.arg as u32 * 60),
+                        H::TmMinus => tm_set_duration(a.tm_duration.saturating_sub(60).max(1)),
+                        H::TmPlus => tm_set_duration((a.tm_duration + 60).min(TM_MAX)),
+                        H::TmEdit => edit_duration(ht.r),
                         H::TmA => {
                             a.tm_run = false;
                             a.tm_paused = false;
                         }
-                        H::TmB => {
-                            if !a.tm_run {
-                                a.tm_run = true;
-                                a.tm_paused = false;
-                                a.tm_end = tick64() + a.tm_min as u64 * 60000;
-                            } else if a.tm_paused {
-                                a.tm_paused = false;
-                                a.tm_end = tick64() + a.tm_left;
-                            } else {
-                                a.tm_left = tm_left();
-                                a.tm_paused = true;
-                            }
-                        }
+                        H::TmB => tm_toggle(),
                     }
                     invalidate();
                     return LRESULT(0);
@@ -1070,6 +1218,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let k = w_.0 as u32;
                 if ctrl && ('1' as u32..='4' as u32).contains(&k) {
                     a().tab = (k - '1' as u32) as i32;
+                    a().tm_hover = None;
                     invalidate();
                 } else if ctrl && k == 'W' as u32 {
                     let _ = DestroyWindow(h);
@@ -1093,7 +1242,7 @@ fn main() {
     if !app2d::init() {
         std::process::exit(1);
     }
-    *A.get() = Some(App { tb: 56.0, next_id: 1, tm_min: 5, file: data_path("relogio.txt"), last_alarm_min: -1, ..Default::default() });
+    *A.get() = Some(App { tb: 56.0, next_id: 1, tm_duration: 5 * 60, file: data_path("relogio.txt"), last_alarm_min: -1, ..Default::default() });
     if let Some(p) = arg_valor("--dados") {
         a().file = p.into();
     }
@@ -1155,6 +1304,7 @@ fn main() {
         f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // CARD
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, C, None),     // CARDSUB
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
+        f(44.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // TIMER_SMALL
     ];
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
@@ -1167,4 +1317,24 @@ fn main() {
     }
     show(h, SW_SHOWNORMAL);
     std::process::exit(run());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_duration, TM_MAX};
+
+    #[test]
+    fn timer_accepts_seconds_and_hours() {
+        assert_eq!(parse_duration("0:01"), Some(1));
+        assert_eq!(parse_duration(" 05:30 "), Some(330));
+        assert_eq!(parse_duration("01:02:03"), Some(3723));
+        assert_eq!(parse_duration("24:00:00"), Some(TM_MAX));
+    }
+
+    #[test]
+    fn timer_rejects_invalid_or_out_of_range_input() {
+        for value in ["", "5", "0:00", "1:60", "00:60:00", "24:00:01", "25:00:00", "1:2:3:4", "1::3", "2:-1", "2:+1", "4294967295:01:00"] {
+            assert_eq!(parse_duration(value), None, "{value:?}");
+        }
+    }
 }
