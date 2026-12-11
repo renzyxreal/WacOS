@@ -1911,6 +1911,7 @@ static ABRINDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 static ABRIU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static ABRIU_EM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ABRINDO_EV: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static TROCAS_DE_FOCO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
     use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     let h = HWND(ABRIU.load(Ordering::Relaxed) as *mut c_void);
@@ -1919,7 +1920,7 @@ unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
         || GetTickCount64() - ABRIU_EM.load(Ordering::Relaxed) > 3000
     {
         let _ = KillTimer(None, id);
-        ABRIU.store(0, Ordering::Relaxed);
+        let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
         return;
     }
     let fg = GetForegroundWindow();
@@ -1937,13 +1938,16 @@ unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
     if !fg.0.is_null() && shell::nossa(fg) && GetAncestor(fg, GA_ROOT) == fg && IsWindowVisible(fg).as_bool() && !cls.starts_with("ShellSpotlight") {
         return; // um painel nosso aberto depois (menu, Launchpad): fica
     }
+    if ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return; // o usuário já escolheu outra janela
+    }
     log!("apps: o app aberto foi para trás (frente: {cls}); trazendo de volta");
     let _ = KillTimer(None, id);
-    ABRIU.store(0, Ordering::Relaxed);
     shell::traz_pra_frente(h);
 }
 unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    let quando = ABRINDO.load(Ordering::Relaxed);
+    let trocas = TROCAS_DE_FOCO.load(Ordering::SeqCst);
+    let quando = ABRINDO.load(Ordering::SeqCst);
     if obj != OBJID_WINDOW.0 || h.0.is_null() || quando == 0 {
         return;
     }
@@ -1954,8 +1958,14 @@ unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibili
     if GetAncestor(h, GA_ROOT) != h || shell::nossa(h) || !is_taskbar_window(h) {
         return;
     }
-    ABRINDO.store(0, Ordering::Relaxed);
+    if ABRINDO.compare_exchange(quando, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
     ABRIU.store(h.0 as isize, Ordering::Relaxed);
+    if TROCAS_DE_FOCO.load(Ordering::SeqCst) != trocas {
+        let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
+        return;
+    }
     ABRIU_EM.store(GetTickCount64(), Ordering::Relaxed);
     SetTimer(None, 0, 100, Some(vigia_abriu));
 }
@@ -1971,6 +1981,13 @@ pub fn espera_abrir() {
         unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
     }
 }
+/// Uma troca explícita cancela a tentativa de dar foco ao aplicativo que acabou de abrir.
+pub fn cancela_foco_de_abertura() {
+    ABRINDO.store(0, Ordering::SeqCst);
+    TROCAS_DE_FOCO.fetch_add(1, Ordering::SeqCst);
+    ABRIU.store(0, Ordering::Relaxed);
+}
+
 pub fn launch(a: &mut App, args: &str) {
     if shell::foto() {
         return;
@@ -2101,11 +2118,20 @@ pub fn activate(a: &mut App) {
         launch(a, "");
         return;
     }
-    // jogo em tela cheia no mesmo monitor (Fortnite, 07/12/2026): sai da frente antes (seletor, Dock, Launchpad)
-    crate::jogo::minimizar_para(a.wins[0].hwnd);
+    cancela_foco_de_abertura();
     unsafe {
-        let back: Vec<HWND> = a.wins.iter().filter(|w_| is_hidden(w_.hwnd)).map(|w_| w_.hwnd).collect();
+        let janelas = || a.wins.iter().map(|w| w.hwnd).filter(|&h| IsWindow(h).as_bool());
+        if let Some(jogo) = crate::jogo::janela_para_ativar(janelas()) {
+            s().hidden.remove(&(jogo.0 as isize));
+            if IsIconic(jogo).as_bool() {
+                shell::restaurar(jogo);
+            }
+            force_foreground(jogo);
+            return;
+        }
+        let back: Vec<HWND> = janelas().filter(|&h| is_hidden(h)).collect();
         if !back.is_empty() {
+            crate::jogo::minimizar_para(back[0]);
             for h in back.iter().skip(1).rev() {
                 s().hidden.remove(&(h.0 as isize));
                 let _ = ShowWindowAsync(*h, SW_SHOWNOACTIVATE);
@@ -2122,16 +2148,17 @@ pub fn activate(a: &mut App) {
             log!("dock: {} volta ({} janelas)", a.name, back.len());
             return;
         }
-        if !a.wins.iter().any(|w_| !w_.minimized) {
-            shell::restaurar(a.wins[0].hwnd);
-            force_foreground(a.wins[0].hwnd);
-            return;
-        }
-        for w_ in a.wins.iter().rev().filter(|w_| !w_.minimized) {
-            let _ = SetWindowPos(w_.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-        }
-        if let Some(w_) = a.wins.iter().find(|w_| !w_.minimized) {
-            force_foreground(w_.hwnd);
+        let abertas = || janelas().filter(|&h| !IsIconic(h).as_bool());
+        if let Some(alvo) = abertas().next() {
+            crate::jogo::minimizar_para(alvo);
+            for h in abertas().rev() {
+                let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+            force_foreground(alvo);
+        } else if let Some(alvo) = janelas().next() {
+            crate::jogo::minimizar_para(alvo);
+            shell::restaurar(alvo);
+            force_foreground(alvo);
         }
     }
 }

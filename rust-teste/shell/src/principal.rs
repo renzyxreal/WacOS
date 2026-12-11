@@ -78,9 +78,9 @@ static SELETOR_MAC: AtomicBool = AtomicBool::new(true);
 /// Ajustes > Teclado > "Alt+Tab: seletor do Mac também em jogos" (07/12/2026, pedido do usuário). Desligado (seletor_jogo=0)
 /// volta ao comportamento do issue #360: com um jogo na frente, o Alt+Tab fica com o Windows
 static SELETOR_JOGO: AtomicBool = AtomicBool::new(true);
-/// o Alt+Tab vai ao seletor do Windows porque um jogo está na frente e o seletor do Mac em jogos está desligado
+/// respeita o seletor nativo na ida e na volta de um jogo em tela cheia
 fn alt_tab_do_windows_no_jogo() -> bool {
-    !SELETOR_JOGO.load(Ordering::Relaxed) && crate::jogo::na_frente()
+    !SELETOR_JOGO.load(Ordering::Relaxed) && crate::jogo::alterna_com_windows()
 }
 static SPOT_ATALHO: AtomicI32 = AtomicI32::new(0);
 static FULL_HOOK: AtomicBool = AtomicBool::new(true);
@@ -222,7 +222,11 @@ fn remap_mac_keyboard(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
             inject(VK_TAB.0 as u32, false);
             return true;
         }
-        if sa && !sc && (!SELETOR_MAC.load(Ordering::Relaxed) || (!ALT_TAB.load(Ordering::Relaxed) && alt_tab_do_windows_no_jogo())) {
+        if sa && !sc
+            && (REMAP_CMD_TAB_WIN.load(Ordering::Relaxed)
+                || !SELETOR_MAC.load(Ordering::Relaxed)
+                || (!ALT_TAB.load(Ordering::Relaxed) && alt_tab_do_windows_no_jogo()))
+        {
             if !REMAP_CMD_TAB_WIN.swap(true, Ordering::Relaxed) {
                 inject(VK_LCONTROL.0 as u32, true);
                 inject(VK_LMENU.0 as u32, false);
@@ -326,6 +330,16 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     let vk = if k.vkCode == 0x7C && TECLA_F13.load(Ordering::Relaxed) { VK_LWIN.0 as u32 } else { k.vkCode };
     let down = w.0 == WM_KEYDOWN as usize || w.0 == WM_SYSKEYDOWN as usize;
     let ours = k.dwExtraInfo == KEY_MARK;
+    if down && !ours && vk == VK_TAB.0 as u32 {
+        let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0 || down_now(VK_MENU);
+        let cmd = SWAPPED_ALT.load(Ordering::Relaxed)
+            && !SWAPPED_CTRL.load(Ordering::Relaxed)
+            && !down_now(VK_RMENU)
+            && !down_now(VK_RCONTROL);
+        if (alt && !down_now(VK_CONTROL) && !SWAPPED_CTRL.load(Ordering::Relaxed)) || cmd {
+            apps::cancela_foco_de_abertura();
+        }
+    }
     if remap_mac_keyboard(k, down) {
         return LRESULT(1); // PR #339
     }
@@ -1749,7 +1763,7 @@ fn preload_apps() {
     });
 }
 /// app da frente cobrindo o monitor inteiro (vídeo, jogo, F11): Dock e barra de menus somem, como no Mac
-fn is_fullscreen(mut fg: HWND) -> bool {
+pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
     unsafe {
         if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() || apps::is_shell_window(fg) {
             return false;

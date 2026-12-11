@@ -5,10 +5,10 @@
 //! os avisos de janela (o cursor e as barras de rolagem ficam de fora), e ele sai no modo jogo.
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 use comum::windows::Win32::Foundation::*;
-use comum::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use comum::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::Shell::*;
@@ -23,10 +23,12 @@ use crate::{apps, backdrop, cantos, log, menubar, mesa, shell};
 static ON: AtomicBool = AtomicBool::new(false);
 /// o jogo está na frente (o vidro real só sai enquanto ele estiver, issue #160)
 static FRENTE: AtomicBool = AtomicBool::new(false);
+/// O gancho de teclado consulta a sessão sem acessar o estado da thread do Shell.
+static PID: AtomicU32 = AtomicU32::new(0);
+static JANELA_CHEIA: AtomicIsize = AtomicIsize::new(0);
 type PosFn = unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32);
 struct S {
     enabled: bool,
-    pid: u32,
     gone: i32,
     name: String,
     extra: Vec<String>,
@@ -37,7 +39,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { enabled: true, pid: 0, gone: 0, name: String::new(), extra: Vec::new(), ganchos: Vec::new(), posicao: HWINEVENTHOOK::default(), posicao_flags: 0, ticks: 0 })
+    SS.get().get_or_insert_with(|| S { enabled: true, gone: 0, name: String::new(), extra: Vec::new(), ganchos: Vec::new(), posicao: HWINEVENTHOOK::default(), posicao_flags: 0, ticks: 0 })
 }
 static AVISOS: AtomicU32 = AtomicU32::new(0);
 static DE_JANELA: AtomicU32 = AtomicU32::new(0);
@@ -176,7 +178,7 @@ fn apply(on: bool) {
     ON.store(on, Ordering::Relaxed);
     FRENTE.store(on, Ordering::Relaxed);
     if on {
-        log!("modo jogo: ligado ({}, pid {})", st.name, st.pid);
+        log!("modo jogo: ligado ({}, pid {})", st.name, PID.load(Ordering::Relaxed));
     } else {
         log!("modo jogo: desligado ({} fechou)", st.name);
     }
@@ -199,11 +201,13 @@ fn apply(on: bool) {
             crate::voz::whisper_fecha_jogo();
         });
     } else {
+        JANELA_CHEIA.store(0, Ordering::Relaxed);
+        PID.store(0, Ordering::Relaxed);
         crate::aviso_jogo::sumir();
         mesa::depois_do_jogo(); // a troca de tela que ficou para depois
     }
 }
-fn check(fg: HWND) {
+fn check(fg: HWND, periodico: bool) {
     let st = s();
     if !st.enabled {
         return;
@@ -211,14 +215,16 @@ fn check(fg: HWND) {
     if ativo() {
         // issue #160: com o jogo aberto mas outro app (ou a mesa) na frente, o vidro real volta; o vidro comum ficava
         // cinza no Dock e nos widgets com a mesa do WacOS no lugar da do Windows
-        let mut fp = 0u32;
-        unsafe { GetWindowThreadProcessId(fg, Some(&mut fp)) };
-        let frente = fp == st.pid;
+        let pid = PID.load(Ordering::Relaxed);
+        let frente = pid_da_janela(fg) == pid;
+        if frente {
+            lembra_tela_cheia(fg, periodico);
+        }
         if frente != FRENTE.load(Ordering::Relaxed) {
             FRENTE.store(frente, Ordering::Relaxed);
             backdrop::reload();
         }
-        if has_window(st.pid) {
+        if has_window(pid) {
             st.gone = 0;
             return;
         }
@@ -227,21 +233,20 @@ fn check(fg: HWND) {
             return; // ~4 s sem janela nenhuma: o jogo fechou
         }
         apply(false);
-        st.pid = 0;
         st.gone = 0;
         return;
     }
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    let pid = pid_da_janela(fg);
     let Some((exe, why)) = is_game(fg, pid) else { return };
-    st.pid = pid;
+    PID.store(pid, Ordering::Relaxed);
+    lembra_tela_cheia(fg, false);
     st.name = exe;
     st.gone = 0;
     log!("modo jogo: {} detectado ({why})", st.name);
     apply(true);
 }
 unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
-    check(GetForegroundWindow());
+    check(GetForegroundWindow(), true);
     let st = s();
     st.ticks += 1;
     let av = AVISOS.load(Ordering::Relaxed);
@@ -265,11 +270,10 @@ pub fn reload() {
     load_extra();
     if was && !st.enabled && ativo() {
         apply(false);
-        st.pid = 0;
     }
 }
 pub fn foreground(h: HWND) {
-    check(h);
+    check(h, false);
 }
 /// no lugar de SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE...): o mesmo gancho, que sai durante o modo jogo
 pub fn gancho_posicao(f: PosFn, flags: u32) {
@@ -290,53 +294,123 @@ pub fn ativo() -> bool {
 pub fn vidro_pausado() -> bool {
     ON.load(Ordering::Relaxed) && FRENTE.load(Ordering::Relaxed)
 }
-/// a janela do jogo que cobre o monitor inteiro (visível e não minimizada)
-fn janela_tela_cheia(pid: u32) -> Option<HWND> {
-    let mut c = (pid, HWND::default());
-    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
-        let c = &mut *(l.0 as *mut (u32, HWND));
-        let mut p = 0;
-        GetWindowThreadProcessId(h, Some(&mut p));
-        if p == c.0 && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && covers_monitor(h) {
-            c.1 = h;
+fn pid_da_janela(h: HWND) -> u32 {
+    let mut pid = 0;
+    if !h.0.is_null() {
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    }
+    pid
+}
+
+fn lembra_tela_cheia(h: HWND, periodico: bool) {
+    let raiz = unsafe { GetAncestor(h, GA_ROOT) };
+    let h = if raiz.0.is_null() { h } else { raiz };
+    if crate::principal::is_fullscreen(h) {
+        JANELA_CHEIA.store(h.0 as isize, Ordering::Relaxed);
+    } else if periodico && unsafe { !IsIconic(h).as_bool() } {
+        // Ao voltar do Alt+Tab, alguns jogos ainda estão recuperando o tamanho da tela.
+        let _ = JANELA_CHEIA.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
+fn ultima_tela_cheia(pid: u32) -> Option<HWND> {
+    let h = HWND(JANELA_CHEIA.load(Ordering::Relaxed) as *mut _);
+    (pid != 0 && pid_da_janela(h) == pid).then_some(h)
+}
+
+/// Prefere a janela do jogo a um launcher ou painel que dividam o mesmo ícone.
+pub fn janela_para_ativar(janelas: impl IntoIterator<Item = HWND>) -> Option<HWND> {
+    let h = ultima_tela_cheia(PID.load(Ordering::Relaxed))?;
+    janelas.into_iter().find(|&janela| janela == h)
+}
+
+fn janela_tela_cheia(pid: u32, monitor: HMONITOR) -> Option<HWND> {
+    let mut busca = (pid, monitor, None);
+    unsafe extern "system" fn procurar(h: HWND, l: LPARAM) -> BOOL {
+        let (pid, monitor, encontrado) = &mut *(l.0 as *mut (u32, HMONITOR, Option<HWND>));
+        if pid_da_janela(h) == *pid
+            && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == *monitor
+            && crate::principal::is_fullscreen(h)
+        {
+            *encontrado = Some(h);
             return FALSE;
         }
         TRUE
     }
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut c as *mut _ as isize));
-    }
-    (!c.1 .0.is_null()).then_some(c.1)
+    unsafe { let _ = EnumWindows(Some(procurar), LPARAM(&mut busca as *mut _ as isize)); }
+    busca.2
 }
-/// Fortnite, 07/12/2026 ("o alt tab ainda tá um pouco bugado"): um jogo em tela cheia exclusiva não larga a tela só
-/// com outro app ativado e continua por cima. Antes de ativar `alvo`, o jogo do modo jogo que cobre o mesmo monitor é
-/// minimizado, como faz o Alt+Tab do Windows. Não olha a janela da frente: logo depois de o jogo voltar, ela ainda podia
-/// ser outra e o jogo ficava (log 22:04:56). Escolher o jogo de novo o restaura.
+
+/// Libera o monitor do jogo antes da troca. O minimizador não escolhe outra janela para receber o foco.
 pub fn minimizar_para(alvo: HWND) {
-    if !ON.load(Ordering::Relaxed) || alvo.0.is_null() {
+    let pid = PID.load(Ordering::Relaxed);
+    let alvo_pid = pid_da_janela(alvo);
+    if pid == 0 || alvo_pid == 0 || alvo_pid == pid {
         return;
     }
-    let st = s();
-    let mut p = 0u32;
-    unsafe { GetWindowThreadProcessId(alvo, Some(&mut p)) };
-    if p == st.pid {
-        return;
-    }
-    let Some(j) = janela_tela_cheia(st.pid) else { return };
-    unsafe {
-        if MonitorFromWindow(j, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(alvo, MONITOR_DEFAULTTONEAREST) {
-            return; // o app vai para outro monitor: o jogo fica
-        }
-        log!("modo jogo: {} minimizado para trocar de app", st.name);
-        let _ = ShowWindowAsync(j, SW_MINIMIZE);
+    let monitor = unsafe { MonitorFromWindow(alvo, MONITOR_DEFAULTTONEAREST) };
+    let Some(jogo) = janela_tela_cheia(pid, monitor) else { return };
+    if unsafe { ShowWindowAsync(jogo, SW_SHOWMINNOACTIVE).as_bool() } {
+        JANELA_CHEIA.store(jogo.0 as isize, Ordering::Relaxed);
+        log!("modo jogo: pedida a minimização de {} para trocar de app", s().name);
     }
 }
-/// a janela da frente agora é do jogo detectado (issue #360: o Alt+Tab vai ao Windows)
+
 pub fn na_frente() -> bool {
-    if !ON.load(Ordering::Relaxed) {
-        return false;
+    let pid = PID.load(Ordering::Relaxed);
+    pid != 0 && pid_da_janela(unsafe { GetForegroundWindow() }) == pid
+}
+
+/// Quando o seletor nativo foi escolhido para jogos, ele também deve trazer de volta o jogo em tela cheia.
+pub fn alterna_com_windows() -> bool {
+    let pid = PID.load(Ordering::Relaxed);
+    pid != 0 && (pid_da_janela(unsafe { GetForegroundWindow() }) == pid || ultima_tela_cheia(pid).is_some())
+}
+
+#[cfg(test)]
+mod alternancia_tests {
+    use super::*;
+    use comum::windows::core::w;
+
+    #[test]
+    fn escolhe_a_janela_do_jogo_minimizada_no_lugar_do_launcher() {
+        struct Janela {
+            hwnd: HWND,
+        }
+        impl Drop for Janela {
+            fn drop(&mut self) {
+                unsafe { let _ = DestroyWindow(self.hwnd); }
+            }
+        }
+        let janela = || Janela { hwnd: unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("Alternância de jogo"),
+                WS_POPUP | WS_MINIMIZE, 0, 0, 320, 240, None, None, None, None,
+            ).unwrap()
+        } };
+        let jogo = janela();
+        let launcher = janela();
+        let pid = pid_da_janela(jogo.hwnd);
+        assert_ne!(pid, 0);
+
+        struct Sessao;
+        impl Drop for Sessao {
+            fn drop(&mut self) {
+                PID.store(0, Ordering::Relaxed);
+                JANELA_CHEIA.store(0, Ordering::Relaxed);
+            }
+        }
+        let _sessao = Sessao;
+        PID.store(pid, Ordering::Relaxed);
+        JANELA_CHEIA.store(jogo.hwnd.0 as isize, Ordering::Relaxed);
+
+        assert!(unsafe { IsIconic(jogo.hwnd).as_bool() });
+        assert_eq!(janela_para_ativar([launcher.hwnd, jogo.hwnd]), Some(jogo.hwnd));
+        assert_eq!(janela_para_ativar([launcher.hwnd]), None);
+        assert!(alterna_com_windows());
+        assert_eq!(ultima_tela_cheia(pid.wrapping_add(1)), None);
+        let antiga = jogo.hwnd;
+        drop(jogo);
+        assert_eq!(janela_para_ativar([launcher.hwnd, antiga]), None);
     }
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    pid != 0 && pid == s().pid
 }
