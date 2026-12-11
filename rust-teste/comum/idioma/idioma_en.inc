@@ -9,6 +9,8 @@
 { L"O Windows não confirmou a senha (erro %lu). Tente de novo ou use Ctrl⁠+⁠Alt⁠+⁠Del → Bloquear.", L"Windows didn't confirm the password (error %lu). Try again or use Ctrl⁠+⁠Alt⁠+⁠Del → Lock." },
 { L"Alt+Tab: seletor de apps do Mac", L"Alt+Tab: Mac app switcher" },
 { L"Alt+Tab: seletor só na tela principal", L"Alt+Tab: switcher on the main screen only" },
+{ L"Alt+Tab: seletor do Mac também em jogos", L"Alt+Tab: Mac switcher in games too" },
+{ L"Desligado, com um jogo na frente o Alt+Tab usa o seletor do Windows.", L"Off, with a game in front the Alt+Tab uses the Windows switcher." },
 { L"Ligado, o seletor abre sempre no meio da tela principal, mesmo com o ponteiro em outra tela. Desligado, abre na tela onde está o ponteiro, como sempre.", L"On, the switcher always opens in the middle of the main screen, even when the pointer is on another screen. Off, it opens on the screen where the pointer is, as always." },
 { L"\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções.", L"\"Reduce transparency\" is on, further down: it makes the glass almost opaque and locks Liquid Glass and real glass. Turn it off to change these options." },
 { L"Ligar", L"Turn On" },
