@@ -901,7 +901,8 @@ pub const PATCH_R: f32 = 3.0 * 46.0 + 6.0;
 /// a medida do app, quando já se sabe (e o grupo levado para a borda direita, coberto)
 pub fn patch_r(i: &Info) -> f32 {
     if i.sem_botoes_dir {
-        return 0.0;
+        // Zen com semaforos_direita=1: a faixa cobre o canto direito do topo, como a do canto esquerdo
+        return if lights_right(i) { patch_l(i) } else { 0.0 };
     }
     let mut b = if i.patch_r > 0.0 { i.patch_r } else { PATCH_R };
     if i.gr_w > 0 {
@@ -945,16 +946,15 @@ pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
 }
 /// pedido no Discord (Tymari, 28/11/2026): quem vem do Windows tem na memória os botões à direita. Com
 /// semaforos_direita=1 os três ficam no canto direito na ordem do Windows (minimizar, ampliar, fechar: amarelo, verde,
-/// vermelho), o fechar na ponta como lá. Só na barra padrão: a barra própria (Chrome e afins), a unificada do macOS 27
-/// e as que já levaram um grupo do app para a direita (setas do Discord) têm conteúdo do app desse lado e ficam como
-/// estão
+/// vermelho), o fechar na ponta como lá. Vale na barra padrão, na barra própria (Chrome, Discord...) e no Zen, que
+/// esconde os botões do Windows (sem_botoes_dir): nele a faixa da direita cobre o canto do topo
 pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
     // o ajuste vale na barra padrão, na unificada do macOS 27 (os apps do WacOS) e nos apps com barra própria
     // (barra_mac_propria=1: Chrome, Discord, Zen...): os três botões vão para o canto direito, na ordem do Windows.
     // Com ele, a faixa pintada passa a ser a da direita (patch_left devolve 0) e o mj4 não leva mais grupos do app
     // para o lado dos botões: o que o app desenha à esquerda fica onde está
-    G_DIREITA.load(Ordering::SeqCst) && !i.sem_botoes_dir
+    G_DIREITA.load(Ordering::SeqCst)
 }
 /// semaforos_direita=1 (Ajustes > Experimental): o mj4 não move o que o app desenha na barra, os botões do Mac
 /// ocupam a faixa da direita
@@ -1466,7 +1466,9 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         // dele e a ponta do Fechar aceso (vermelho) aparecia no canto (Chrome, 06/12/2026)
         let pr = patch_r(i);
         if pr > 0.0 {
-            b.SetColor(&cor_d2d(i.right_color, 1.0));
+            // Zen sem botões do Windows à direita: a cor do próprio topo é a medida à esquerda
+            let c = if i.sem_botoes_dir { i.left_color } else { i.right_color };
+            b.SetColor(&cor_d2d(c, 1.0));
             rt.FillRectangle(&rf(ww - pr, 0.0, ww, hh), b);
         }
         if i.filho {
@@ -2322,6 +2324,14 @@ pub fn medir_botoes(i: &mut Info) {
 /// na borda esquerda e a barra reaparecer, os semáforos voltam junto com ela.
 pub fn zen_compact_check(i: &mut Info) {
     if !i.custom || !i.sem_botoes_dir || i.hover_lights || i.press >= 0 || class_name(i.owner) != "MozillaWindowClass" {
+        return;
+    }
+    // semaforos_direita=1: os semáforos saíram do canto da barra lateral, nada a esconder quando ela recolhe
+    if lights_right(i) {
+        if i.oculto_compact {
+            i.oculto_compact = false;
+            place_overlay(i);
+        }
         return;
     }
     if !visible(i.owner) || iconic(i.owner) || fullscreen(i.owner) {
