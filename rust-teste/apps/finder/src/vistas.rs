@@ -331,6 +331,22 @@ pub fn open(i: i32) {
             return;
         }
     }
+    // programas e instaladores: pergunta antes (Abrir / Abrir como Administrador / Cancelar)
+    let alvo = if x == "lnk" { thumbs::link_target(&e.path) } else { String::new() };
+    let ext_exe = if alvo.is_empty() { x.clone() } else { thumbs::ext(&alvo) };
+    if ["exe", "msi", "bat", "cmd", "com", "ps1"].contains(&ext_exe.as_str()) {
+        match crate::conflito::pergunta_executavel(s().hwnd, &e.label) {
+            crate::conflito::Exec::Abrir => {}
+            crate::conflito::Exec::Admin => {
+                let (v, p, d) = (wz("runas"), wz(&e.path), wz(&s().folder));
+                unsafe {
+                    ShellExecuteW(s().hwnd, pc(&v), pc(&p), PCWSTR::null(), pc(&d), SW_SHOWNORMAL);
+                }
+                return;
+            }
+            crate::conflito::Exec::Cancelar => return,
+        }
+    }
     let (p, d) = (wz(&e.path), wz(&s().folder));
     unsafe {
         ShellExecuteW(s().hwnd, PCWSTR::null(), pc(&p), PCWSTR::null(), pc(&d), SW_SHOWNORMAL);

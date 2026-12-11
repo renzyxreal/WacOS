@@ -2208,6 +2208,29 @@ fn open_item(it: &Item) {
     if shell::open_calculator(&it.path) || nomes::abrir_no_app_mac(&it.path) {
         return;
     }
+    // programas e instaladores: pergunta antes de abrir (Abrir / Abrir como Administrador / Cancelar)
+    if !dir {
+        let alvo = if ext_of(&target) == ".lnk" { lnk_target(&it.path).unwrap_or_default() } else { String::new() };
+        let ext_exe = if alvo.is_empty() { ext_of(&target) } else { ext_of(&alvo) };
+        if [".exe", ".msi", ".bat", ".cmd", ".com", ".ps1"].contains(&ext_exe.as_str()) {
+            let icone = if alvo.is_empty() { target.clone() } else { alvo };
+            let (p, d) = (it.path.clone(), parent(&it.path));
+            crate::alertas::escolher(
+                &tr("Abrir “{}”?").replace("{}", &it.name),
+                &tr("Ele é um programa ou instalador e pode fazer alterações neste computador."),
+                &tr("Abrir"),
+                &tr("Cancelar"),
+                &tr("Abrir como Administrador"),
+                Box::new(move |r| match r {
+                    1 => shell::abrir(None, &p, "", &d, SW_SHOWNORMAL),
+                    2 => shell::abrir(Some("runas"), &p, "", &d, SW_SHOWNORMAL),
+                    _ => {}
+                }),
+                &icone,
+            );
+            return;
+        }
+    }
     shell::abrir(None, &it.path, "", &parent(&it.path), SW_SHOWNORMAL);
 }
 fn open_selection() {

@@ -75,6 +75,35 @@ pub fn pergunta(dono: HWND, rep: &[String], mover: bool) -> Escolha {
     }
 }
 
+/// resposta do alerta de programa/instalador
+#[derive(Clone, Copy, PartialEq)]
+pub enum Exec {
+    Abrir,
+    Admin,
+    Cancelar,
+}
+
+/// programa ou instalador: Abrir / Abrir como Administrador / Cancelar, no alerta do Mac
+pub fn pergunta_executavel(dono: HWND, nome: &str) -> Exec {
+    let texto = tr_pick("“{}” é um programa ou instalador e pode fazer alterações neste computador. Deseja abri-lo?", "“{}” is a program or installer and can make changes to this computer. Do you want to open it?").replace("{}", nome);
+    unsafe {
+        ROTULOS = [wz(&tr_pick("Abrir", "Open")), wz(&tr_pick("Abrir como Administrador", "Open as Administrator")), wz(&tr_pick("Cancelar", "Cancel"))];
+        GANCHO = SetWindowsHookExW(WH_CBT, Some(cbt), None, GetCurrentThreadId()).unwrap_or_default();
+        let t = wz(&texto);
+        let c = wz("Finder");
+        let r = MessageBoxW(dono, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNOCANCEL | MB_ICONWARNING);
+        if !GANCHO.0.is_null() {
+            let _ = UnhookWindowsHookEx(GANCHO);
+            GANCHO = HHOOK(std::ptr::null_mut());
+        }
+        match r {
+            IDYES => Exec::Abrir,
+            IDNO => Exec::Admin,
+            _ => Exec::Cancelar,
+        }
+    }
+}
+
 /// copia ou move `paths` para `pasta` com a escolha feita (o Windows mostra o progresso, sem perguntar de novo)
 pub fn executa(dono: HWND, paths: &[String], pasta: &str, mover: bool, e: Escolha) {
     if e == Escolha::Parar {
