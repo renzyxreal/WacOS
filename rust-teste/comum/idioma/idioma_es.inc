@@ -886,3 +886,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Dibuja el vidrio real con un shader de Direct3D: la lente se calcula en cada punto del borde, los colores se separan en el filo y el brillo gana reflejo. Si la tarjeta gráfica lo rechaza, vuelve sola al vidrio de siempre." },
 { L"Nome escuro em papel de parede claro", L"Nombres oscuros sobre fondo claro" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Si se desactiva, los nombres son siempre blancos con sombra, como en el Mac." },
+{ L"Pré-visualização do ponteiro", L"Vista previa del puntero" },
+{ L"Cor do contorno do ponteiro", L"Color del contorno del puntero" },
+{ L"Cor de preenchimento do ponteiro", L"Color de relleno del puntero" },
+{ L"Redefinir cores do ponteiro", L"Restablecer colores del puntero" },
+{ L"Redefinir cores", L"Restablecer colores" },

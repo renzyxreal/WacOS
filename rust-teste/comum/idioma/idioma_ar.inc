@@ -1325,3 +1325,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"يرسم الزجاج الحقيقي باستخدام مظلّل Direct3D: تُحسب العدسة عند كل نقطة من الحافة، وتنفصل الألوان عند الحافة ويكتسب اللمعان انعكاسًا. إذا رفضت بطاقة الرسومات، يعود تلقائيًا إلى الزجاج المعتاد." },
 { L"Nome escuro em papel de parede claro", L"أسماء داكنة على خلفية فاتحة" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"عند الإيقاف، تبقى الأسماء بيضاء دائمًا مع ظل، كما في Mac." },
+{ L"Pré-visualização do ponteiro", L"معاينة المؤشر" },
+{ L"Cor do contorno do ponteiro", L"لون حدود المؤشر" },
+{ L"Cor de preenchimento do ponteiro", L"لون تعبئة المؤشر" },
+{ L"Redefinir cores do ponteiro", L"إعادة تعيين ألوان المؤشر" },
+{ L"Redefinir cores", L"إعادة تعيين الألوان" },

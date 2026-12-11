@@ -886,3 +886,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Zeichnet das echte Glas mit einem Direct3D-Shader: Die Linse wird an jedem Punkt des Rands berechnet, die Farben trennen sich an der Kante und der Glanz bekommt eine Spiegelung. Lehnt die Grafikkarte ab, kehrt es von selbst zum gewohnten Glas zurück." },
 { L"Nome escuro em papel de parede claro", L"Dunkle Namen auf hellem Hintergrundbild" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Wenn aus, sind die Namen immer weiß mit Schatten, wie auf dem Mac." },
+{ L"Pré-visualização do ponteiro", L"Zeigervorschau" },
+{ L"Cor do contorno do ponteiro", L"Zeiger-Umrissfarbe" },
+{ L"Cor de preenchimento do ponteiro", L"Zeiger-Füllfarbe" },
+{ L"Redefinir cores do ponteiro", L"Zeigerfarben zurücksetzen" },
+{ L"Redefinir cores", L"Farben zurücksetzen" },

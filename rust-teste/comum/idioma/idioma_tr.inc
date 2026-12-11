@@ -1122,3 +1122,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Gerçek camı bir Direct3D gölgelendiricisiyle çizer: mercek kenarın her noktasında hesaplanır, renkler kenarda ayrılır ve parlaklık yansıma kazanır. Ekran kartı reddederse kendiliğinden her zamanki cama döner." },
 { L"Nome escuro em papel de parede claro", L"Açık duvar kâğıdında koyu adlar" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"Kapalıyken adlar, Mac’teki gibi her zaman gölgeli beyaz olur." },
+{ L"Pré-visualização do ponteiro", L"İmleç önizlemesi" },
+{ L"Cor do contorno do ponteiro", L"İmleç dış çizgi rengi" },
+{ L"Cor de preenchimento do ponteiro", L"İmleç dolgu rengi" },
+{ L"Redefinir cores do ponteiro", L"İmleç renklerini sıfırla" },
+{ L"Redefinir cores", L"Renkleri Sıfırla" },
