@@ -10,4 +10,5 @@ The Weather app and desktop widget embed the JPEGs and animate them locally. [Po
 | `partly-cloudy.jpg` | [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) | Greg Zaal, Jarod Guest |
 | `overcast.jpg` | [Kloofendal Overcast (Pure Sky)](https://polyhaven.com/a/kloofendal_overcast_puresky) | Greg Zaal |
 | `rain.jpg` | [Approaching Storm](https://polyhaven.com/a/approaching_storm) | Greg Zaal |
+| `snow.jpg` | [Snow Field 2 (Pure Sky)](https://polyhaven.com/a/snow_field_2_puresky) | Sergej Majboroda, Jarod Guest |
 | `night.jpg` | [Qwantani Moon Noon (Pure Sky)](https://polyhaven.com/a/qwantani_moon_noon_puresky) | Greg Zaal, Jarod Guest |

@@ -77,7 +77,7 @@ impl Sky {
             Self::Clouds(_) => (Photo::Overcast, 0.94, 0.38, 0.09),
             Self::Fog => (Photo::Overcast, 0.41, 0.22, 0.06),
             Self::Rain(_) | Self::Storm => (Photo::Rain, 0.96, 0.60, 0.10),
-            Self::Snow(_) => (Photo::Overcast, 0.75, 0.36, 0.075),
+            Self::Snow(_) => (Photo::Snow, 0.94, 0.36, 0.06),
             Self::Unknown => return None,
         };
         Some((photo, if day { opacity_day } else { opacity_night }, travel))
@@ -90,6 +90,7 @@ enum Photo {
     PartlyCloudy,
     Overcast,
     Rain,
+    Snow,
     Night,
 }
 
@@ -100,6 +101,7 @@ impl Photo {
             Self::PartlyCloudy => include_bytes!("../assets/sky/partly-cloudy.jpg"),
             Self::Overcast => include_bytes!("../assets/sky/overcast.jpg"),
             Self::Rain => include_bytes!("../assets/sky/rain.jpg"),
+            Self::Snow => include_bytes!("../assets/sky/snow.jpg"),
             Self::Night => include_bytes!("../assets/sky/night.jpg"),
         }
     }
@@ -135,7 +137,7 @@ impl SkyPhotos {
         match sky {
             Sky::Fog => fog(target, area, seconds, day),
             Sky::Rain(level) => rain(target, area, seconds, level, wind),
-            Sky::Snow(level) => snow(target, area, seconds, level),
+            Sky::Snow(level) => snow(target, area, seconds, level, wind),
             Sky::Storm => {
                 storm_light(target, area, seconds);
                 rain(target, area, seconds, 3, wind);
@@ -252,27 +254,35 @@ fn rain(target: &ID2D1RenderTarget, area: RectF, seconds: f32, level: u8, wind: 
     }
 }
 
-fn snow(target: &ID2D1RenderTarget, area: RectF, seconds: f32, level: u8) {
+fn snow(target: &ID2D1RenderTarget, area: RectF, seconds: f32, level: u8, wind: f32) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
-    let count = ((width / 20.0) as u32).clamp(16, 70) * u32::from(level);
+    let count = (((width * height).sqrt() / 12.0) as u32).clamp(14, 76) * u32::from(level);
+    let breeze = 4.0 + wind.max(0.0).min(85.0) * 0.48;
     let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(232, 244, 255, 1.0), None) }) else { return };
+    let blur = soft_brush(target, rgb(232, 244, 255, 0.70));
+    // Os flocos mais próximos cruzam a tela depressa e passam levemente fora de foco.
     for i in 0..count {
-        let k = i * 8 + 201;
-        let depth = 0.34 + noise(k) * 0.66;
-        let drift = (seconds * (0.52 + depth * 0.68) + noise(k + 1) * 12.0).sin() * 14.0;
-        let x = area.left - 16.0 + (noise(k + 2) * width + seconds * depth * 11.0).rem_euclid(width + 32.0) + drift;
-        let y = area.top - 4.0 + (noise(k + 3) * height + seconds * (13.0 + 37.0 * depth)).rem_euclid(height + 8.0);
-        let radius = depth * (1.35 + noise(k + 4) * 1.8);
+        let k = i * 9 + 201;
+        let depth = noise(k);
+        let sway = (seconds * (0.56 + depth * 0.54) + noise(k + 1) * std::f32::consts::TAU).sin();
+        let drift = sway * (3.0 + depth * 17.0);
+        let x = area.left - 28.0 + (noise(k + 2) * width + seconds * breeze * (0.35 + depth)).rem_euclid(width + 56.0) + drift;
+        let y = area.top - 8.0 + (noise(k + 3) * height + seconds * (10.0 + 46.0 * depth)).rem_euclid(height + 16.0);
+        let radius = 0.48 + depth * depth * (1.45 + noise(k + 4) * 2.05);
+        let aspect = 0.75 + sway * 0.18;
+        if let Some(brush) = blur.as_ref().filter(|_| depth > 0.82) {
+            glow(target, brush, pt(x, y), radius * 1.7, radius * (1.2 + aspect * 0.3), 0.68);
+        }
         unsafe {
-            brush.SetOpacity(depth * 0.72);
-            target.FillEllipse(&ell(pt(x, y), radius, radius), &brush);
+            brush.SetOpacity(0.20 + depth * 0.59);
+            target.FillEllipse(&ell(pt(x, y), radius, radius * aspect), &brush);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Sky;
+    use super::{Photo, Sky};
 
     #[test]
     fn classifies_weather_effects_and_motion() {
@@ -287,5 +297,16 @@ mod tests {
         assert!(Sky::Clear.moves(false));
         assert!(Sky::Fog.moves(false));
         assert!(!Sky::Unknown.moves(true));
+    }
+
+    #[test]
+    fn all_snow_codes_use_the_winter_photo_and_animate() {
+        for code in [71, 73, 75, 77, 85, 86] {
+            let sky = Sky::from_code(code);
+            for day in [true, false] {
+                assert!(sky.moves(day));
+                assert!(sky.photo(day).is_some_and(|(photo, _, _)| photo == Photo::Snow));
+            }
+        }
     }
 }
