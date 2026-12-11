@@ -1,4 +1,4 @@
-//! Liga as operações do Google ao calendário existente. Os eventos remotos só entram no modelo de desenho.
+//! Connects Google operations to Calendar. Remote events go into the display model only.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

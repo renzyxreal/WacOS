@@ -1,4 +1,4 @@
-//! OAuth para desktop e acesso ao Google Calendar. As requisições são executadas fora da thread de UI.
+//! Desktop OAuth and Google Calendar access. Requests run off the UI thread.
 
 use std::collections::BTreeSet;
 use std::ffi::c_void;
@@ -970,18 +970,18 @@ mod tests {
     #[test]
     fn patch_only_replaces_edited_fields_and_preserves_the_timezone_for_unchanged_dates() {
         let before = Draft {
-            title: "Título".into(),
+            title: "Team meeting".into(),
             start: 30,
             end: 60,
             ..Default::default()
         };
         let after = Draft {
-            notes: "Reunião".into(),
+            notes: "Meet at the café".into(),
             ..before.clone()
         };
         assert_eq!(
             after.patch(Some(&before)),
-            Ok(json!({"description": "Reunião"}))
+            Ok(json!({"description": "Meet at the café"}))
         );
         assert_eq!(
             event_minute(&json!({"dateTime": "1970-01-01T02:30:00+02:00"})),

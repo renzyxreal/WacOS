@@ -1,4 +1,4 @@
-//! Editor modal de eventos do Google. O horário é exibido no fuso do Windows.
+//! Modal editor for Google events. Times use the Windows time zone.
 
 use chrono::{DateTime, Days, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use comum::app2d::{message_box, wnd};
@@ -71,7 +71,7 @@ fn read_date(value: &str, all_day: bool, end: bool, prior: i64) -> Option<i64> {
     Some(time.timestamp().div_euclid(60))
 }
 
-// Layout de DLGTEMPLATE em WORDs. O Vec<u32> final garante os alinhamentos do Win32.
+// Store the DLGTEMPLATE in WORDs and pack it into a Vec<u32> for Win32 alignment.
 struct Template(Vec<u16>);
 impl Template {
     fn word(&mut self, value: u16) {
@@ -112,7 +112,7 @@ impl Template {
         t.string(title);
         t.word(9);
         t.string("Segoe UI");
-        let static_style = 0x0000_0080; // SS_NOPREFIX: nomes de calendários podem conter '&'
+        let static_style = 0x0000_0080; // SS_NOPREFIX preserves ampersands in calendar names.
         let edit = WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
         t.control(0x82, CALENDAR, static_style, [10, 10, 268, 12], "");
         t.control(

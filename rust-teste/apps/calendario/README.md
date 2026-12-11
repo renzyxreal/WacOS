@@ -1,46 +1,44 @@
-# Calendário do WacOS
+# WacOS Calendar
 
 ## Google Calendar
 
-No Calendário, escolha **Conectar Google Calendar** na barra lateral (ou pressione
-**Ctrl+G**). Selecione sua conta e autorize o acesso no navegador. Ao voltar ao
-aplicativo, os calendários da conta aparecem na barra lateral. Marque os que
-deseja exibir.
+In Calendar, choose **Connect Google Calendar** in the sidebar or press
+**Ctrl+G**. Select your account and grant access in your browser. When you
+return to the app, select the calendars you want to see in the sidebar.
 
-Use **Calendário para novos eventos** para escolher o destino de novos eventos.
-Com um calendário do Google selecionado, o botão **+** abre o editor de eventos
-com título, início, fim, opção de dia inteiro e notas. Clique duas vezes em um
-evento para editá-lo. Use o menu de contexto ou a tecla **Delete** para apagá-lo.
-O Calendário respeita as permissões da conta. Em séries recorrentes, edições e
-exclusões afetam a ocorrência selecionada.
+Use **Calendar for new events** to choose where new events go. With a Google
+calendar selected, **+** opens the event editor with fields for the title,
+start, end, all-day status, and notes. Double-click an event to edit it. Use
+the context menu or press **Delete** to delete it.
 
-As alterações são enviadas ao Google ao salvar. Eventos criados ou atualizados
-fora do WacOS aparecem na próxima sincronização do período exibido. Use
-**Sincronizar agora** para atualizar manualmente. Cada instalação permite conectar
-uma conta e exibir vários calendários dela.
+Calendar respects your account permissions. Edits and deletions in a
+recurring series apply to the selected occurrence.
 
-**Desconectar neste dispositivo** remove a sessão do aplicativo. Para revogar
-também a autorização no Google, use a página de
-[conexões da Conta Google](https://myaccount.google.com/connections).
-O Windows protege o token de atualização com DPAPI para o usuário atual.
+Saving sends changes to Google. Events created or updated outside WacOS appear
+the next time the displayed date range syncs. Use **Sync now** to refresh
+manually. Each installation can connect one account and display multiple
+calendars from that account.
 
-## Configuração OAuth
+**Disconnect this device** removes the app's sign-in session. To also
+revoke access on Google's side, visit [Google Account connections](https://myaccount.google.com/connections).
+Windows DPAPI protects the refresh token for the current Windows user.
 
-Para distribuir o Calendário com login direto, habilite a **Google Calendar API**
-no projeto do WacOS no Google Cloud e registre um cliente OAuth do tipo
-**Aplicativo para computador**. Configure a tela de consentimento com os escopos
-`calendar.events` e `calendar.calendarlist.readonly`. Forneça o ID e o segredo
-do cliente via `WACOS_GOOGLE_CLIENT_ID` e `WACOS_GOOGLE_CLIENT_SECRET` no
-ambiente do build. Os binários de desenvolvimento também aceitam essas variáveis
-no ambiente de execução. [OAuth para aplicativos instalados](https://developers.google.com/identity/protocols/oauth2/native-app)
-e [escopos da Calendar API](https://developers.google.com/workspace/calendar/api/auth).
+## OAuth setup
 
-Para testar sem configuração no build, baixe o JSON desse cliente Desktop no
-Google Cloud. Use **Ctrl+Shift+G** (ou clique com o botão direito no botão de
-conexão), escolha **Configurar cliente OAuth** e selecione o arquivo. Se a tela
-de consentimento estiver em modo de teste, inclua a conta utilizada na lista de
-usuários de teste. Mantenha o JSON fora do repositório.
+To distribute Calendar with built-in sign-in, enable the **Google Calendar API**
+in the WacOS Google Cloud project and register a **Desktop app** OAuth client.
+Configure the consent screen with the `calendar.events` and
+`calendar.calendarlist.readonly` scopes. Set `WACOS_GOOGLE_CLIENT_ID` and
+`WACOS_GOOGLE_CLIENT_SECRET` in the build environment to supply the client ID
+and secret. Development binaries also accept these variables at runtime.
+[OAuth for installed apps](https://developers.google.com/identity/protocols/oauth2/native-app) ·
+[Calendar API scopes](https://developers.google.com/workspace/calendar/api/auth)
 
-No Windows, execute `cargo test --locked -p wacos-calendario` a partir de
-`rust-teste` para verificar o retorno OAuth, a sincronização com respostas
-simuladas e o armazenamento protegido.
+To test a build without embedded client settings, download the desktop client
+JSON from Google Cloud. Press **Ctrl+Shift+G** or right-click the connect
+button, choose **Configure OAuth client**, and select the file. If the consent
+screen is in testing mode, add the account you will use to the test user list.
+Keep the JSON outside the repository.
+
+On Windows, run `cargo test --locked -p wacos-calendario` from `rust-teste`
+to verify the OAuth callback, sync with mock responses, and protected storage.
