@@ -2505,7 +2505,13 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 }
                 changed();
                 if w_.0 as u32 & 0x7FFF == HSHELL_REDRAW && w_.0 & 0x8000 != 0 {
-                    if let Some(a) = apps::of_window(HWND(l.0 as *mut _)) {
+                    let janela = HWND(l.0 as *mut _);
+                    // "Pular quando chega uma notificação" desligado: o pisca da janela também não vai para os três
+                    // botões dela (a WacOSWindow.dll deixa os botões como estavam)
+                    if shell::setting("pulo_notificacao", "1") != "1" {
+                        let _ = PostMessageW(janela, reg_msg("ShellJanelaPiscou"), WPARAM(0), LPARAM(0));
+                    }
+                    if let Some(a) = apps::of_window(janela) {
                         let agora = anim::now();
                         if shell::setting("pulo_notificacao", "1") == "1" && (a.attention_at == 0.0 || agora - a.attention_at > 30000.0) {
                             a.attention_at = agora;

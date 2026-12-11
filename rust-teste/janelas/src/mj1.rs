@@ -233,6 +233,9 @@ pub struct Info {
     pub foto_moldura: Vec<u32>,
     pub foto_barra_sz: SIZE,
     pub foto_moldura_sz: SIZE,
+    /// até quando o pisca do Windows (o app pediu atenção) não acende e apaga os botões: com "Pular quando chega uma
+    /// notificação" desligado o Shell avisa (ShellJanelaPiscou) e os botões ficam como estavam
+    pub pisca_ate: u32,
 }
 impl Info {
     pub fn new(owner: HWND) -> Self {
@@ -357,6 +360,7 @@ impl Info {
             foto_moldura: Vec::new(),
             foto_barra_sz: SIZE::default(),
             foto_moldura_sz: SIZE::default(),
+            pisca_ate: 0,
         }
     }
 }
