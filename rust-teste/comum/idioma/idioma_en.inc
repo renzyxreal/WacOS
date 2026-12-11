@@ -1182,3 +1182,9 @@
 { L"nenhuma aberta", L"none open" },
 { L"Esta sessão", L"This session" },
 { L"Janela de 5 h", L"5-hour window" },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"When a game comes to the front, WacOS turns off real glass, the effects that follow the mouse and Hot Corners, and uses less processor time until the game quits. It also frees WacOS’s video memory and pauses listening for the assistant’s name. Games that aren’t recognized can be added to jogos.txt in the settings folder." },
+{ L"Avisar quando o Modo Jogo ligar", L"Notify when Game Mode turns on" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Shows \"Game Mode On\" at the top of the screen for a few seconds when a game is recognized." },
+{ L"Modo Jogo ligado", L"Game Mode On" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"The game gets priority on the CPU and GPU" },

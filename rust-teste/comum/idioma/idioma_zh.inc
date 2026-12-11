@@ -1058,3 +1058,9 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"使用 Direct3D 着色器绘制真实玻璃：在边缘的每个点计算透镜，颜色在边沿处分离，高光带有反射。如果显卡拒绝，会自动恢复为通常的玻璃。" },
 { L"Nome escuro em papel de parede claro", L"浅色墙纸上使用深色名称" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"关闭后，名称始终为带阴影的白色，与 Mac 相同。" },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"当游戏位于前台时，WacOS 会关闭真实玻璃、跟随鼠标的效果和触发角，并在游戏退出前使用更少的处理器。它还会释放 WacOS 的显存，并暂停监听助理名称。无法识别的游戏可添加到设置文件夹中的 jogos.txt。" },
+{ L"Avisar quando o Modo Jogo ligar", L"游戏模式开启时通知" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"识别到游戏时，在屏幕顶部显示“游戏模式已开启”几秒钟。" },
+{ L"Modo Jogo ligado", L"游戏模式已开启" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"游戏优先使用 CPU 和 GPU" },

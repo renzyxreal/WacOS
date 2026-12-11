@@ -1325,3 +1325,10 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"يرسم الزجاج الحقيقي باستخدام مظلّل Direct3D: تُحسب العدسة عند كل نقطة من الحافة، وتنفصل الألوان عند الحافة ويكتسب اللمعان انعكاسًا. إذا رفضت بطاقة الرسومات، يعود تلقائيًا إلى الزجاج المعتاد." },
 { L"Nome escuro em papel de parede claro", L"أسماء داكنة على خلفية فاتحة" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"عند الإيقاف، تبقى الأسماء بيضاء دائمًا مع ظل، كما في Mac." },
+// Modo Jogo: textos do build-69 (e915b82) que ficaram sem tradução
+{ L"Modo Jogo", L"وضع الألعاب" },
+{ L"Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.", L"عندما تنتقل لعبة إلى المقدمة، يوقف WacOS الزجاج الحقيقي والتأثيرات التي تتبع الماوس والزوايا النشطة ويستخدم المعالج بقدر أقل حتى تُغلق اللعبة. كما يحرر ذاكرة الفيديو الخاصة بـ WacOS ويوقف الاستماع إلى اسم المساعد مؤقتًا. يمكن إضافة الألعاب غير المعروفة إلى jogos.txt في مجلد الإعدادات." },
+{ L"Avisar quando o Modo Jogo ligar", L"التنبيه عند تشغيل وضع الألعاب" },
+{ L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"يعرض \"وضع الألعاب قيد التشغيل\" أعلى الشاشة لبضع ثوانٍ عند التعرف على لعبة." },
+{ L"Modo Jogo ligado", L"وضع الألعاب قيد التشغيل" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"تحصل اللعبة على أولوية المعالج وبطاقة الرسوميات" },
