@@ -26,12 +26,20 @@ impl Unit {
     }
 
     pub fn replace(self, total: u32, value: &str) -> Option<u32> {
-        let n = number(value.trim())?;
-        if n >= 60 {
+        self.with_value(total, number(value.trim())?)
+    }
+
+    fn with_value(self, total: u32, value: u32) -> Option<u32> {
+        if value >= 60 {
             return None;
         }
-        let updated = total - self.value(total) * self.scale() + n * self.scale();
+        let updated = total - self.value(total) * self.scale() + value * self.scale();
         (updated <= MAX_SECONDS).then_some(updated)
+    }
+
+    pub fn step(self, total: u32, delta: i32) -> u32 {
+        let value = (self.value(total) as i32 + delta).clamp(0, 59) as u32;
+        self.with_value(total, value).unwrap_or(total)
     }
 }
 
@@ -159,6 +167,15 @@ mod tests {
         assert_eq!(Unit::Seconds.replace(MAX_SECONDS, "1"), None);
         assert_eq!(Unit::Seconds.replace(total, "60"), None);
         assert_eq!(Unit::Seconds.replace(total, "+1"), None);
+    }
+
+    #[test]
+    fn stepping_a_unit_respects_zero_and_the_duration_limit() {
+        assert_eq!(Unit::Minutes.step(300, -1), 240);
+        assert_eq!(Unit::Seconds.step(0, -1), 0);
+        assert_eq!(Unit::Seconds.step(59, 1), 59);
+        assert_eq!(Unit::Hours.step(23 * 3600, 1), MAX_SECONDS);
+        assert_eq!(Unit::Minutes.step(MAX_SECONDS, 1), MAX_SECONDS);
     }
 
     #[test]
