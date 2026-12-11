@@ -458,7 +458,12 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
                     a.size.cmp(&b.size)
                 }
             }
-            SortCol::Kind => keys[ia].1.to_lowercase().cmp(&keys[ib].1.to_lowercase()),
+            SortCol::Kind => {
+                if a.dir != b.dir && gb == GroupBy::None {
+                    return if a.dir { Less } else { Greater }; // pastas primeiro, como em Nome e Tamanho
+                }
+                keys[ia].1.to_lowercase().cmp(&keys[ib].1.to_lowercase())
+            }
             SortCol::Date => a.mtime.cmp(&b.mtime),
             SortCol::Created => a.ctime.cmp(&b.ctime),
         };
