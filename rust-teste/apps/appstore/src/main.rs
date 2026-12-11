@@ -1132,6 +1132,16 @@ fn paint_lateral(h: f32) {
     hit(K::Conta, "", r);
 }
 
+/// semaforos_direita=1: os três botões da janela ficam no canto direito da barra unificada (a WacOSWindow.dll os
+/// desenha a 26, 49 e 72 pt da borda). O que a barra tem encostado à direita recua esta faixa, como a da esquerda.
+fn recuo_dir() -> f32 {
+    if semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 /// a barra unificada do macOS 27 (Golden Gate): voltar e a busca
 fn paint_barra_golden(sz: (f32, f32)) {
     let c = cores();
@@ -1147,7 +1157,8 @@ fn paint_barra_golden(sz: (f32, f32)) {
         bar_button(b);
         hit(K::Voltar, "", b);
     }
-    let f = rf(sz.0 - 8.0 - 200.0, 8.0, sz.0 - 8.0, 44.0);
+    let rd = recuo_dir();
+    let f = rf(sz.0 - 8.0 - 200.0 - rd, 8.0, sz.0 - 8.0 - rd, 44.0);
     glass_field(f, d);
     icon_search(pt(f.left + 18.0, 26.0), c.cinza, 0.85);
     let s = a().busca.clone();

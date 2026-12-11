@@ -1128,17 +1128,26 @@ fn seg_rect(i: usize) -> RectF {
 }
 fn search_rect() -> RectF {
     let cw = client().0;
+    // semaforos_direita=1: os botões da janela ficam no canto direito e a busca recua para não ficar por baixo deles
+    let recuo = if semaforo::direita() {
+        if leo() { semaforo::faixa_botoes(14.5, 21.0, 7.0) } else { semaforo::faixa_botoes(26.0, 23.0, 7.0) }
+    } else {
+        0.0
+    };
     if leo() {
-        return rf(cw - 142.0, 27.0, cw - 12.0, 47.0);
+        return rf(cw - 142.0 - recuo, 27.0, cw - 12.0 - recuo, 47.0);
     }
-    let r = cw - 8.0;
+    let r = cw - 8.0 - recuo;
     rf((SEG_X + SEG_W * N_TABS as f32 + 10.0).max(r - SEARCH_W), PILL_TOP, r, PILL_TOP + PILL_H)
 }
+/// os três botões da janela: à esquerda ou, com semaforos_direita=1, no canto direito na ordem do Windows (minimizar,
+/// ampliar, fechar, o fechar na ponta). O desenho, o realce e o clique usam este ponto
 fn light_center(k: i32) -> Ponto {
+    let wd = client().0;
     if leo() {
-        pt(14.5 + k as f32 * 21.0, 11.0)
+        pt(semaforo::luz_x(k, wd, 14.5, 21.0), 11.0)
     } else {
-        pt(26.0 + k as f32 * 23.0, 25.0)
+        pt(semaforo::luz_x(k, wd, 26.0, 23.0), 25.0)
     }
 }
 fn seg_pos() -> f32 {
@@ -2122,7 +2131,7 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
         let q = pt(p.x as f32 / s, p.y as f32 / s);
         if q.y < TOOLBAR_H && a().sheet == Sheet::None {
             let segs = if leo() { q.x >= seg_rect(0).left && q.x < seg_rect(N_TABS - 1).right && q.y >= 22.0 } else { q.x >= SEG_X && q.x < SEG_X + N_TABS as f32 * SEG_W };
-            let control = (q.x < 82.0 && (!leo() || q.y < 22.0)) || inr(&search_rect(), q) || (0..3).any(|k| inr(&btn_rect(k), q)) || segs;
+            let control = ((!leo() || q.y < 22.0) && (0..3).any(|k| (q.x - light_center(k).x).abs() <= 10.0)) || inr(&search_rect(), q) || (0..3).any(|k| inr(&btn_rect(k), q)) || segs;
             if !control {
                 return LRESULT(HTCAPTION as isize);
             }
@@ -2249,8 +2258,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut t);
                 let hb = (0..3).rev().find(|&k| inr(&btn_rect(k), p)).unwrap_or(-1);
-                let hl = p.x < 82.0 && p.y < TOOLBAR_H;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&p.x));
+                let hl = p.y < TOOLBAR_H && (0..3).any(|k| (p.x - light_center(k).x).abs() <= 10.0);
+                let verde = light_center(2);
+                ampliacao::verde(h, hl && (p.x - verde.x).abs() <= 12.0);
                 if hb != a().hover_btn || hl != a().hover_lights {
                     a().hover_btn = hb;
                     a().hover_lights = hl;

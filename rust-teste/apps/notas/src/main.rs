@@ -688,6 +688,9 @@ fn hit_card(p: Ponto) -> i32 {
 // ---- botões das barras de ferramentas
 fn layout_buttons() {
     let (cw, _) = client_dip();
+    // semaforos_direita=1: os três botões vão para o canto direito e a barra deixa essa faixa livre (o conteúdo
+    // ancorado na direita sai de baixo deles)
+    let dir = if semaforo::direita() { semaforo::faixa_botoes(23.0, 23.0, 7.0) } else { 0.0 };
     a().btn = vec![BtnInfo { enabled: true, ..Default::default() }; B_ALL.len()];
     let put = |b: B, cx: f32, glyph: &'static str, w: f32, gw: f32, gh: f32, chev: bool| {
         *btn(b) = BtnInfo { r: rf(cx - w / 2.0, TOOL_CY - 14.0, cx + w / 2.0, TOOL_CY + 14.0), shown: true, enabled: true, glyph, chevron: chev, gw, gh };
@@ -702,7 +705,7 @@ fn layout_buttons() {
         // Nota Rápida: bolinhas, Aa e lista de verificação; compartilhar à direita
         put(B::Format, 112.0, "textformat", 34.0, 20.0, 13.0, false);
         put(B::Check, 152.0, "checklist", 32.0, 17.0, 15.0, false);
-        put(B::Share, cw - 26.0, "square.and.arrow.up", 32.0, 14.0, 17.0, false);
+        put(B::Share, cw - 26.0 - dir, "square.and.arrow.up", 32.0, 14.0, 17.0, false);
         let ed = ed_cur.is_some();
         for b in [B::Format, B::Check, B::Share] {
             btn(b).enabled = ed;
@@ -752,7 +755,7 @@ fn layout_buttons() {
             round(B::More, list_r() - 28.0, "", 36.0, 16.0, 4.0);
         }
     }
-    let e1 = cw;
+    let e1 = cw - dir;
     let ed = editor_shown() && ed_cur.as_ref().map(|n| n.folder != "apagadas").unwrap_or(false);
     let tem = ed_cur.is_some();
     let composeok = a().folder != "apagadas" || searching();
@@ -824,10 +827,17 @@ fn hit_btn(p: Ponto) -> i32 {
     a().btn.iter().position(|b| b.shown && inr(&b.r, p)).map(|i| i as i32).unwrap_or(-1)
 }
 fn light_center(k: i32) -> Ponto {
-    pt(23.0 + k as f32 * 23.0, TOOL_CY)
+    // semaforos_direita=1: espelhados a partir da borda direita, na ordem do Windows (o fechar na ponta)
+    pt(semaforo::luz_x(k, client_dip().0, 23.0, 23.0), TOOL_CY)
 }
 fn over_lights(p: Ponto) -> bool {
-    p.x >= 10.0 && p.x < 82.0 && (p.y - TOOL_CY).abs() <= 10.0
+    let (l, r) = if semaforo::direita() {
+        let cw = client_dip().0;
+        (cw - 82.0, cw - 10.0)
+    } else {
+        (10.0, 82.0)
+    };
+    p.x >= l && p.x < r && (p.y - TOOL_CY).abs() <= 10.0
 }
 
 // ---- desenho
@@ -2908,7 +2918,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 let hb = if p.y < TOOLBAR_H { hit_btn(p) } else { -1 };
                 let hl = over_lights(p);
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&p.x));
+                ampliacao::verde(h, hl && (p.x - light_center(2).x).abs() <= 12.0);
                 if hb != a().hover_btn || hl != a().hover_lights {
                     a().hover_btn = hb;
                     a().hover_lights = hl;

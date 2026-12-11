@@ -946,7 +946,9 @@ pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
 /// estão
 pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
-    (i.custom && i.direita) || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0 && unified_bar(i.owner) == 0)
+    // a barra unificada do macOS 27 (os apps do WacOS) também segue o ajuste: o light_x usa o mesmo recuo da barra
+    // unificada (26, 49 e 72 pt da borda) e o app deixa essa faixa livre do lado direito, como já faz do esquerdo
+    (i.custom && i.direita) || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0)
 }
 /// centro (pt) do botão k (0 vermelho, 1 amarelo, 2 verde) numa barra de ww pt; o desenho e o clique usam esta
 pub fn light_x(i: &Info, k: usize, ww: f32) -> f32 {
@@ -1881,10 +1883,26 @@ pub fn barra_propria() -> bool {
 pub fn tema_golden() -> bool {
     tema_tahoe() && G_GOLDEN.load(Ordering::SeqCst)
 }
+/// %APPDATA%\Shell\ajustes.txt. Num app empacotado (o Notepad da Store, por exemplo) o APPDATA aponta para a pasta
+/// privada do pacote, sem o ajustes.txt: o de verdade fica em %USERPROFILE%\AppData\Roaming\Shell. Sem este segundo
+/// caminho o app lia "nenhum ajuste" e ficava sempre com os valores de fábrica (os botões presos à esquerda)
+fn caminho_ajustes() -> Option<std::path::PathBuf> {
+    let mut c: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(ad) = std::env::var("APPDATA") {
+        c.push(std::path::Path::new(&ad).join("Shell").join("ajustes.txt"));
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let p = std::path::Path::new(&up).join("AppData").join("Roaming").join("Shell").join("ajustes.txt");
+        if !c.contains(&p) {
+            c.push(p);
+        }
+    }
+    c.into_iter().find(|p| p.exists())
+}
 /// espera o disco
 fn ler_tema() {
-    let Ok(ad) = std::env::var("APPDATA") else { return };
-    let Ok(buf) = std::fs::read(format!("{ad}\\Shell\\ajustes.txt")) else { return };
+    let Some(caminho) = caminho_ajustes() else { return };
+    let Ok(buf) = std::fs::read(caminho) else { return };
     if buf.is_empty() {
         return; // o Shell está gravando (arquivo vazio por um instante): fica o que valia
     }

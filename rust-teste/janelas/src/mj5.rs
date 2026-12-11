@@ -671,6 +671,9 @@ pub fn attach(h: HWND, mode: i32) {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(overlay_proc), hInstance: g_mod(), lpszClassName: w!("MacJanelaBarra"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
         }
         cria_fabricas();
+        // janela nova: lê o ajustes.txt agora, sem o valor que sobrou do cache de 3 s desta thread (o "Botões da janela à
+        // direita" salvo antes de abrir a janela já vale nela)
+        tema_tahoe_f(true);
         let ip = Box::into_raw(Box::new(Info::new(h)));
         let i = &mut *ip;
         i.style = get_style(h);

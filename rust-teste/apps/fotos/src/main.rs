@@ -495,6 +495,15 @@ fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF 
     ir
 }
 
+/// com os botões da janela à direita (semaforos_direita), a faixa da direita da barra unificada fica livre para eles
+fn recuo_dir() -> f32 {
+    if bar() > 0.0 && comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     a().gh.clear();
     let text_c = if dark { rgb(245, 245, 247, 1.0) } else { rgb(29, 29, 31, 1.0) };
@@ -557,7 +566,7 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         let fmt = |t: u64| idioma::date(&st_local(t), idioma::D_SHORT);
         text(&format!("{} – {}", fmt(t0), fmt(t1)), tf("small"), rf(tx, 27.0, tx + 320.0, 42.0), gray);
     }
-    let r_ = std::cell::Cell::new(sz.width - 8.0);
+    let r_ = std::cell::Cell::new(sz.width - 8.0 - recuo_dir());
     let cy = 26.0;
     let group = |w_: f32| {
         let r = rf(r_.get() - w_, cy - 18.0, r_.get(), cy + 18.0);

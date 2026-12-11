@@ -181,6 +181,15 @@ fn sem_nome(s: &str) -> String {
     }
 }
 
+/// com os botões da janela à direita (semaforos_direita), a faixa da direita da barra unificada fica livre para eles
+fn recuo_dir() -> f32 {
+    if bar() > 0.0 && comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 fn paint_golden() {
     a().hits.clear();
     let dark = dark();
@@ -212,7 +221,8 @@ fn paint_golden() {
     {
         let ed = tr("Editar");
         let w_ = 58f32.max(text_w(tf!(row), &ed) + 26.0);
-        let r = rf(sz.width - 10.0 - w_, 8.0, sz.width - 10.0, 44.0);
+        let d = recuo_dir();
+        let r = rf(sz.width - 10.0 - d - w_, 8.0, sz.width - 10.0 - d, 44.0);
         if c.is_some() {
             glass_button(r, true, false);
             text(&ed, tf!(center), r, white);
