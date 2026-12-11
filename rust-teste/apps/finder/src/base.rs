@@ -2,6 +2,7 @@
 //! barra lateral).
 #![allow(dead_code)]
 
+use comum::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
@@ -202,6 +203,23 @@ pub fn same_folder_as(paths: &[String]) -> Vec<String> {
     let Some(p0) = paths.first() else { return Vec::new() };
     let par = parent(p0);
     paths.iter().filter(|p| same_path(&parent(p), &par)).cloned().collect()
+}
+pub fn is_drive_hidden(drive_letter: char) -> bool {
+    let (mut v, mut cb) = (1u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"),
+            w!("NoDrives"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut cb)
+        )
+    };
+    // NoDrives is a DWORD bitmask: bit 0 = A, bit 1 = B, ... bit 25 = Z
+    let bit = drive_letter.to_ascii_uppercase() as u8 - b'A' as u8;
+    r == ERROR_SUCCESS && v & (1u32 << bit) != 0
 }
 pub fn is_dark_mode() -> bool {
     if crate::leopard_theme() {

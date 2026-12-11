@@ -1125,11 +1125,11 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
         vistas::go_up();
         return true;
     }
-    if (alt && v == VK_LEFT) || (ctrl && v == VK_OEM_4) || (!ctrl && v == VK_BACK) {
+    if (alt && v == VK_LEFT) || (ctrl && v == VK_OEM_4) || (!ctrl && v == VK_BACK) || v == VK_BROWSER_BACK {
         vistas::go_back();
         return true;
     }
-    if (alt && v == VK_RIGHT) || (ctrl && v == VK_OEM_6) {
+    if (alt && v == VK_RIGHT) || (ctrl && v == VK_OEM_6) || v == VK_BROWSER_FORWARD {
         vistas::go_forward();
         return true;
     }
