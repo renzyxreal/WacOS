@@ -76,12 +76,11 @@ enum H {
     TmToggle,
     TmCancel,
     TmRepeat,
-    TmRecent,
     TmFocus,
 }
 impl H {
     fn timer(self) -> bool {
-        matches!(self, Self::TmAdd | Self::TmBack | Self::TmEdit | Self::TmName | Self::TmSound | Self::TmStart | Self::TmToggle | Self::TmCancel | Self::TmRepeat | Self::TmRecent | Self::TmFocus)
+        matches!(self, Self::TmAdd | Self::TmBack | Self::TmEdit | Self::TmName | Self::TmSound | Self::TmStart | Self::TmToggle | Self::TmCancel | Self::TmRepeat | Self::TmFocus)
     }
 }
 #[derive(Clone, Copy)]
@@ -739,7 +738,7 @@ fn paint_timer_toolbar(sz: D2D_SIZE_F, dark: bool, glass: bool, txt: Cor, neutro
     let add = rf(sz.width - 47.0, 8.0, sz.width - 11.0, 44.0);
     let back_x = if glass { 60.0 } else { 12.0 };
     let back = rf(back_x, 8.0, back_x + 40.0, 44.0);
-    let back_enabled = a().tm_view != TimerView::All && (!a().timers.is_empty() || !a().tm_recent.is_empty());
+    let back_enabled = a().tm_view != TimerView::All && !a().timers.is_empty();
     for (kind, r) in [(H::TmAdd, add), (H::TmBack, back)] {
         if kind == H::TmBack && !back_enabled {
             continue;
@@ -749,9 +748,10 @@ fn paint_timer_toolbar(sz: D2D_SIZE_F, dark: bool, glass: bool, txt: Cor, neutro
             glass_button(r, dark, hover);
             bar_button(r);
         } else {
-            fill(r, neutro, 9.0);
+            let radius = if kind == H::TmAdd { 18.0 } else { 9.0 };
+            fill(r, neutro, radius);
             if hover {
-                fill(r, if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.08) }, 9.0);
+                fill(r, if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.08) }, radius);
             }
         }
         if kind == H::TmAdd {
@@ -850,11 +850,15 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     let now = tick64();
     let cx = sz.width / 2.0;
     let control = |hits: &mut Vec<Hit>, r: RectF, label: &str, bg: Cor, fg: Cor, kind: H, arg: i32, enabled: bool| {
-        let radius = if matches!(kind, H::TmStart | H::TmBack) { (r.bottom - r.top) / 2.0 } else { 8.0 };
+        let radius = if matches!(kind, H::TmStart | H::TmBack | H::TmCancel | H::TmToggle | H::TmRepeat) {
+            (r.bottom - r.top) / 2.0
+        } else {
+            8.0
+        };
         fill(r, bg, radius);
         if enabled {
             if hover == Some((kind, arg)) {
-                let overlay = if dark || matches!(kind, H::TmStart | H::TmRecent | H::TmRepeat) {
+                let overlay = if dark || matches!(kind, H::TmStart | H::TmRepeat) {
                     rgb(255, 255, 255, 0.10)
                 } else {
                     rgb(0, 0, 0, 0.09)
@@ -875,12 +879,16 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         TimerState::Running { .. } => (TimerIcon::Pause, tint, accent, H::TmToggle),
     };
     let settings = |hits: &mut Vec<Hit>, preset: &Preset, id, top, width: f32| {
-        let width = width.min(226.0);
+        let width = width.min(208.0);
         let (left, right) = (cx - width / 2.0, cx + width / 2.0);
         let (name, fg) = if preset.name.is_empty() { (tr("Timer"), gray) } else { (preset.name.clone(), txt) };
-        control(hits, rf(left, top, right, top + 29.0), &name, panel, fg, H::TmName, id, true);
-        let sound = format!("{} ▾", tone_label(preset.tone));
-        control(hits, rf(left, top + 36.0, right, top + 67.0), &sound, neutro, txt, H::TmSound, id, true);
+        let name_r = rf(left, top, right, top + 26.0);
+        control(hits, name_r, "", col(0.0, 0.0, 0.0, 0.0), fg, H::TmName, id, true);
+        text(&name, tf(CARDSUBL), rf(left + 11.0, name_r.top, right - 11.0, name_r.bottom), fg);
+        let sound_r = rf(left, top + 33.0, right, top + 62.0);
+        control(hits, sound_r, "", neutro, txt, H::TmSound, id, true);
+        text(&tone_label(preset.tone), tf(CARDSUBL), rf(left + 11.0, sound_r.top, right - 28.0, sound_r.bottom), txt);
+        text("▾", tf(BTN), rf(right - 28.0, sound_r.top, right - 4.0, sound_r.bottom), txt);
     };
     let dial = |item: &Timer, center: Ponto, radius: f32| {
         let ms = item.remaining(now);
@@ -919,7 +927,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
                 let value = timer_field_value(field);
                 let mx = (r.left + r.right) / 2.0;
                 let my = (r.top + r.bottom) / 2.0;
-                fill(rf(mx - highlight_w / 2.0, my - highlight_h / 2.0, mx + highlight_w / 2.0, my + highlight_h / 2.0), orange, 0.0);
+                fill(rf(mx - highlight_w / 2.0, my - highlight_h / 2.0, mx + highlight_w / 2.0, my + highlight_h / 2.0), orange, 3.5);
                 text(&value, digit_font, r, white);
                 paint_timer_caret(field, &value, digit_font, r, white);
             } else {
@@ -936,11 +944,11 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         }
         settings(&mut app.hits, &app.tm_preset, 0, top + 133.0, width);
         let can_start = app.tm_invalid.is_none() && app.tm_preset.seconds != 0;
-        let can_cancel = !app.timers.is_empty() || !app.tm_recent.is_empty();
+        let can_cancel = !app.timers.is_empty();
         let button_w = (width / 2.0 - 8.0).min(142.0);
-        let by = (sz.height - 54.0).max(top + 219.0);
-        control(&mut app.hits, rf(cx - 8.0 - button_w, by, cx - 8.0, by + 34.0), &tr("Cancelar"), if can_cancel { neutro } else { panel }, txt, H::TmBack, 1, can_cancel);
-        control(&mut app.hits, rf(cx + 8.0, by, cx + 8.0 + button_w, by + 34.0), &tr("Iniciar"), if can_start { green } else { neutro }, white, H::TmStart, 0, can_start);
+        let by = (app.tb + (sz.height - app.tb) * 0.80).max(top + 214.0);
+        control(&mut app.hits, rf(cx - 8.0 - button_w, by, cx - 8.0, by + 30.0), &tr("Cancelar"), if can_cancel { neutro } else { panel }, txt, H::TmBack, 1, can_cancel);
+        control(&mut app.hits, rf(cx + 8.0, by, cx + 8.0 + button_w, by + 30.0), &tr("Iniciar"), if can_start { green } else { neutro }, white, H::TmStart, 0, can_start);
         return;
     }
 
@@ -971,9 +979,8 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     let columns = (((width + GAP) / (206.0 + GAP)).floor() as usize).clamp(1, 4);
     let card_width = ((width + GAP) / columns as f32 - GAP).min(268.0);
     let rows = app.timers.len().div_ceil(columns);
-    let cards_height = rows as f32 * (CARD_HEIGHT + GAP);
-    let recent_height = if app.tm_recent.is_empty() { 0.0 } else { 30.0 + app.tm_recent.len() as f32 * 42.0 };
-    app.tm_scroll_max = (cards_height + recent_height - list_height).max(0.0);
+    let cards_height = (rows as f32 * (CARD_HEIGHT + GAP) - GAP).max(0.0);
+    app.tm_scroll_max = (cards_height - list_height).max(0.0);
     app.tm_scroll = app.tm_scroll.min(app.tm_scroll_max);
     if list_height == 0.0 {
         return;
@@ -1001,23 +1008,9 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         let focus = rf(x + 10.0, y + 5.0, card.right - 10.0, y + 170.0);
         app.hits.push(Hit { kind: H::TmFocus, arg: item.id, r: focus });
         let by = y + 178.0;
-        icon_button(&mut app.hits, rf(x + 10.0, by, x + 50.0, by + 32.0), TimerIcon::Close, neutro, txt, H::TmCancel, item.id, true);
+        icon_button(&mut app.hits, rf(x + 10.0, by, x + 42.0, by + 32.0), TimerIcon::Close, neutro, txt, H::TmCancel, item.id, true);
         let (icon, bg, fg, action) = timer_command(item.state);
-        icon_button(&mut app.hits, rf(card.right - 50.0, by, card.right - 10.0, by + 32.0), icon, bg, fg, action, item.id, true);
-    }
-
-    let mut y = scrolled_top + cards_height;
-    if !app.tm_recent.is_empty() {
-        text(&tr("Recentes"), tf(ROW), rf(left + 8.0, y, right, y + 28.0), txt);
-        y += 30.0;
-        for (i, recent) in app.tm_recent.iter().enumerate() {
-            if y + 38.0 > list_top && y < list_end {
-                let end = left + width.min(430.0);
-                text(&preset_label(recent), tf(ROW), rf(left + 8.0, y, end - 50.0, y + 38.0), txt);
-                icon_button(&mut app.hits, rf(end - 40.0, y, end, y + 34.0), TimerIcon::Play, neutro, txt, H::TmRecent, i as i32, true);
-            }
-            y += 42.0;
-        }
+        icon_button(&mut app.hits, rf(card.right - 42.0, by, card.right - 10.0, by + 32.0), icon, bg, fg, action, item.id, true);
     }
     pop_clip();
     for item in &mut app.hits[first_hit..] {
@@ -1025,7 +1018,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         item.r.bottom = item.r.bottom.min(list_end);
     }
     if app.tm_scroll_max > 0.0 {
-        let size = (list_height * list_height / (cards_height + recent_height)).max(12.0).min(list_height);
+        let size = (list_height * list_height / cards_height).max(12.0).min(list_height);
         let pos = list_top + (list_height - size) * app.tm_scroll / app.tm_scroll_max;
         fill(rf(right + 5.0, pos, right + 8.0, pos + size), gray, 1.5);
     }
@@ -1624,7 +1617,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         }
                         H::TmCancel => {
                             a.timers.retain(|item| item.id != ht.arg);
-                            if a.tm_view == TimerView::Detail(ht.arg) {
+                            if a.timers.is_empty() {
+                                show_timer(TimerView::Compose);
+                            } else if a.tm_view == TimerView::Detail(ht.arg) {
                                 show_timer(TimerView::All);
                             }
                         }
@@ -1632,11 +1627,6 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             if let Some(i) = a.timers.iter().position(|item| item.id == ht.arg && item.state == TimerState::Finished) {
                                 let item = a.timers.remove(i);
                                 start_timer(item.preset);
-                            }
-                        }
-                        H::TmRecent => {
-                            if let Some(preset) = a.tm_recent.get(ht.arg as usize).cloned() {
-                                start_timer(preset);
                             }
                         }
                         H::TmFocus => show_timer(TimerView::Detail(ht.arg)),
