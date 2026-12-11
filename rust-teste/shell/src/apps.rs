@@ -1947,18 +1947,18 @@ unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
 }
 unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     let switches = FOCUS_SWITCHES.load(Ordering::SeqCst);
-    let quando = ABRINDO.load(Ordering::SeqCst);
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || quando == 0 {
+    let launch_started_at = ABRINDO.load(Ordering::SeqCst);
+    if obj != OBJID_WINDOW.0 || h.0.is_null() || launch_started_at == 0 {
         return;
     }
-    if GetTickCount64() - quando > 8000 {
+    if GetTickCount64() - launch_started_at > 8000 {
         ABRINDO.store(0, Ordering::Relaxed);
         return;
     }
     if GetAncestor(h, GA_ROOT) != h || shell::nossa(h) || !is_taskbar_window(h) {
         return;
     }
-    if ABRINDO.compare_exchange(quando, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if ABRINDO.compare_exchange(launch_started_at, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
         return;
     }
     ABRIU.store(h.0 as isize, Ordering::Relaxed);
