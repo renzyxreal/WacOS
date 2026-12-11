@@ -891,3 +891,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"Benachrichtigen, wenn der Spielmodus aktiviert wird" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Zeigt einige Sekunden lang „Spielmodus an“ oben auf dem Bildschirm, wenn ein Spiel erkannt wird." },
 { L"Modo Jogo ligado", L"Spielmodus an" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"Das Spiel hat Vorrang bei CPU und GPU" },

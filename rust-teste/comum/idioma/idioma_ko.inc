@@ -891,3 +891,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"게임 모드가 켜지면 알림" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"게임이 인식되면 화면 상단에 \"게임 모드 켜짐\"을 몇 초 동안 표시합니다." },
 { L"Modo Jogo ligado", L"게임 모드 켜짐" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"게임이 CPU와 GPU를 우선 사용합니다" },

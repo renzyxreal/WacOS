@@ -891,3 +891,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"Powiadamiaj o włączeniu trybu gry" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Pokazuje „Tryb gry włączony” u góry ekranu przez kilka sekund, gdy gra zostanie rozpoznana." },
 { L"Modo Jogo ligado", L"Tryb gry włączony" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"Gra ma pierwszeństwo do CPU i GPU" },

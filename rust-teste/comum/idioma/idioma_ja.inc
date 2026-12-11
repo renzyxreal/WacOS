@@ -891,3 +891,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"ゲームモードがオンになったら通知" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"ゲームが認識されると、画面上部に「ゲームモード オン」を数秒間表示します。" },
 { L"Modo Jogo ligado", L"ゲームモード オン" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"ゲームがCPUとGPUを優先して使います" },

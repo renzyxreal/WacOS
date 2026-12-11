@@ -1127,3 +1127,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"Oyun Modu açıldığında bildir" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Bir oyun tanındığında ekranın üstünde birkaç saniye \"Oyun Modu açık\" gösterir." },
 { L"Modo Jogo ligado", L"Oyun Modu açık" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"Oyun, CPU ve GPU’da öncelik alır" },

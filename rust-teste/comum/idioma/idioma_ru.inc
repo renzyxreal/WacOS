@@ -891,3 +891,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"Сообщать о включении игрового режима" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Показывает «Игровой режим включён» вверху экрана на несколько секунд, когда игра распознана." },
 { L"Modo Jogo ligado", L"Игровой режим включён" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"Игра получает приоритет на ЦП и ГП" },

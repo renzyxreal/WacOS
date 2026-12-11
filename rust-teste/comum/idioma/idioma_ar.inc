@@ -1331,3 +1331,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"التنبيه عند تشغيل وضع الألعاب" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"يعرض \"وضع الألعاب قيد التشغيل\" أعلى الشاشة لبضع ثوانٍ عند التعرف على لعبة." },
 { L"Modo Jogo ligado", L"وضع الألعاب قيد التشغيل" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"تحصل اللعبة على أولوية المعالج وبطاقة الرسوميات" },

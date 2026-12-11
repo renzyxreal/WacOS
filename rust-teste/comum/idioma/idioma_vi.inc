@@ -957,3 +957,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"Thông báo khi Chế độ trò chơi bật" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Hiển thị \"Đã bật Chế độ trò chơi\" ở đầu màn hình trong vài giây khi nhận diện được trò chơi." },
 { L"Modo Jogo ligado", L"Đã bật Chế độ trò chơi" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"Trò chơi được ưu tiên dùng CPU và GPU" },

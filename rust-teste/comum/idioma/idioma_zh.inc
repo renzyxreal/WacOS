@@ -1063,3 +1063,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"游戏模式开启时通知" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"识别到游戏时，在屏幕顶部显示“游戏模式已开启”几秒钟。" },
 { L"Modo Jogo ligado", L"游戏模式已开启" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"游戏优先使用 CPU 和 GPU" },

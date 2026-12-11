@@ -1187,3 +1187,4 @@
 { L"Avisar quando o Modo Jogo ligar", L"Notify when Game Mode turns on" },
 { L"Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.", L"Shows \"Game Mode On\" at the top of the screen for a few seconds when a game is recognized." },
 { L"Modo Jogo ligado", L"Game Mode On" },
+{ L"O jogo fica com a CPU e a placa de vídeo", L"The game gets priority on the CPU and GPU" },
