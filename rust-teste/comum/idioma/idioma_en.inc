@@ -1182,3 +1182,8 @@
 { L"nenhuma aberta", L"none open" },
 { L"Esta sessão", L"This session" },
 { L"Janela de 5 h", L"5-hour window" },
+{ L"Pré-visualização do ponteiro", L"Pointer preview" },
+{ L"Cor do contorno do ponteiro", L"Pointer outline color" },
+{ L"Cor de preenchimento do ponteiro", L"Pointer fill color" },
+{ L"Redefinir cores do ponteiro", L"Reset pointer colors" },
+{ L"Redefinir cores", L"Reset Colors" },

@@ -886,3 +886,8 @@
 { L"Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.", L"Direct3D シェーダーで本物のガラスを描画します。レンズは縁のすべての点で計算され、縁で色が分かれ、光沢に反射が加わります。グラフィックカードが対応しない場合は、自動的に通常のガラスに戻ります。" },
 { L"Nome escuro em papel de parede claro", L"明るい壁紙では名前を暗く表示" },
 { L"Desligado, o nome fica sempre branco com sombra, como no Mac.", L"オフにすると、Macと同じように名前は常に影付きの白で表示されます。" },
+{ L"Pré-visualização do ponteiro", L"ポインタのプレビュー" },
+{ L"Cor do contorno do ponteiro", L"ポインタの枠線カラー" },
+{ L"Cor de preenchimento do ponteiro", L"ポインタの塗りつぶしカラー" },
+{ L"Redefinir cores do ponteiro", L"ポインタのカラーをリセット" },
+{ L"Redefinir cores", L"カラーをリセット" },

@@ -22,6 +22,7 @@ pub mod cfmt;
 pub mod cidades;
 pub mod cjk;
 pub mod ctxmenu;
+pub mod cursor;
 pub mod modernos; // comandos do menu moderno do Windows 11 (issue #559)
 pub mod gpu;
 pub mod icones_online;
