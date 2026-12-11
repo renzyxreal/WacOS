@@ -3,6 +3,10 @@
 //! No modo --foto não baixa feriados (nem grava feriados.txt): só usa o que já estiver baixado.
 #![windows_subsystem = "windows"]
 
+mod google;
+mod google_dialog;
+mod google_ui;
+
 use std::collections::BTreeSet;
 
 use comum::app2d::{self, *};
@@ -23,6 +27,7 @@ const ALLDAY: f32 = 26.0;
 const LEFTCOL: f32 = 56.0;
 const WM_FIELDLOST: u32 = WM_APP + 77;
 const WM_HOLIDAYS: u32 = WM_APP + 6;
+const HIT_GOOGLE: i32 = 14;
 const HOL_CAL: i32 = -5;
 const COLOR_NAMES: [&str; 7] = ["Azul", "Vermelho", "Laranja", "Verde", "Roxo", "Amarelo", "Marrom"];
 const V_DAY: i32 = 0;
@@ -74,6 +79,8 @@ struct App {
     side_w: f32,
     ev: Vec<Ev>,
     cals: Vec<Cal>,
+    google: google_ui::State,
+    calendar_scroll: f32,
     side: bool,
     search: String,
     next_id: i32,
@@ -127,10 +134,10 @@ fn save() {
     let mut out = vec!["# Calendário do WacOS (E = evento: id, início, fim em minutos desde 1970, dia inteiro, título, cor, notas)".to_string()];
     out.push(format!("S\tsemana\t{}", if a.first_dow_set { a.first_dow } else { -1 }));
     out.push(format!("S\tferiados\t{}", if a.hol_on { 1 } else { 0 }));
-    for c in a.cals.iter().filter(|c| c.id != HOL_CAL) {
+    for c in a.cals.iter().filter(|c| c.id != HOL_CAL && !google_ui::is_remote(c.id)) {
         out.push(format!("C\t{}\t{}\t{}\t{}", c.id, esc(&c.name), c.color, if c.on { 1 } else { 0 }));
     }
-    for e in a.ev.iter().filter(|e| e.id >= 0) {
+    for e in a.ev.iter().filter(|e| e.id >= 0 && !google_ui::is_remote(e.cal)) {
         out.push(format!("E\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", e.id, e.start, e.end, if e.all_day { 1 } else { 0 }, esc(&e.title), e.color, esc(&e.notes), e.cal));
     }
     write_lines(&a.file, &out);
@@ -666,6 +673,40 @@ fn check(box_: RectF) {
     );
 }
 
+fn sidebar_list_bounds(height: f32, golden: bool) -> (f32, f32) {
+    let top = if golden { 84.5 } else { a().tb + 36.0 };
+    let footer = if golden { (height - 272.0).max(top + 30.0) } else { (height - 49.0).max(top + 30.0) };
+    (top, footer)
+}
+
+fn sidebar_scroll_max(height: f32, golden: bool) -> f32 {
+    let (top, bottom) = sidebar_list_bounds(height, golden);
+    let row_height = if golden { 31.5 } else { 30.0 };
+    (a().cals.len() as f32 * row_height + 32.0 - (bottom - top)).max(0.0)
+}
+
+fn clipped_sidebar_hit(kind: i32, index: i32, mut rect: RectF, top: f32, bottom: f32) {
+    rect.top = rect.top.max(top);
+    rect.bottom = rect.bottom.min(bottom);
+    if rect.top < rect.bottom {
+        hit(kind, index, 0, rect);
+    }
+}
+
+fn google_footer(side: f32, y: f32, text_c: Cor, gray: Cor, golden: bool) {
+    let button = rf(14.0, y + 2.0, side - 14.0, y + 26.0);
+    let font = tf(if golden { "sideg" } else { "ev" });
+    if let Some(label) = google_ui::connect_button() {
+        let background = if dark() { rgb(255, 255, 255, 0.09) } else { rgb(0, 0, 0, 0.07) };
+        fill(button, background, 6.0);
+        text(&label, font, rf(button.left + 8.0, button.top, button.right - 8.0, button.bottom), text_c);
+    } else {
+        text("Google Calendar ›", font, button, text_c);
+    }
+    text(&google_ui::status(), tf("evsmall"), rf(14.0, y + 26.0, side - 14.0, y + 43.0), gray);
+    hit(HIT_GOOGLE, 0, 0, button);
+}
+
 fn paint_golden() {
     let dark = dark();
     let sz = size();
@@ -700,7 +741,10 @@ fn paint_golden() {
         hit(5, 0, 0, b1);
         bar_button(grp);
         text(&tr("Calendários"), tf("secg"), rf(20.0, 58.0, side_w - 14.0, 78.0), gray);
-        let mut y = 84.5;
+        let (list_top, footer) = sidebar_list_bounds(sz.height, true);
+        a().calendar_scroll = a().calendar_scroll.min(sidebar_scroll_max(sz.height, true));
+        let mut y = list_top - a().calendar_scroll;
+        push_clip(rf(0.0, list_top, side_w, footer));
         for (i, c) in a().cals.clone().iter().enumerate() {
             let r = rf(10.0, y, side_w - 10.0, y + 31.5);
             let box_ = rf(17.5, y + 9.25, 30.5, y + 22.25);
@@ -712,12 +756,14 @@ fn paint_golden() {
                 stroke_rect(box_, cc, 3.0, 1.3);
             }
             text(&c.name, tf("sideg"), rf(41.5, r.top, r.right, r.bottom), text_c);
-            hit(6, i as i32, 0, r);
+            clipped_sidebar_hit(6, i as i32, r, list_top, footer);
             y += 31.5;
         }
         let add = rf(17.5, y + 2.0, side_w - 14.0, y + 30.0);
         text(&format!("+  {}", tr("Novo Calendário")), tf("sideg"), add, gray);
-        hit(7, 0, 0, add);
+        clipped_sidebar_hit(7, 0, add, list_top, footer);
+        pop_clip();
+        google_footer(side_w, footer, text_c, gray, true);
         mini_month(0.0, sz.height, dark, text_c);
     }
     let (cl, cr) = (x0, sz.width);
@@ -781,6 +827,7 @@ fn paint_golden() {
 }
 
 fn paint() {
+    google_ui::refresh(false);
     if a().hol_on {
         let an = from_min(a().anchor);
         request_holidays(an.wYear as i32);
@@ -812,7 +859,10 @@ fn paint() {
         fill(rf(0.0, tb, side_w, sz.height), sidebar_color(), 0.0);
         fill(rf(side_w - 1.0, tb, side_w, sz.height), if dark { rgb(0, 0, 0, 0.5) } else { rgb(0, 0, 0, 0.08) }, 0.0);
         text(&tr("Calendários"), tf("ev"), rf(14.0, tb + 10.0, side_w - 14.0, tb + 30.0), gray);
-        let mut y = tb + 36.0;
+        let (list_top, footer) = sidebar_list_bounds(sz.height, false);
+        a().calendar_scroll = a().calendar_scroll.min(sidebar_scroll_max(sz.height, false));
+        let mut y = list_top - a().calendar_scroll;
+        push_clip(rf(0.0, list_top, side_w, footer));
         for (i, c) in a().cals.clone().iter().enumerate() {
             let r = rf(8.0, y, side_w - 8.0, y + 28.0);
             let box_ = rf(r.left + 8.0, y + 7.0, r.left + 22.0, y + 21.0);
@@ -824,12 +874,14 @@ fn paint() {
                 stroke_rect(box_, cc, 3.5, 1.5);
             }
             text(&c.name, tf("ev"), rf(r.left + 32.0, r.top, r.right, r.bottom), text_c);
-            hit(6, i as i32, 0, r);
+            clipped_sidebar_hit(6, i as i32, r, list_top, footer);
             y += 30.0;
         }
         let add = rf(14.0, y + 6.0, side_w - 14.0, y + 30.0);
         text(&format!("⊕  {}", tr("Novo Calendário")), tf("ev"), add, gray);
-        hit(7, 0, 0, add);
+        clipped_sidebar_hit(7, 0, add, list_top, footer);
+        pop_clip();
+        google_footer(side_w, footer, text_c, gray, false);
     }
     fill(rf(0.0, 0.0, sz.width, tb), if dark { rgb(40, 40, 42, 1.0) } else { rgb(246, 246, 248, 1.0) }, 0.0);
     fill(rf(0.0, tb - 1.0, sz.width, tb), if dark { rgb(0, 0, 0, 0.5) } else { rgb(0, 0, 0, 0.1) }, 0.0);
@@ -853,6 +905,7 @@ fn paint() {
 
 // ---- ações
 fn rename(id: i32) {
+    if google_ui::edit_event(id) { return; }
     let Some(h) = a().hits.iter().find(|h| h.kind == 1 && h.ev == id).copied() else { return };
     let titulo = find_ev(id).map(|e| e.title.clone()).unwrap_or_default();
     a().editing = id;
@@ -872,10 +925,11 @@ fn rename(id: i32) {
     invalidate();
 }
 fn new_event(day: i64, at: i64, all_day: bool) {
+    if google_ui::create(day, at, all_day) { return; }
     let id = a().next_id;
     a().next_id += 1;
     let mut e = Ev { id, start: if all_day { day } else { at }, end: if all_day { add_days(day, 1) } else { at + 60 }, all_day, title: tr("Novo Evento"), color: 0, notes: String::new(), cal: 1 };
-    if let Some(c) = a().cals.iter().find(|c| c.on && c.id != HOL_CAL) {
+    if let Some(c) = a().cals.iter().find(|c| c.on && c.id != HOL_CAL && !google_ui::is_remote(c.id)) {
         e.cal = c.id;
         e.color = c.color;
     }
@@ -887,6 +941,7 @@ fn new_event(day: i64, at: i64, all_day: bool) {
     rename(id);
 }
 fn ev_menu(id: i32, scr: POINT) {
+    if google_ui::event_menu(id, scr) { return; }
     let Some(e) = find_ev(id).cloned() else { return };
     unsafe {
         let (Ok(m), Ok(tm), Ok(dur), Ok(colm), Ok(cal)) = (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu()) else { return };
@@ -904,7 +959,8 @@ fn ev_menu(id: i32, scr: POINT) {
         for i in 0..7 {
             append_menu(colm, MF_STRING | ck(e.color == i as i32), 300 + i, &tr(COLOR_NAMES[i]));
         }
-        for (i, c) in a().cals.iter().enumerate() {
+        let local_calendars: Vec<_> = a().cals.iter().filter(|c| !google_ui::is_remote(c.id)).cloned().collect();
+        for (i, c) in local_calendars.iter().enumerate() {
             append_menu(cal, MF_STRING | ck(e.cal == c.id), 500 + i, &c.name);
         }
         append_menu(m, MF_STRING, 1, &tr("Renomear"));
@@ -941,8 +997,8 @@ fn ev_menu(id: i32, scr: POINT) {
                 rename(id);
                 return;
             }
-            x if x >= 500 && ((x - 500) as usize) < a().cals.len() => {
-                let cc = a().cals[(x - 500) as usize].clone();
+            x if x >= 500 && ((x - 500) as usize) < local_calendars.len() => {
+                let cc = &local_calendars[(x - 500) as usize];
                 ev.cal = cc.id;
                 ev.color = cc.color;
             }
@@ -1125,6 +1181,10 @@ fn click(h: HWND, m: u32, l: LPARAM) -> LRESULT {
         let right = m == WM_RBUTTONUP;
         let hits = a().hits.clone();
         let achar = |k: i32| hits.iter().find(|ht| ht.kind == k && in_rect(&ht.r, x, y)).copied();
+        if achar(HIT_GOOGLE).is_some() {
+            google_ui::activate(scr, right);
+            return LRESULT(0);
+        }
         if let Some(ht) = achar(4) {
             a().view = ht.ev;
             invalidate();
@@ -1143,19 +1203,26 @@ fn click(h: HWND, m: u32, l: LPARAM) -> LRESULT {
             return LRESULT(0);
         }
         if achar(7).is_some() {
-            let c = Cal { id: a().next_id, name: tr("Novo Calendário"), color: (a().cals.len() % 7) as i32, on: true };
+            let n = a().cals.iter().position(|c| google_ui::is_remote(c.id)).unwrap_or(a().cals.len());
+            let c = Cal { id: a().next_id, name: tr("Novo Calendário"), color: (n % 7) as i32, on: true };
             a().next_id += 1;
-            a().cals.push(c.clone());
+            a().cals.insert(n, c.clone());
+            let (top, bottom) = sidebar_list_bounds(size().height, bar() > 0.0);
+            let row_height = if bar() > 0.0 { 31.5 } else { 30.0 };
+            a().calendar_scroll = ((n + 1) as f32 * row_height - (bottom - top)).max(0.0);
             save();
             paint();
-            let n = a().cals.len() as i32 - 1;
-            if let Some(k) = a().hits.iter().find(|k| k.kind == 6 && k.ev == n).copied() {
+            if let Some(k) = a().hits.iter().find(|k| k.kind == 6 && k.ev == n as i32).copied() {
                 rename_cal(k.r, c.id, &c.name);
             }
             return LRESULT(0);
         }
         if let Some(ht) = achar(6) {
             let c = a().cals[ht.ev as usize].clone();
+            if google_ui::is_remote(c.id) {
+                if right { google_ui::menu(scr); } else { google_ui::toggle(c.id); }
+                return LRESULT(0);
+            }
             if !right {
                 a().cals[ht.ev as usize].on = !c.on;
                 save();
@@ -1175,12 +1242,13 @@ fn click(h: HWND, m: u32, l: LPARAM) -> LRESULT {
             append_menu(mm, MF_STRING, 1, &tr("Renomear"));
             append_menu(mm, MF_POPUP, colm.0 as usize, &tr("Cor"));
             let _ = AppendMenuW(mm, MF_SEPARATOR, 0, PCWSTR::null());
-            append_menu(mm, MF_STRING | if a().cals.len() > 1 { MF_ENABLED } else { MF_GRAYED }, 2, &tr("Apagar Calendário"));
+            let local_count = a().cals.iter().filter(|c| !google_ui::is_remote(c.id)).count();
+            append_menu(mm, MF_STRING | if local_count > 1 { MF_ENABLED } else { MF_GRAYED }, 2, &tr("Apagar Calendário"));
             let k = TrackPopupMenu(mm, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, 0, h, None).0;
             let _ = DestroyMenu(mm);
             let id = c.id;
             if k >= 10 {
-                a().cals[ht.ev as usize].color = k - 10;
+                if let Some(c) = find_cal(id) { c.color = k - 10; }
                 for e in a().ev.iter_mut().filter(|e| e.cal == id) {
                     e.color = k - 10;
                 }
@@ -1191,7 +1259,7 @@ fn click(h: HWND, m: u32, l: LPARAM) -> LRESULT {
                 let n = a().ev.iter().filter(|e| e.cal == id).count();
                 if message_box(&cf!(tr("Apagar o calendário “%ls” e os %d eventos dele?"), c.name.as_str(), n), &tr("Calendário"), MB_OKCANCEL | MB_ICONWARNING) == IDOK {
                     a().ev.retain(|e| e.cal != id);
-                    a().cals.remove(ht.ev as usize);
+                    a().cals.retain(|c| c.id != id);
                     save();
                 }
             }
@@ -1359,11 +1427,27 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 invalidate();
                 return LRESULT(0);
             }
+            google_ui::WM_RESULT => {
+                google_ui::received();
+                return LRESULT(0);
+            }
             WM_MOUSEWHEEL => {
                 if !app2d::s().field.h.0.is_null() {
                     field_close();
                 }
                 let d = wheel_delta(w_) / 120.0;
+                let point = screen_to_client(h, l);
+                let scale = sc();
+                let golden = bar() > 0.0;
+                let height = size().height;
+                let (top, bottom) = sidebar_list_bounds(height, golden);
+                let maximum = sidebar_scroll_max(height, golden);
+                let py = point.y as f32 / scale;
+                if a().side && point.x >= 0 && (point.x as f32 / scale) < a().side_w && py >= top && py < bottom && maximum > 0.0 {
+                    a().calendar_scroll = (a().calendar_scroll - d * 48.0).clamp(0.0, maximum);
+                    invalidate();
+                    return LRESULT(0);
+                }
                 if a().view == V_MONTH {
                     nav(if d > 0.0 { -1 } else { 1 });
                 } else {
@@ -1382,6 +1466,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     invalidate();
                 } else if ctrl && k == 'I' as u32 {
                     import_ics();
+                } else if ctrl && k == 'G' as u32 {
+                    let point = a().hits.iter().find(|hit| hit.kind == HIT_GOOGLE)
+                        .map(|hit| pt(hit.r.left, hit.r.bottom)).unwrap_or(pt(16.0, a().tb));
+                    let point = to_screen(h, (point.x * sc()) as i32, (point.y * sc()) as i32);
+                    google_ui::activate(point, key_down(VK_SHIFT.0));
                 } else if ctrl && k == 'N' as u32 {
                     let d = a().sel_day;
                     new_event(d, d + 9 * 60, a().view == V_MONTH);
@@ -1395,6 +1484,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     nav(1);
                 } else if (k == VK_DELETE.0 as u32 || k == VK_BACK.0 as u32) && a().sel_ev >= 0 {
                     let id = a().sel_ev;
+                    if google_ui::delete_event(id) { return LRESULT(0); }
                     a().ev.retain(|x| x.id != id);
                     a().sel_ev = -1;
                     save();
@@ -1440,6 +1530,7 @@ fn main() {
         a().view = v.parse().unwrap_or(V_MONTH);
     }
     load();
+    google_ui::init();
     a().anchor = day_start(now_min());
     a().sel_day = a().anchor;
     let disp = if has_font("SF Pro Display") { "SF Pro Display".to_string() } else { family() };
