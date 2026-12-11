@@ -86,7 +86,14 @@ pub fn init() {
 pub fn status() -> String {
     let state = &a().google;
     if state.pending.is_some() {
-        tr_pick("Conectando ou sincronizando…", "Connecting or syncing…")
+        if state.ready() {
+            tr_pick("Sincronizando calendários…", "Syncing calendars…")
+        } else {
+            tr_pick(
+                "Conclua o acesso no navegador",
+                "Finish signing in in your browser",
+            )
+        }
     } else if !state.status.is_empty() {
         state.status.clone()
     } else if state.ready() {
@@ -99,7 +106,29 @@ pub fn status() -> String {
             ),
         }
     } else {
-        tr_pick("Entre para sincronizar eventos", "Sign in to sync events")
+        tr_pick("Abre no seu navegador", "Opens in your browser")
+    }
+}
+
+pub fn connect_button() -> Option<String> {
+    let state = &a().google;
+    if state.ready() {
+        return None;
+    }
+    Some(if state.pending.is_some() {
+        tr_pick("Conectando…", "Connecting…")
+    } else if state.needs_login {
+        tr_pick("Reconectar Google Calendar", "Reconnect Google Calendar")
+    } else {
+        tr_pick("Conectar Google Calendar", "Connect Google Calendar")
+    })
+}
+
+pub fn activate(screen: POINT, options: bool) {
+    if options || a().google.ready() {
+        menu(screen);
+    } else if a().google.pending.is_none() {
+        login();
     }
 }
 

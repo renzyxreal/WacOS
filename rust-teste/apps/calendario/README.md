@@ -2,9 +2,10 @@
 
 ## Google Calendar
 
-No Calendário, abra **Google Calendar** na barra lateral (ou pressione **Ctrl+G**)
-e escolha **Entrar com Google**. O navegador abre a tela de autorização do Google.
-Os calendários da conta aparecem na barra lateral. Marque os que deseja exibir.
+No Calendário, escolha **Conectar Google Calendar** na barra lateral (ou pressione
+**Ctrl+G**). Selecione sua conta e autorize o acesso no navegador. Ao voltar ao
+aplicativo, os calendários da conta aparecem na barra lateral. Marque os que
+deseja exibir.
 
 Use **Calendário para novos eventos** para escolher o destino de novos eventos.
 Com um calendário do Google selecionado, o botão **+** abre o editor de eventos
@@ -35,9 +36,10 @@ no ambiente de execução. [OAuth para aplicativos instalados](https://developer
 e [escopos da Calendar API](https://developers.google.com/workspace/calendar/api/auth).
 
 Para testar sem configuração no build, baixe o JSON desse cliente Desktop no
-Google Cloud e selecione o arquivo em **Google Calendar → Configurar cliente
-OAuth**. Se a tela de consentimento estiver em modo de teste, inclua a conta
-utilizada na lista de usuários de teste. Mantenha o JSON fora do repositório.
+Google Cloud. Use **Ctrl+Shift+G** (ou clique com o botão direito no botão de
+conexão), escolha **Configurar cliente OAuth** e selecione o arquivo. Se a tela
+de consentimento estiver em modo de teste, inclua a conta utilizada na lista de
+usuários de teste. Mantenha o JSON fora do repositório.
 
 No Windows, execute `cargo test --locked -p wacos-calendario` a partir de
 `rust-teste` para verificar o retorno OAuth, a sincronização com respostas

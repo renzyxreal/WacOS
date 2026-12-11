@@ -694,9 +694,16 @@ fn clipped_sidebar_hit(kind: i32, index: i32, mut rect: RectF, top: f32, bottom:
 }
 
 fn google_footer(side: f32, y: f32, text_c: Cor, gray: Cor, golden: bool) {
-    let button = rf(16.0, y + 2.0, side - 12.0, y + 23.0);
-    text("Google Calendar ›", tf(if golden { "sideg" } else { "ev" }), button, text_c);
-    text(&google_ui::status(), tf("evsmall"), rf(16.0, y + 22.0, side - 12.0, y + 43.0), gray);
+    let button = rf(14.0, y + 2.0, side - 14.0, y + 26.0);
+    let font = tf(if golden { "sideg" } else { "ev" });
+    if let Some(label) = google_ui::connect_button() {
+        let background = if dark() { rgb(255, 255, 255, 0.09) } else { rgb(0, 0, 0, 0.07) };
+        fill(button, background, 6.0);
+        text(&label, font, rf(button.left + 8.0, button.top, button.right - 8.0, button.bottom), text_c);
+    } else {
+        text("Google Calendar ›", font, button, text_c);
+    }
+    text(&google_ui::status(), tf("evsmall"), rf(14.0, y + 26.0, side - 14.0, y + 43.0), gray);
     hit(HIT_GOOGLE, 0, 0, button);
 }
 
@@ -1175,7 +1182,7 @@ fn click(h: HWND, m: u32, l: LPARAM) -> LRESULT {
         let hits = a().hits.clone();
         let achar = |k: i32| hits.iter().find(|ht| ht.kind == k && in_rect(&ht.r, x, y)).copied();
         if achar(HIT_GOOGLE).is_some() {
-            google_ui::menu(scr);
+            google_ui::activate(scr, right);
             return LRESULT(0);
         }
         if let Some(ht) = achar(4) {
@@ -1462,7 +1469,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 } else if ctrl && k == 'G' as u32 {
                     let point = a().hits.iter().find(|hit| hit.kind == HIT_GOOGLE)
                         .map(|hit| pt(hit.r.left, hit.r.bottom)).unwrap_or(pt(16.0, a().tb));
-                    google_ui::menu(to_screen(h, (point.x * sc()) as i32, (point.y * sc()) as i32));
+                    let point = to_screen(h, (point.x * sc()) as i32, (point.y * sc()) as i32);
+                    google_ui::activate(point, key_down(VK_SHIFT.0));
                 } else if ctrl && k == 'N' as u32 {
                     let d = a().sel_day;
                     new_event(d, d + 9 * 60, a().view == V_MONTH);
