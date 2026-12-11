@@ -153,6 +153,7 @@ const CARDSUBL: usize = 14;
 const TIMER_INPUT: usize = 15;
 const TIMER_DIAL: usize = 16;
 const TIMER_INPUT_SMALL: usize = 17;
+const TIMER_INPUT_MEDIUM: usize = 18;
 fn tf(i: usize) -> &'static IDWriteTextFormat {
     &a().tf[i]
 }
@@ -830,8 +831,9 @@ fn paint_timer_caret(h: HWND, value: &str, font: &IDWriteTextFormat, r: RectF, c
         return;
     }
     let x = (r.left + r.right - width) / 2.0 + text_w(font, &value[..start]);
-    let pad = if r.right - r.left >= 95.0 { 18.0 } else { 27.0 };
-    fill(rf(x, r.top + pad, x + 1.0, r.bottom - pad), color, 0.0);
+    let cy = (r.top + r.bottom) / 2.0;
+    let half = (unsafe { font.GetFontSize() } * 0.36).min((r.bottom - r.top) / 2.0 - 4.0);
+    fill(rf(x, cy - half, x + 1.0, cy + half), color, 0.0);
 }
 
 fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
@@ -848,7 +850,8 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     let now = tick64();
     let cx = sz.width / 2.0;
     let control = |hits: &mut Vec<Hit>, r: RectF, label: &str, bg: Cor, fg: Cor, kind: H, arg: i32, enabled: bool| {
-        fill(r, bg, 8.0);
+        let radius = if matches!(kind, H::TmStart | H::TmBack) { (r.bottom - r.top) / 2.0 } else { 8.0 };
+        fill(r, bg, radius);
         if enabled {
             if hover == Some((kind, arg)) {
                 let overlay = if dark || matches!(kind, H::TmStart | H::TmRecent | H::TmRepeat) {
@@ -856,7 +859,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
                 } else {
                     rgb(0, 0, 0, 0.09)
                 };
-                fill(r, overlay, 8.0);
+                fill(r, overlay, radius);
             }
             hits.push(Hit { kind, arg, r });
         }
@@ -893,39 +896,51 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     if app.tm_view == TimerView::Compose {
         let width = (sz.width - 36.0).clamp(136.0, 414.0);
         let left = cx - width / 2.0;
-        let top = app.tb + ((sz.height - app.tb - 272.0) / 2.0).max(10.0);
+        let top = app.tb + ((sz.height - app.tb - 287.0) / 2.0).max(10.0);
         let cell = (width - 40.0) / 3.0;
-        let small = cell < 95.0;
-        let font = if small { TIMER_INPUT_SMALL } else { TIMER_INPUT };
+        let font = [TIMER_INPUT, TIMER_INPUT_MEDIUM, TIMER_DIAL].into_iter()
+            .find(|&font| text_w(tf(font), "88") + 6.0 <= cell)
+            .unwrap_or(TIMER_INPUT_SMALL);
+        let digit_font = tf(font);
+        let highlight_w = (text_w(digit_font, "88") + 4.0).min(cell);
+        let highlight_h = (unsafe { digit_font.GetFontSize() } * 0.81).min(86.0);
         let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
         let orange = if dark { rgb(183, 89, 30, 1.0) } else { rgb(168, 73, 19, 1.0) };
-        for (i, (unit, name)) in Unit::ALL.into_iter().zip(["Horas", "Minutos", "Segundos"]).enumerate() {
+        for (i, (unit, name)) in Unit::ALL.into_iter().zip(["hr", "min", "sec"]).enumerate() {
             let x = left + i as f32 * (cell + 20.0);
-            let r = rf(x, top + 26.0, x + cell, top + 114.0);
+            let r = rf(x, top + 26.0, x + cell, top + 112.0);
             let invalid = app.tm_invalid == Some(unit);
             let editing = app.tm_editing == Some(unit);
             let active = hover == Some((H::TmEdit, unit as i32));
-            let label = if invalid { format!("! {}", tr(name)) } else { tr(name) };
+            let label = if invalid { format!("! {name}") } else { name.into() };
             text(&label, tf(CARDSUB), rf(r.left, top, r.right, r.top), if invalid { error } else { gray });
             if editing {
                 let field = app2d::s().field.h;
                 let value = timer_field_value(field);
-                fill(r, orange, 6.0);
-                text(&value, tf(font), r, white);
-                paint_timer_caret(field, &value, tf(font), r, white);
+                let mx = (r.left + r.right) / 2.0;
+                let my = (r.top + r.bottom) / 2.0;
+                fill(rf(mx - highlight_w / 2.0, my - highlight_h / 2.0, mx + highlight_w / 2.0, my + highlight_h / 2.0), orange, 0.0);
+                text(&value, digit_font, r, white);
+                paint_timer_caret(field, &value, digit_font, r, white);
             } else {
-                text(&format!("{:02}", unit.value(app.tm_preset.seconds)), tf(font), r, txt);
-                fill(rf(r.left + 8.0, r.bottom, r.right - 8.0, r.bottom + 2.0), if invalid { error } else if active { accent } else { divider }, 1.0);
+                text(&format!("{:02}", unit.value(app.tm_preset.seconds)), digit_font, r, txt);
+                if invalid || active {
+                    fill(rf(r.left + 8.0, r.bottom, r.right - 8.0, r.bottom + 2.0), if invalid { error } else { accent }, 0.0);
+                }
             }
             app.hits.push(Hit { kind: H::TmEdit, arg: unit as i32, r });
             if i + 1 < Unit::ALL.len() {
-                text(":", tf(font), rf(r.right, r.top, r.right + 20.0, r.bottom), gray);
+                let colon_font = if font == TIMER_INPUT { TIMER_INPUT_MEDIUM } else { font };
+                text(":", tf(colon_font), rf(r.right, r.top, r.right + 20.0, r.bottom), gray);
             }
         }
         settings(&mut app.hits, &app.tm_preset, 0, top + 133.0, width);
-        let enabled = app.tm_invalid.is_none() && app.tm_preset.seconds != 0;
-        let by = top + 226.0;
-        icon_button(&mut app.hits, rf(cx - 40.0, by, cx + 40.0, by + 40.0), TimerIcon::Play, if enabled { green } else { neutro }, white, H::TmStart, 0, enabled);
+        let can_start = app.tm_invalid.is_none() && app.tm_preset.seconds != 0;
+        let can_cancel = !app.timers.is_empty() || !app.tm_recent.is_empty();
+        let button_w = (width / 2.0 - 8.0).min(142.0);
+        let by = (sz.height - 54.0).max(top + 219.0);
+        control(&mut app.hits, rf(cx - 8.0 - button_w, by, cx - 8.0, by + 34.0), &tr("Cancelar"), if can_cancel { neutro } else { panel }, txt, H::TmBack, 1, can_cancel);
+        control(&mut app.hits, rf(cx + 8.0, by, cx + 8.0 + button_w, by + 34.0), &tr("Iniciar"), if can_start { green } else { neutro }, white, H::TmStart, 0, can_start);
         return;
     }
 
@@ -1723,9 +1738,10 @@ fn main() {
         f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // CARD
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, C, None),     // CARDSUB
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
-        f(70.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // TIMER_INPUT
+        f(92.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)), // TIMER_INPUT
         f(41.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_DIAL
         f(34.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_INPUT_SMALL
+        f(68.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_INPUT_MEDIUM
     ];
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
