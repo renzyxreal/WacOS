@@ -1,5 +1,39 @@
 pub const MAX_SECONDS: u32 = 24 * 60 * 60;
 pub const RECENT_LIMIT: usize = 5;
+pub const PRESET_MINUTES: [u32; 7] = [1, 3, 5, 10, 15, 30, 60];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Unit {
+    Hours,
+    Minutes,
+    Seconds,
+}
+
+impl Unit {
+    pub const ALL: [Self; 3] = [Self::Hours, Self::Minutes, Self::Seconds];
+
+    fn scale(self) -> u32 {
+        match self {
+            Self::Hours => 3600,
+            Self::Minutes => 60,
+            Self::Seconds => 1,
+        }
+    }
+
+    pub fn value(self, total: u32) -> u32 {
+        total / self.scale() % 60
+    }
+
+    pub fn replace(self, total: u32, value: &str) -> Option<u32> {
+        let n = number(value.trim())?;
+        if n >= 60 {
+            return None;
+        }
+        let updated = total - self.value(total) * self.scale() + n * self.scale();
+        (updated <= MAX_SECONDS).then_some(updated)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
@@ -76,13 +110,14 @@ pub fn remember(recent: &mut Vec<Preset>, preset: Preset) {
     recent.truncate(RECENT_LIMIT);
 }
 
-pub fn parse_duration(value: &str) -> Option<u32> {
-    fn number(part: &str) -> Option<u32> {
-        if !part.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        part.parse().ok()
+fn number(part: &str) -> Option<u32> {
+    if !part.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
     }
+    part.parse().ok()
+}
+
+pub fn parse_duration(value: &str) -> Option<u32> {
     let mut fields = value.trim().rsplit(':');
     let seconds = number(fields.next()?)?;
     let minutes = number(fields.next()?)?;
@@ -111,6 +146,19 @@ mod tests {
         for value in ["", "5", "0:00", "1:60", "00:60:00", "24:00:01", "25:00:00", "1:2:3:4", "1::3", "2:-1", "2:+1", "4294967295:01:00"] {
             assert_eq!(parse_duration(value), None, "{value:?}");
         }
+    }
+
+    #[test]
+    fn editing_one_unit_preserves_the_other_two() {
+        let total = 3_723;
+        assert_eq!(Unit::Hours.replace(total, "0"), Some(123));
+        assert_eq!(Unit::Minutes.replace(total, " 05 "), Some(3_903));
+        assert_eq!(Unit::Seconds.replace(total, "59"), Some(3_779));
+        assert_eq!(Unit::Minutes.replace(300, "00"), Some(0));
+        assert_eq!(Unit::Hours.replace(0, "24"), Some(MAX_SECONDS));
+        assert_eq!(Unit::Seconds.replace(MAX_SECONDS, "1"), None);
+        assert_eq!(Unit::Seconds.replace(total, "60"), None);
+        assert_eq!(Unit::Seconds.replace(total, "+1"), None);
     }
 
     #[test]

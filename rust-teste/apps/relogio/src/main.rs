@@ -22,7 +22,7 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
 mod timer;
-use timer::{Preset, State as TimerState, Timer, Tone};
+use timer::{Preset, State as TimerState, Timer, Tone, Unit};
 
 static MAPA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mapa.bin"));
 const MAPA_W: u32 = 768;
@@ -66,7 +66,7 @@ enum H {
     Switch,
     SwA,
     SwB,
-    TmPreset,
+    TmQuick,
     TmEdit,
     TmName,
     TmSound,
@@ -75,10 +75,11 @@ enum H {
     TmCancel,
     TmRepeat,
     TmRecent,
+    TmFocus,
 }
 impl H {
     fn timer(self) -> bool {
-        matches!(self, Self::TmPreset | Self::TmEdit | Self::TmName | Self::TmSound | Self::TmStart | Self::TmToggle | Self::TmCancel | Self::TmRepeat | Self::TmRecent)
+        matches!(self, Self::TmQuick | Self::TmEdit | Self::TmName | Self::TmSound | Self::TmStart | Self::TmToggle | Self::TmCancel | Self::TmRepeat | Self::TmRecent | Self::TmFocus)
     }
 }
 #[derive(Clone, Copy)]
@@ -107,7 +108,8 @@ struct App {
     timers: Vec<Timer>,
     tm_recent: Vec<Preset>,
     tm_next_id: i32,
-    tm_invalid: bool,
+    tm_invalid: Option<Unit>,
+    tm_selected: Option<i32>,
     tm_hover: Option<(H, i32)>,
     tm_scroll: f32,
     tm_scroll_max: f32,
@@ -138,6 +140,7 @@ const CARD: usize = 12;
 const CARDSUB: usize = 13;
 const CARDSUBL: usize = 14;
 const TIMER_INPUT: usize = 15;
+const TIMER_DIAL: usize = 16;
 fn tf(i: usize) -> &'static IDWriteTextFormat {
     &a().tf[i]
 }
@@ -277,17 +280,22 @@ fn duration_text(s: u32) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
-fn edit_duration(r: RectF) {
-    let value = duration_text(a().tm_preset.seconds);
-    a().tm_invalid = false;
-    field_open(rf(r.left + 12.0, r.top, r.right - 12.0, r.bottom), &value, 24.0, false, |value, key| {
+fn edit_duration(unit: Unit, r: RectF) {
+    let value = format!("{:02}", unit.value(a().tm_preset.seconds));
+    field_open(rf(r.left + 8.0, r.top, r.right - 8.0, r.bottom), &value, 26.0, false, move |value, key| {
         if key == VK_ESCAPE.0 as i32 {
             return;
         }
-        if let Some(seconds) = timer::parse_duration(&value) {
-            a().tm_preset.seconds = seconds;
+        let app = a();
+        let full_duration = value.contains(':');
+        let seconds = if full_duration { timer::parse_duration(&value) } else { unit.replace(app.tm_preset.seconds, &value) };
+        if let Some(seconds) = seconds {
+            app.tm_preset.seconds = seconds;
+            if full_duration || app.tm_invalid == Some(unit) {
+                app.tm_invalid = None;
+            }
         } else {
-            a().tm_invalid = true;
+            app.tm_invalid = Some(unit);
         }
     });
 }
@@ -319,6 +327,11 @@ fn tone_label(tone: Tone) -> String {
         Tone::Chime => "Notificações",
         Tone::Silent => "Nenhum",
     })
+}
+
+fn preset_label(preset: &Preset) -> String {
+    let duration = duration_text(preset.seconds);
+    if preset.name.is_empty() { duration } else { format!("{} · {duration}", preset.name) }
 }
 
 fn timer_sound_menu(id: i32, r: RectF) {
@@ -359,10 +372,57 @@ fn start_timer(preset: Preset) {
     let app = a();
     app.tm_next_id += 1;
     app.timers.insert(0, Timer::new(app.tm_next_id, preset.clone(), now));
+    app.tm_selected = Some(app.tm_next_id);
     app.tm_scroll = 0.0;
     timer::remember(&mut app.tm_recent, preset);
     let lines: Vec<String> = app.tm_recent.iter().map(|p| format!("{}\t{}\t{}", p.seconds, p.tone as u8, esc(&p.name))).collect();
     write_lines(&app.file.with_extension("timers.txt"), &lines);
+}
+
+fn show_timer(id: Option<i32>) {
+    let app = a();
+    app.tm_selected = id;
+    app.tm_scroll = 0.0;
+    app.tm_hover = None;
+}
+
+fn timer_quick_menu(r: RectF) {
+    let scale = sc();
+    let scr = to_screen(wnd(), (r.right * scale) as i32, (r.bottom * scale) as i32);
+    let recent = a().tm_recent.clone();
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        append_menu(menu, MF_STRING, 1, &format!("{}…", tr("Criar")));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        append_menu(menu, MF_GRAYED, 0, &tr("Duração"));
+        for (i, minutes) in timer::PRESET_MINUTES.into_iter().enumerate() {
+            let label = if minutes == 60 { "1 h".into() } else { format!("{minutes} min") };
+            append_menu(menu, MF_STRING, 10 + i, &label);
+        }
+        if !recent.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            append_menu(menu, MF_GRAYED, 0, &tr("Recentes"));
+            for (i, preset) in recent.iter().enumerate() {
+                append_menu(menu, MF_STRING, 100 + i, &preset_label(preset).replace('&', "&&"));
+            }
+        }
+        let choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, scr.x, scr.y, 0, wnd(), None).0;
+        let _ = DestroyMenu(menu);
+        match choice {
+            1 => show_timer(None),
+            10..=99 => {
+                if let Some(minutes) = timer::PRESET_MINUTES.get(choice as usize - 10) {
+                    start_timer(Preset { seconds: minutes * 60, ..Default::default() });
+                }
+            }
+            100.. => {
+                if let Some(preset) = recent.get(choice as usize - 100).cloned() {
+                    start_timer(preset);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn hit(kind: H, arg: i32, r: RectF) {
@@ -617,6 +677,41 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
     }
 }
 
+fn timer_ring(center: Ponto, radius: f32, ratio: f32, track: Cor, progress: Cor) {
+    const STROKE: f32 = 7.0;
+    circle(center, radius, track, false, STROKE);
+    if ratio <= 0.0 {
+        return;
+    }
+    if ratio >= 0.9999 {
+        circle(center, radius, progress, false, STROKE);
+        return;
+    }
+    let angle = ratio * std::f32::consts::TAU;
+    let first = pt(center.x, center.y - radius);
+    let last = pt(center.x + radius * angle.sin(), center.y - radius * angle.cos());
+    unsafe {
+        let Ok(shape) = d2d().CreatePathGeometry() else { return };
+        let Ok(sink) = shape.Open() else { return };
+        sink.BeginFigure(first, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: last,
+            size: D2D_SIZE_F { width: radius, height: radius },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if ratio > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        if sink.Close().is_err() {
+            return;
+        }
+        br().SetColor(&progress);
+        rt().DrawGeometry(&shape, br(), STROKE, None);
+    }
+    circle(first, STROKE / 2.0, progress, true, 0.0);
+    circle(last, STROKE / 2.0, progress, true, 0.0);
+}
+
 fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     let app = a();
     let formats = &app.tf;
@@ -632,10 +727,16 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     let width = half * 2.0;
     let cx = sz.width / 2.0;
     let x = cx - half;
-    let top = app.tb + 16.0;
-    let columns = if width < 412.0 { 4 } else { 7 };
-    let extra = if columns == 4 { 36.0 } else { 0.0 };
-    let card_end = top + 190.0 + extra;
+    let selected = app.timers.iter().find(|item| Some(item.id) == app.tm_selected);
+    let compact = width < 450.0;
+    let now = tick64();
+    let height = if selected.is_some() && compact { 364.0 } else { 230.0 };
+    let top = app.tb + if app.timers.is_empty() && app.tm_recent.is_empty() {
+        ((sz.height - app.tb - height) / 2.0).max(16.0)
+    } else {
+        16.0
+    };
+    let card_end = top + height;
     fill(rf(x, top, x + width, card_end), panel, 20.0);
 
     let control = |hits: &mut Vec<Hit>, r: RectF, label: &str, bg: Cor, fg: Cor, kind: H, arg: i32, enabled: bool| {
@@ -657,41 +758,66 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
     let inner = width - 32.0;
     let left = x + 16.0;
     let right = left + inner;
-    let fields_y = top + 36.0;
-    let time_end = left + inner * 0.36;
-    let name_end = left + inner * 0.70;
-    let time_field = rf(left, fields_y, time_end, fields_y + 40.0);
-    let name_field = rf(time_end + 8.0, fields_y, name_end, fields_y + 40.0);
-    let sound_field = rf(name_end + 8.0, fields_y, right, fields_y + 40.0);
-    let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
-    let duration_hint = if invalid { "! HH:MM:SS".into() } else { format!("{} · HH:MM:SS", tr("Duração")) };
-    text(&duration_hint, tf(CARDSUB), rf(left, top + 9.0, time_end, fields_y), if invalid { error } else { txt });
-    text(&tr("Nome"), tf(CARDSUB), rf(name_field.left, top + 9.0, name_end, fields_y), txt);
-    text(&tr("Som"), tf(CARDSUB), rf(sound_field.left, top + 9.0, right, fields_y), txt);
-    control(&mut app.hits, time_field, "", neutro, txt, H::TmEdit, 0, true);
-    text(&duration_text(preset.seconds), tf(TIMER_INPUT), time_field, txt);
-    control(&mut app.hits, name_field, &preset.name, neutro, txt, H::TmName, 0, true);
-    control(&mut app.hits, sound_field, &format!("{} ▾", tone_label(preset.tone)), neutro, txt, H::TmSound, 0, true);
+    let add = rf(right - 116.0, top + 14.0, right, top + 47.0);
+    control(&mut app.hits, add, &format!("+ {} ▾", tr("Timer")), neutro, txt, H::TmQuick, 0, true);
+    let timer_command = |state| match state {
+        TimerState::Finished => (tr("Repetir"), green, white, H::TmRepeat),
+        TimerState::Paused { .. } => (tr("Retomar"), green, white, H::TmToggle),
+        TimerState::Running { .. } => (tr("Pausar"), tint, accent, H::TmToggle),
+    };
+    if let Some(item) = selected {
+        let finished = item.state == TimerState::Finished;
+        let paused = matches!(item.state, TimerState::Paused { .. });
+        let ms = item.remaining(now);
+        let ratio = ms as f32 / (item.preset.seconds as f32 * 1000.0);
+        let center = pt(if compact { cx } else { left + 100.0 }, top + 132.0);
+        let radius = if compact { 59.0 } else { 76.0 };
+        timer_ring(center, radius, ratio, neutro, if paused { gray } else { accent });
+        let label = if finished { tr("Concluído") } else { fmt_time(ms + 999, false) };
+        let dial = if finished { BTN } else if text_w(tf(TIMER_DIAL), &label) < radius * 2.0 - 20.0 { TIMER_DIAL } else { TIMER_INPUT };
+        text(&label, tf(dial), rf(center.x - radius + 9.0, center.y - 24.0, center.x + radius - 9.0, center.y + 24.0), txt);
 
-    let presets = [1, 3, 5, 10, 15, 30, 60];
-    let preset_width = (inner + 6.0) / columns as f32 - 6.0;
-    for (row, presets) in presets.chunks(columns).enumerate() {
-        let py = top + 88.0 + row as f32 * 36.0;
-        let px = cx - (presets.len() as f32 * (preset_width + 6.0) - 6.0) / 2.0;
-        for (i, &minutes) in presets.iter().enumerate() {
-            let px = px + i as f32 * (preset_width + 6.0);
-            let label = if minutes == 60 { "1 h".to_string() } else { format!("{minutes} min") };
-            let (bg, fg) = if !invalid && preset.seconds == minutes * 60 { (tint, accent) } else { (neutro, txt) };
-            control(&mut app.hits, rf(px, py, px + preset_width, py + 30.0), &label, bg, fg, H::TmPreset, minutes as i32, true);
+        let info_x = if compact { left } else { left + 206.0 };
+        let info_y = if compact { top + 210.0 } else { top + 62.0 };
+        let info_w = right - info_x;
+        let name = if item.preset.name.is_empty() { tr("Nome") } else { item.preset.name.clone() };
+        text(&tr("Nome"), tf(CARDSUBL), rf(info_x, info_y, right, info_y + 18.0), txt);
+        control(&mut app.hits, rf(info_x, info_y + 20.0, right, info_y + 53.0), &name, neutro, txt, H::TmName, item.id, true);
+        let sound = format!("{} · {} ▾", tr("Som"), tone_label(item.preset.tone));
+        control(&mut app.hits, rf(info_x, info_y + 61.0, right, info_y + 93.0), &sound, neutro, txt, H::TmSound, item.id, true);
+        let actions_y = info_y + 103.0;
+        let mid = info_x + info_w / 2.0;
+        let close = tr(if finished { "Fechar" } else { "Cancelar" });
+        control(&mut app.hits, rf(info_x, actions_y, mid - 4.0, actions_y + 34.0), &close, neutro, txt, H::TmCancel, item.id, true);
+        let (label, bg, fg, action) = timer_command(item.state);
+        control(&mut app.hits, rf(mid + 4.0, actions_y, right, actions_y + 34.0), &label, bg, fg, action, item.id, true);
+    } else {
+        let fields = inner.min(388.0);
+        let field_x = cx - fields / 2.0;
+        let cell = (fields - 16.0) / 3.0;
+        let error = if dark { rgb(255, 128, 122, 1.0) } else { rgb(165, 34, 28, 1.0) };
+        for (i, (unit, name)) in Unit::ALL.into_iter().zip(["Horas", "Minutos", "Segundos"]).enumerate() {
+            let sx = field_x + i as f32 * (cell + 8.0);
+            let r = rf(sx, top + 73.0, sx + cell, top + 123.0);
+            let invalid_unit = invalid == Some(unit);
+            let label = if invalid_unit { format!("! {}", tr(name)) } else { tr(name) };
+            text(&label, tf(CARDSUB), rf(r.left, top + 50.0, r.right, r.top), if invalid_unit { error } else { txt });
+            control(&mut app.hits, r, "", neutro, txt, H::TmEdit, unit as i32, true);
+            text(&format!("{:02}", unit.value(preset.seconds)), tf(TIMER_INPUT), r, txt);
         }
+        let name = if preset.name.is_empty() { tr("Nome") } else { preset.name.clone() };
+        control(&mut app.hits, rf(field_x, top + 135.0, cx - 4.0, top + 168.0), &name, neutro, txt, H::TmName, 0, true);
+        let sound = format!("{} · {} ▾", tr("Som"), tone_label(preset.tone));
+        control(&mut app.hits, rf(cx + 4.0, top + 135.0, field_x + fields, top + 168.0), &sound, neutro, txt, H::TmSound, 0, true);
+        let enabled = invalid.is_none() && preset.seconds != 0;
+        let start_w = inner.min(156.0);
+        control(&mut app.hits, rf(cx - start_w / 2.0, top + 180.0, cx + start_w / 2.0, top + 216.0), &tr("Iniciar"), if enabled { green } else { neutro }, white, H::TmStart, 0, enabled);
     }
-    let start_w = inner.min(156.0);
-    control(&mut app.hits, rf(cx - start_w / 2.0, card_end - 56.0, cx + start_w / 2.0, card_end - 16.0), &tr("Iniciar"), if invalid { neutro } else { green }, white, H::TmStart, 0, !invalid);
 
     let list_top = card_end + 12.0;
     let list_end = sz.height - 12.0;
     let list_h = (list_end - list_top).max(0.0);
-    let active_h = app.timers.len() as f32 * 78.0;
+    let active_h = (app.timers.len() - usize::from(selected.is_some())) as f32 * 78.0;
     let recent_h = if app.tm_recent.is_empty() { 0.0 } else { 30.0 + app.tm_recent.len() as f32 * 42.0 };
     app.tm_scroll_max = (active_h + recent_h - list_h).max(0.0);
     app.tm_scroll = app.tm_scroll.min(app.tm_scroll_max);
@@ -701,9 +827,8 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
 
     let first_hit = app.hits.len();
     let mut y = list_top - app.tm_scroll;
-    let now = tick64();
     push_clip(rf(x, list_top, x + width, list_end));
-    for item in &app.timers {
+    for item in app.timers.iter().filter(|item| Some(item.id) != app.tm_selected) {
         if y + 72.0 > list_top && y < list_end {
             let finished = item.state == TimerState::Finished;
             let paused = matches!(item.state, TimerState::Paused { .. });
@@ -715,7 +840,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
             let name_end = toggle_x - 10.0;
             let name = if item.preset.name.is_empty() { tr("Timer") } else { item.preset.name.clone() };
             let label = if finished { tr("Concluído") } else { duration_text(ms.div_ceil(1000) as u32) };
-            text(&label, tf(ROW), rf(left, y + 3.0, name_end, y + 30.0), if finished { accent } else { txt });
+            control(&mut app.hits, rf(left, y + 3.0, name_end, y + 29.0), &label, panel, if finished { accent } else { txt }, H::TmFocus, item.id, true);
             if inner >= 330.0 {
                 let name_split = left + (name_end - left) * 0.63;
                 control(&mut app.hits, rf(left, y + 30.0, name_split, y + 56.0), &name, neutro, txt, H::TmName, item.id, true);
@@ -723,13 +848,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
             } else {
                 control(&mut app.hits, rf(left, y + 30.0, name_end, y + 56.0), &name, neutro, txt, H::TmName, item.id, true);
             }
-            let (label, bg, fg, action) = if finished {
-                (tr("Repetir"), green, white, H::TmRepeat)
-            } else if paused {
-                (tr("Retomar"), green, white, H::TmToggle)
-            } else {
-                (tr("Pausar"), tint, accent, H::TmToggle)
-            };
+            let (label, bg, fg, action) = timer_command(item.state);
             control(&mut app.hits, rf(toggle_x, y + 14.0, cancel_x - 6.0, y + 52.0), &label, bg, fg, action, item.id, true);
             control(&mut app.hits, rf(cancel_x, y + 14.0, right, y + 52.0), &tr(if finished { "Fechar" } else { "Cancelar" }), neutro, txt, H::TmCancel, item.id, true);
             let track = rf(left, y + 62.0, right, y + 66.0);
@@ -747,8 +866,7 @@ fn paint_timer(sz: D2D_SIZE_F, dark: bool, txt: Cor, gray: Cor, neutro: Cor) {
         y += 30.0;
         for (i, recent) in app.tm_recent.iter().enumerate() {
             if y + 38.0 > list_top && y < list_end {
-                let duration = duration_text(recent.seconds);
-                let label = if recent.name.is_empty() { duration } else { format!("{} · {duration}", recent.name) };
+                let label = preset_label(recent);
                 text(&label, tf(ROW), rf(left, y, right - 106.0, y + 38.0), txt);
                 control(&mut app.hits, rf(right - 96.0, y, right, y + 38.0), &tr("Iniciar"), green, white, H::TmRecent, i as i32, true);
             }
@@ -1315,15 +1433,16 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             }
                         }
                         H::SwB => sw_toggle(),
-                        H::TmPreset => {
-                            a.tm_preset.seconds = ht.arg as u32 * 60;
-                            a.tm_invalid = false;
+                        H::TmQuick => timer_quick_menu(ht.r),
+                        H::TmEdit => {
+                            if let Some(&unit) = Unit::ALL.get(ht.arg as usize) {
+                                edit_duration(unit, ht.r);
+                            }
                         }
-                        H::TmEdit => edit_duration(ht.r),
                         H::TmName => edit_timer_name(ht.arg, ht.r),
                         H::TmSound => timer_sound_menu(ht.arg, ht.r),
                         H::TmStart => {
-                            if !a.tm_invalid {
+                            if a.tm_selected.is_none() && a.tm_invalid.is_none() && a.tm_preset.seconds != 0 {
                                 start_timer(a.tm_preset.clone());
                             }
                         }
@@ -1332,7 +1451,12 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                                 item.toggle(tick64());
                             }
                         }
-                        H::TmCancel => a.timers.retain(|item| item.id != ht.arg),
+                        H::TmCancel => {
+                            a.timers.retain(|item| item.id != ht.arg);
+                            if a.tm_selected == Some(ht.arg) {
+                                show_timer(a.timers.first().map(|item| item.id));
+                            }
+                        }
                         H::TmRepeat => {
                             if let Some(i) = a.timers.iter().position(|item| item.id == ht.arg && item.state == TimerState::Finished) {
                                 let item = a.timers.remove(i);
@@ -1344,6 +1468,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                                 start_timer(preset);
                             }
                         }
+                        H::TmFocus => show_timer(Some(ht.arg)),
                     }
                     invalidate();
                     return LRESULT(0);
@@ -1442,7 +1567,8 @@ fn main() {
         f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None),     // CARD
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, C, None),     // CARDSUB
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
-        f(26.0, DWRITE_FONT_WEIGHT_MEDIUM, C, Some(&disp)), // TIMER_INPUT
+        f(30.0, DWRITE_FONT_WEIGHT_MEDIUM, C, Some(&disp)), // TIMER_INPUT
+        f(41.0, DWRITE_FONT_WEIGHT_LIGHT, C, Some(&disp)),  // TIMER_DIAL
     ];
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
