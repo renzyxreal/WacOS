@@ -723,9 +723,8 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
         let th = DwmRegisterThumbnail(cap, h).ok()?;
         c().cap_th = th;
         if let Ok(sz) = DwmQueryThumbnailSourceSize(th) {
-            let ins = st.a.inset;
-            if sz.cx > 2 * ins && sz.cy > 2 * ins {
-                st.a.src = RECT { left: ins, top: if st.a.maxed { ins } else { 0 }, right: sz.cx - ins, bottom: sz.cy - ins };
+            if let Some(r) = fonte_da_miniatura(sz) {
+                st.a.src = r;
             }
         }
         // Proton VPN (10/12): já minimizada, a borda invisível é um palpite (7 px). Janelas sem ela (WinUI 3 com barra
@@ -747,12 +746,19 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
         // a miniatura crua nunca aparece: de uma janela já minimizada ela vem com margem transparente e sem o canto do
         // tema (o canto ficava quadrado no começo do gênio, gravado em 10/12). Quem cobre o começo é a foto já tratada
         // (mostra_foto, logo abaixo)
-        let cloak: i32 = 1;
+        // Exceção (issue #414): com a animação do Windows desligada (o gênio desliga), o Windows não pergunta
+        // HSHELL_GETMINRECT; o gênio começa pelo EVENT_SYSTEM_MINIMIZESTART, com a janela já saindo da tela. A foto leva
+        // 30-60 ms e nesse meio-tempo não havia nada no lugar (a janela "piscava", 2-3 quadros gravados a 60 Hz). Já
+        // minimizada, a miniatura crua fica à mostra até a foto cobrir (1-2 quadros, com o canto abaixo), em vez de sumir
+        let cloak: i32 = if show && IsIconic(h).as_bool() { 0 } else { 1 };
         let _ = DwmSetWindowAttribute(cap, DWMWA_CLOAK, &cloak as *const _ as *const _, 4);
         // cantos arredondados também na foto (sem isto os cantos "ficavam pontudos" no começo do gênio: issue #28)
         let corner: u32 = if st.a.maxed && !crate::ampliar::canto_na_maximizada() { 1 } else { 2 };
         let _ = DwmSetWindowAttribute(cap, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
-        let _ = SetWindowPos(cap, HWND_TOPMOST, st.a.win.left, st.a.win.top, w_, hh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // com `medir` a miniatura inteira inclui a borda invisível: a janela de captura vai para a esquerda/cima dessa
+        // borda (o palpite `antes`), para a miniatura à mostra bater com a janela de verdade (o PrintWindow não muda)
+        let (dx, dy) = (antes.left - st.a.src.left, antes.top - st.a.src.top);
+        let _ = SetWindowPos(cap, HWND_TOPMOST, st.a.win.left - dx, st.a.win.top - dy, w_, hh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let tp = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
             rcSource: st.a.src,
@@ -1411,6 +1417,20 @@ fn window_area(h: HWND) -> Option<(RECT, RECT)> {
         (vis.right > vis.left && vis.bottom > vis.top).then_some((vis, src))
     }
 }
+/// a parte visível dentro da miniatura de tamanho `sz` (tira a borda invisível `inset`). Maximizada: no Windows 11
+/// (build 26300; Edge e uma janela Win32 medidos) o DwmQueryThumbnailSourceSize dá só a área visível (1920x1047), mas a
+/// origem da fonte continua no canto da janela inteira (com a borda). `sz - inset` cortava conteúdo à direita e embaixo e
+/// a foto saía esticada (pulava na troca janela -> foto -> funil, issue #414). Começo na borda e o tamanho visível vale
+/// nos dois casos (com ou sem a borda no tamanho informado)
+fn fonte_da_miniatura(sz: SIZE) -> Option<RECT> {
+    let st = s();
+    let ins = st.a.inset;
+    if st.a.maxed {
+        let (vw, vh) = (st.a.win.right - st.a.win.left, st.a.win.bottom - st.a.win.top);
+        return (vw > 0 && vh > 0).then(|| RECT { left: ins, top: ins, right: ins + vw, bottom: ins + vh });
+    }
+    (sz.cx > 2 * ins && sz.cy > 2 * ins).then(|| RECT { left: ins, top: 0, right: sz.cx - ins, bottom: sz.cy - ins })
+}
 fn thumb_props(src: RECT, dst: RECT) -> DWM_THUMBNAIL_PROPERTIES {
     DWM_THUMBNAIL_PROPERTIES {
         dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
@@ -1537,9 +1557,8 @@ fn start(h: HWND, slot: RECT, restore: bool) {
         if let Some(&t0) = st.a.strips.first().filter(|t| **t != 0) {
             // o tamanho de verdade da miniatura manda no recorte
             if let Ok(sz) = DwmQueryThumbnailSourceSize(t0) {
-                let ins = st.a.inset;
-                if sz.cx > 2 * ins && sz.cy > 2 * ins {
-                    st.a.src = RECT { left: ins, top: if st.a.maxed { ins } else { 0 }, right: sz.cx - ins, bottom: sz.cy - ins };
+                if let Some(r) = fonte_da_miniatura(sz) {
+                    st.a.src = r;
                 }
             }
         }
