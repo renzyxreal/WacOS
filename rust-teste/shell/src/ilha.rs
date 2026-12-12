@@ -500,6 +500,8 @@ struct S {
     self_copy: bool,
     shelf: Vec<String>,
     shelf_icons: HashMap<String, Option<ID2D1Bitmap>>,
+    /// a geração do dispositivo da interface (ui::gpu_geracao) em que art e shelf_icons foram feitos
+    ger_ui: u32,
     st: Stats,
     last_idle: u64,
     last_kern: u64,
@@ -605,6 +607,7 @@ fn s() -> &'static mut S {
         self_copy: false,
         shelf: Vec::new(),
         shelf_icons: HashMap::new(),
+        ger_ui: 0,
         st: Stats::default(),
         last_idle: 0,
         last_kern: 0,
@@ -6961,6 +6964,15 @@ fn paint() {
         st.s.foto_pos = fp;
     }
     let Some(dc) = ui::gpu_begin(&mut st.s, (wmax() * k).round() as i32, (hmax() * k).round() as i32, k) else { return };
+    // dispositivo da interface recriado (driver reiniciado, jogo, troca de placa): a capa do álbum e os ícones da
+    // prateleira eram do dispositivo morto, e todo EndDraw falhava com 88990015 (recurso de outro dispositivo)
+    let ger = ui::gpu_geracao();
+    if st.ger_ui != ger {
+        st.ger_ui = ger;
+        st.art_gen_ui = u32::MAX;
+        st.art = None;
+        st.shelf_icons.clear();
+    }
     if st.m.art_gen != st.art_gen_ui {
         st.art_gen_ui = st.m.art_gen;
         st.art = if st.m.art.is_empty() { None } else { ui::bitmap(&dc.cast().unwrap(), st.m.aw, st.m.ah, &st.m.art) };

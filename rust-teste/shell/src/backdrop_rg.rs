@@ -267,6 +267,72 @@ pub mod rg {
             set_active(false); // fecha todas as capturas; o reload abre de novo
         }
     }
+    /// O erro é de dispositivo gráfico caído: D2DERR_RECREATE_TARGET (8899000C), DXGI_ERROR_DEVICE_REMOVED (887A0005),
+    /// DXGI_ERROR_DEVICE_RESET (887A0007)
+    pub fn dispositivo_caido(code: u32) -> bool {
+        matches!(code, 0x8899_000C | 0x887A_0005 | 0x887A_0007)
+    }
+    /// a montagem falhou com o dispositivo caído (o código do erro); o poll refaz o dispositivo quando ela termina
+    static CAIU: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    fn perdido(r: &Rg) -> bool {
+        r.d3d.as_ref().map(|d| unsafe { d.GetDeviceRemovedReason() }.is_err()).unwrap_or(false)
+    }
+    /// O dispositivo do vidro real caiu (driver reiniciado depois de um jogo, troca de placa num notebook híbrido ao
+    /// ligar/desligar da tomada, TDR). Antes: o dispositivo só era criado uma vez, todo EndDraw da montagem falhava com
+    /// 8899000C, nenhuma janela era capturada e as peças (widgets, Dock, barra) ficavam com o último fundo desenhado,
+    /// manchado, até reiniciar o Shell. Aqui: desliga o vidro real, joga fora tudo o que era do dispositivo morto
+    /// (texturas, D2D, as capturas, as superfícies das peças) e liga de novo, o que recria tudo num dispositivo vivo.
+    /// No máximo uma vez a cada 2 s; se o dispositivo novo também não sobe, fica o vidro fosco até o próximo
+    /// backdrop::reload (Ajustes, modo leve, modo jogo) tentar de novo.
+    fn recriar_dispositivo(code: u32) {
+        static ULTIMA: AtomicU64 = AtomicU64::new(0);
+        let agora = tick64();
+        let antes = ULTIMA.load(Ordering::Relaxed);
+        if antes != 0 && agora.wrapping_sub(antes) < 2000 {
+            return;
+        }
+        ULTIMA.store(agora, Ordering::Relaxed);
+        let r = rg();
+        let motivo = r.d3d.as_ref().and_then(|d| unsafe { d.GetDeviceRemovedReason() }.err()).map(|e| e.code().0 as u32).unwrap_or(0);
+        log!("vidro real: dispositivo gráfico caído ({code:08X}, motivo {motivo:08X}); recriando");
+        let estava = r.active;
+        set_active(false); // fecha as capturas (os pools são do dispositivo morto) e as peças voltam ao fosco
+        gpu::reiniciar();
+        r.ok = false;
+        r.tried = false;
+        r.d3d = None;
+        r.ctx = None;
+        r.util = None;
+        r.gfx = None;
+        r.tex = None;
+        r.screen = None;
+        r.target = None;
+        r.noise = None;
+        r.maps.clear();
+        r.specs.clear();
+        r.fx.clear();
+        r.fx_dc = None;
+        r.papel = None;
+        r.papel_key = 0;
+        r.cap_failed.clear();
+        *WDEV.lock().unwrap() = None;
+        for e in st().entries.values_mut() {
+            // feitas no CompositionGraphicsDevice do D2D morto
+            e.surf = None;
+            e.surf_brush = None;
+            e.surf_w = 0;
+            e.surf_h = 0;
+            e.rg_gen = 0;
+        }
+        if estava {
+            set_active(true); // init() refaz o dispositivo; as peças passam para o vidro novo
+            if r.active {
+                ALL_DIRTY.store(true, Ordering::SeqCst);
+                CAP_DIRTY.store(true, Ordering::SeqCst);
+                post_frame(0);
+            }
+        }
+    }
     /// issue #522: logo depois de ligar o PC a captura às vezes ainda não responde, o vidro real desistia para a sessão
     /// inteira e ficava o fosco. Agora desiste por um tempo e tenta de novo (20, 40 e 60 s; depois fica o fosco)
     fn desistir(r: &mut Rg) {
@@ -437,6 +503,11 @@ pub mod rg {
         }
         if m == WM_TIMER && w.0 == T_RG {
             if r.busy {
+                return LRESULT(0);
+            }
+            // o dispositivo caiu sem nenhuma montagem para falhar (mesa parada): confere 4x por segundo
+            if r.active && perdido(r) {
+                recriar_dispositivo(0);
                 return LRESULT(0);
             }
             // rede de segurança: janelas que se moveram sem aviso; janelas novas do Shell
@@ -1160,9 +1231,14 @@ pub mod rg {
                 desistir(r);
             }
         }
+        let code = hr.as_ref().err().map(|e| e.code().0 as u32).unwrap_or(0);
+        if dispositivo_caido(code) || (code != 0 && perdido(r)) {
+            CAIU.store(code, Ordering::SeqCst); // refeito no fim do poll, fora da montagem
+            return;
+        }
         if r.caps.len() as i64 != r.last_n || hr.is_err() {
             r.last_n = r.caps.len() as i64;
-            log!("vidro real: fundo com {} janelas ({keep} com quadro, desenho {:08X})", r.last_n, hr.err().map(|e| e.code().0 as u32).unwrap_or(0));
+            log!("vidro real: fundo com {} janelas ({keep} com quadro, desenho {code:08X})", r.last_n);
         }
     }
 
@@ -1332,6 +1408,10 @@ pub mod rg {
             }
         }
         r.busy = false;
+        let caiu = CAIU.swap(0, Ordering::SeqCst);
+        if caiu != 0 {
+            recriar_dispositivo(caiu);
+        }
     }
 
     fn init() -> bool {
@@ -1393,13 +1473,17 @@ pub mod rg {
                 let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
                 let urt: ID2D1RenderTarget = util.cast()?;
                 r.noise = unsafe { urt.CreateBitmap(D2D_SIZE_U { width: N, height: N }, Some(px.as_ptr() as *const _), N * 4, &bp).ok() };
-                unsafe {
-                    let inst = GetModuleHandleW(None)?;
-                    let wc = WNDCLASSW { lpfnWndProc: Some(msg_proc), hInstance: inst.into(), lpszClassName: w!("ShellVidroMsg"), ..Default::default() };
-                    RegisterClassW(&wc);
-                    // janela comum escondida (não "só de mensagem"): a Captura de Tela acha ela com FindWindow
-                    r.msg_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("ShellVidroMsg"), w!("ShellVidroMsg"), WS_POPUP, 0, 0, 0, 0, None, None, inst, None)?;
-                    MSG_WND.store(r.msg_wnd.0 as isize, Ordering::Relaxed);
+                // a janela de mensagens fica de uma vez para outra: depois de uma queda do dispositivo só a parte da GPU
+                // é refeita (recriar_dispositivo)
+                if r.msg_wnd.0.is_null() {
+                    unsafe {
+                        let inst = GetModuleHandleW(None)?;
+                        let wc = WNDCLASSW { lpfnWndProc: Some(msg_proc), hInstance: inst.into(), lpszClassName: w!("ShellVidroMsg"), ..Default::default() };
+                        RegisterClassW(&wc);
+                        // janela comum escondida (não "só de mensagem"): a Captura de Tela acha ela com FindWindow
+                        r.msg_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("ShellVidroMsg"), w!("ShellVidroMsg"), WS_POPUP, 0, 0, 0, 0, None, None, inst, None)?;
+                        MSG_WND.store(r.msg_wnd.0 as isize, Ordering::Relaxed);
+                    }
                 }
                 r.ctx = Some(unsafe { d3d.GetImmediateContext()? });
                 r.d3d = Some(d3d);

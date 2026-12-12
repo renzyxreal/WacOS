@@ -195,6 +195,8 @@ struct Entry {
     content_surf: Option<CompositionDrawingSurface>,
     content_w: i32,
     content_h: i32,
+    /// a geração do dispositivo da interface (ui::gpu_geracao) em que content_surf foi feita
+    content_ger: u32,
     /// vidro real: a superfície desenhada com o fundo capturado (rg::use_)
     real: bool,
     /// issue #538: queria o vidro real, mas está noutro monitor (a montagem é só do principal): fica o fosco até voltar
@@ -215,10 +217,12 @@ struct Estado {
     frost_ok: i32,
     leve_fosco: bool,
     content_gfx: Option<CompositionGraphicsDevice>,
+    /// a geração do dispositivo da interface (ui::gpu_geracao) em que content_gfx foi feito
+    content_ger: u32,
 }
 static ST: Global<Option<Estado>> = Global::new(None);
 fn st() -> &'static mut Estado {
-    ST.get().get_or_insert_with(|| Estado { dq: None, comp: None, entries: HashMap::new(), frost_fx: Vec::new(), frost_ok: -1, leve_fosco: false, content_gfx: None })
+    ST.get().get_or_insert_with(|| Estado { dq: None, comp: None, entries: HashMap::new(), frost_fx: Vec::new(), frost_ok: -1, leve_fosco: false, content_gfx: None, content_ger: 0 })
 }
 fn ucol(r: f32, g: f32, b: f32, a: f32) -> Color {
     let c8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -717,6 +721,7 @@ pub fn attach(h: HWND) -> bool {
             content_surf: None,
             content_w: 0,
             content_h: 0,
+            content_ger: 0,
             real: false,
             real_fora: false,
             surf: None,
@@ -750,6 +755,20 @@ pub fn content_begin(h: HWND, wpx: i32, hpx: i32, scale: f32) -> Option<ID2D1Dev
     let comp = st().comp.clone()?;
     if wpx < 1 || hpx < 1 {
         return None;
+    }
+    // Dispositivo da interface recriado (driver reiniciado depois de um jogo, troca de placa: ui::gpu_recria): o
+    // content_gfx e as superfícies feitas nele eram do dispositivo morto e todo BeginDraw falhava com 887A0005 até
+    // reiniciar o Shell (os widgets ficavam com o último desenho, manchado). Refaz no dispositivo novo
+    let ger = ui::gpu_geracao();
+    if st().content_ger != ger {
+        st().content_gfx = None;
+        st().content_ger = ger;
+    }
+    if e.content_ger != ger {
+        e.content_surf = None;
+        e.content_w = 0;
+        e.content_h = 0;
+        e.content_ger = ger;
     }
     let r = (|| -> Result<ID2D1DeviceContext> {
         if st().content_gfx.is_none() {
@@ -798,7 +817,21 @@ pub fn content_begin(h: HWND, wpx: i32, hpx: i32, scale: f32) -> Option<ID2D1Dev
     match r {
         Ok(dc) => Some(dc),
         Err(x) => {
-            log!("vidro: conteúdo junto indisponível ({:08X} {})", x.code().0 as u32, x.message());
+            let code = x.code().0 as u32;
+            if rg::dispositivo_caido(code) {
+                // a superfície e o dispositivo dela são jogados fora: o próximo desenho refaz pelo ui::gpu(), que a
+                // interface recria quando o EndDraw dela falhar. Anotado uma vez por queda, não a cada quadro
+                let anotar = st().content_gfx.is_some();
+                st().content_gfx = None;
+                e.content_surf = None;
+                e.content_w = 0;
+                e.content_h = 0;
+                if anotar {
+                    log!("vidro: conteúdo junto com o dispositivo gráfico caído ({code:08X} {}); refazendo", x.message());
+                }
+                return None;
+            }
+            log!("vidro: conteúdo junto indisponível ({:08X} {})", code, x.message());
             None
         }
     }
