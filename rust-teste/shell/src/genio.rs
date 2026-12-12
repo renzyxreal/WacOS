@@ -25,7 +25,7 @@ use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Accessibility::*;
-use comum::windows::Win32::UI::HiDpi::GetDpiForWindow;
+use comum::windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
@@ -722,10 +722,13 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
     unsafe {
         let th = DwmRegisterThumbnail(cap, h).ok()?;
         c().cap_th = th;
-        if let Ok(sz) = DwmQueryThumbnailSourceSize(th) {
+        // issue #352: maximizada, o tamanho da miniatura já vem sem a borda, mas o recorte conta a partir da janela com ela.
+        // Tirar a borda de novo deixava a foto menor, esticada até a área de trabalho, e no fim do gênio o conteúdo pulava
+        // até 18 px. O recorte do window_area já é o certo para ela
+        if let (false, Ok(sz)) = (st.a.maxed, DwmQueryThumbnailSourceSize(th)) {
             let ins = st.a.inset;
             if sz.cx > 2 * ins && sz.cy > 2 * ins {
-                st.a.src = RECT { left: ins, top: if st.a.maxed { ins } else { 0 }, right: sz.cx - ins, bottom: sz.cy - ins };
+                st.a.src = RECT { left: ins, top: 0, right: sz.cx - ins, bottom: sz.cy - ins };
             }
         }
         // Proton VPN (10/12): já minimizada, a borda invisível é um palpite (7 px). Janelas sem ela (WinUI 3 com barra
@@ -1371,7 +1374,8 @@ fn window_area(h: HWND) -> Option<(RECT, RECT)> {
         let border = if maxed { 0 } else { muldiv(7, dpi, 96) }; // a borda invisível das janelas normais
         let mut vis = if maxed { mi.rcWork } else { RECT { left: full.left + border, top: full.top, right: full.right - border, bottom: full.bottom - border } };
         // a miniatura tem o tamanho da janela inteira: a fonte é a parte visível dela
-        let m8 = muldiv(8, dpi, 96);
+        // a borda de verdade da maximizada: os 8 pt fixos davam 10 px em 125%, e o Windows usa 9
+        let m8 = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
         let fw = if maxed { mi.rcWork.right - mi.rcWork.left + 2 * m8 } else { full.right - full.left };
         let fh = if maxed { mi.rcWork.bottom - mi.rcWork.top + 2 * m8 } else { full.bottom - full.top };
         let mut inset = if maxed { m8 } else { border };
@@ -1536,10 +1540,10 @@ fn start(h: HWND, slot: RECT, restore: bool) {
         }
         if let Some(&t0) = st.a.strips.first().filter(|t| **t != 0) {
             // o tamanho de verdade da miniatura manda no recorte
-            if let Ok(sz) = DwmQueryThumbnailSourceSize(t0) {
+            if let (false, Ok(sz)) = (st.a.maxed, DwmQueryThumbnailSourceSize(t0)) {
                 let ins = st.a.inset;
                 if sz.cx > 2 * ins && sz.cy > 2 * ins {
-                    st.a.src = RECT { left: ins, top: if st.a.maxed { ins } else { 0 }, right: sz.cx - ins, bottom: sz.cy - ins };
+                    st.a.src = RECT { left: ins, top: 0, right: sz.cx - ins, bottom: sz.cy - ins };
                 }
             }
         }
