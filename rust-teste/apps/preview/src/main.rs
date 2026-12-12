@@ -1311,7 +1311,7 @@ fn paint() {
             a().btns[4].r = rf(cap.left + 72.0, 8.0, cap.left + 106.0, 44.0);
             bx = cap.left - 8.0;
             if pdf && a().pages.len() > 1 {
-                let sx = if xs > 0.0 { xs - 58.0 } else { 84.0 };
+                let sx = if xs > 0.0 { xs - 58.0 } else { comum::semaforo::faixa_esq() + 5.0 };
                 let r = rf(sx, 8.0, sx + 50.0, 44.0);
                 a().btns.push(Btn { glyph: 0xE8A0, id: B_SIDE, r });
                 glass(&rt, &br, dark, r);
@@ -1353,9 +1353,10 @@ fn paint() {
             if xs > 0.0 {
                 xs + 12.0
             } else if pdf && a().pages.len() > 1 {
-                146.0
+                // a faixa dos três botões (79) e, se houver, o botão da barra lateral (50) e as margens
+                comum::semaforo::faixa_esq() + 67.0
             } else {
-                96.0
+                comum::semaforo::faixa_esq() + 17.0
             }
         } else {
             16.0
@@ -1615,7 +1616,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             if !IsZoomed(h).as_bool() && p.y < (5.0 * s) as i32 {
                 return LRESULT(HTTOP as isize);
             }
-            if y >= TOOLH || x < 84.0 || a().btns.iter().any(|b| hit(&b.r, x, y)) {
+            if y >= TOOLH || x < comum::semaforo::faixa_esq() || a().btns.iter().any(|b| hit(&b.r, x, y)) {
                 return LRESULT(HTCLIENT as isize);
             }
             return LRESULT(HTCAPTION as isize);

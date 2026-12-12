@@ -131,6 +131,16 @@ pub fn luz_x(k: i32, largura: f32, x0: f32, passo: f32) -> f32 {
 pub fn faixa_botoes(x0: f32, passo: f32, raio: f32) -> f32 {
     x0 + 2.0 * passo + raio
 }
+/// largura (pt) que a barra do app deixa à esquerda para os três botões: 79, a faixa deles. Com semaforos_direita=1
+/// eles estão à direita e a faixa da esquerda não existe: o que a barra punha depois dela volta para a margem de sempre
+/// e o espaço não fica aberto (a WacOSWindow.dll só cobre a faixa quando os botões estão à esquerda).
+pub fn faixa_esq() -> f32 {
+    if direita() {
+        0.0
+    } else {
+        faixa_botoes(26.0, 23.0, 7.0)
+    }
+}
 
 fn c255(r: i32, g: i32, b: i32, a: f32) -> Cor {
     col(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)

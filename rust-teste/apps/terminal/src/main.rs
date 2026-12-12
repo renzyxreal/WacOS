@@ -1062,7 +1062,8 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
     let lit = active || a().hover_lights;
     for k in 0..3 {
         // padrão do projeto: 14 pt, 23 entre centros; barra fina: o primeiro em 19
-        let c = pt(19.0 + k as f32 * 23.0, TITLE_H / 2.0);
+        // semaforos_direita=1: os três botões vão para o canto direito, como os da DLL
+        let c = pt(semaforo::luz_x(k as i32, sw, 19.0, 23.0), TITLE_H / 2.0);
         br.SetColor(&if lit { fill[k] } else { col(0.30, 0.30, 0.31, 1.0) });
         rt.FillEllipse(&ell(c, 7.0, 7.0), &br);
         semaforo::gloss(rt, c, 7.0, &br);
@@ -1094,7 +1095,8 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
     }
     let folder = !a().scr.cwd.is_empty();
     let total = tw + if folder { 22.0 } else { 0.0 };
-    let mut tx = ((sw - total) / 2.0).max(84.0);
+    // a faixa dos três botões à esquerda (72) e 12 de margem; com semaforos_direita=1 a esquerda fica livre
+    let mut tx = ((sw - total) / 2.0).max(if semaforo::direita() { 12.0 } else { 84.0 });
     if folder {
         // pasta do Finder em miniatura
         let (fx, fy) = (tx, TITLE_H / 2.0 - 7.0);
@@ -1423,7 +1425,10 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
             }
         }
     }
-    if p.y as f32 / s < TITLE_H && p.x as f32 / s >= 84.0 {
+    // arrasta pela barra, fora da faixa dos três botões (à esquerda ou, com semaforos_direita=1, à direita)
+    let (bx, bxa) = (p.x as f32 / s, p.y as f32 / s);
+    let fora = if semaforo::direita() { bx < client().0 - 72.0 } else { bx >= 84.0 };
+    if bxa < TITLE_H && fora {
         return LRESULT(HTCAPTION as isize);
     }
     LRESULT(HTCLIENT as isize)
@@ -1643,7 +1648,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let (x, y) = (get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
                 if y < TITLE_H {
                     for k in 0..3 {
-                        if (x - (19.0 + k as f32 * 23.0)).abs() <= 9.0 && (y - TITLE_H / 2.0).abs() <= 9.0 {
+                        if (x - semaforo::luz_x(k as i32, client().0, 19.0, 23.0)).abs() <= 9.0 && (y - TITLE_H / 2.0).abs() <= 9.0 {
                             match k {
                                 0 => {
                                     let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1690,8 +1695,11 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let s = scale();
                 let (x, y) = (get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
-                let hl = y < TITLE_H && x < 84.0;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&x));
+                // a faixa dos três botões: à esquerda (84 pt) ou, com semaforos_direita=1, à direita
+                let cw = client().0;
+                let hl = y < TITLE_H && if semaforo::direita() { x > cw - 72.0 } else { x < 84.0 };
+                let g = semaforo::luz_x(2, cw, 19.0, 23.0);
+                ampliacao::verde(h, hl && (g - 7.0..g + 16.0).contains(&x));
                 if hl != a().hover_lights {
                     a().hover_lights = hl;
                     invalidate();

@@ -613,9 +613,11 @@ fn paint_golden() {
     }
     sky_fill(rf(0.0, 0.0, sz.width, sz.height), &sk, sz.height);
     if !side {
-        let tb = rf(84.0, 8.0, 120.0, 44.0);
+        // a faixa dos três botões (79 pt) só existe com eles à esquerda: com semaforos_direita=1 o botão volta à margem
+        let lx = comum::semaforo::faixa_esq() + 5.0;
+        let tb = rf(lx, 8.0, lx + 36.0, 44.0);
         fill(tb, rgb(255, 255, 255, 0.16), 18.0);
-        icon_sidebar(pt(102.0, 26.0), white);
+        icon_sidebar(pt(lx + 18.0, 26.0), white);
         bar_button(tb);
         hit(3, 0, tb);
     } else {
@@ -651,7 +653,7 @@ fn paint_golden() {
             text(&a().status.clone(), tf("small"), rf(12.0, sz.height - 30.0, sbg - 10.0, sz.height - 8.0), gray);
         }
     }
-    let add_x = if side { 297.0 } else { 146.0 };
+    let add_x = if side { 297.0 } else { comum::semaforo::faixa_esq() + 67.0 };
     let add = rf(add_x - 18.0, 8.0, add_x + 18.0, 44.0);
     fill(add, rgb(255, 255, 255, 0.16), 18.0);
     icon_plus(pt(add_x, 26.0), white, 7.0);

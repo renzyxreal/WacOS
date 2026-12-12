@@ -559,7 +559,8 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     pop_clip();
     fill(rf(x0, 0.0, sz.width, tb), if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) }, 0.0);
     fill(rf(x0, tb - 0.5, sz.width, tb), sep, 0.0);
-    let tx = x0 + if a().sb_hidden { 140.0 } else { 20.0 };
+    // semaforos_direita=1: sem a faixa dos três botões à esquerda (79 pt), o título sobe para perto da borda
+    let tx = x0 + if a().sb_hidden { comum::semaforo::faixa_esq() + 61.0 } else { 20.0 };
     text(&tr(NAMES[a().view as usize]), tf("titleg"), rf(tx, 10.0, tx + 300.0, 29.0), text_c);
     if let (Some(&f), Some(&l)) = (a().shown.first(), a().shown.last()) {
         let (t0, t1) = (a().all[f].time.min(a().all[l].time), a().all[f].time.max(a().all[l].time));
@@ -656,9 +657,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
             a().gh.push((1, v, r));
         }
     } else {
-        let tbtn = rf(90.0, cy - 18.0, 126.0, cy + 18.0);
+        let f = comum::semaforo::faixa_esq();
+        let tbtn = rf(f + 11.0, cy - 18.0, f + 47.0, cy + 18.0);
         glass_button(tbtn, dark, false);
-        icon_sidebar(pt(108.0, cy), text_c);
+        icon_sidebar(pt(f + 29.0, cy), text_c);
         a().gh.push((2, 0, tbtn));
         bar_button(tbtn);
     }

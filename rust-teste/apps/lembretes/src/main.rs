@@ -415,9 +415,11 @@ fn paint_golden() {
     }
     let w_ = sz.width;
     if a().hide_side {
-        let tg = rf(84.0, 8.0, 120.0, 44.0);
+        // a faixa dos três botões (79 pt) só existe com eles à esquerda: com semaforos_direita=1 o botão volta à margem
+        let lx = comum::semaforo::faixa_esq() + 5.0;
+        let tg = rf(lx, 8.0, lx + 36.0, 44.0);
         glass_button(tg, dark, false);
-        icon_sidebar(pt(102.0, 26.0), text_c);
+        icon_sidebar(pt(lx + 18.0, 26.0), text_c);
         hit(9, 0, tg);
         bar_button(tg);
     }

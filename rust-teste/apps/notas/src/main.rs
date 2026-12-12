@@ -333,7 +333,8 @@ fn editor_shown() -> bool {
 }
 fn tool_start() -> f32 {
     if a().side_hidden {
-        128.0
+        // sem a faixa dos três botões à esquerda (79 pt, semaforos_direita=1), a barra começa logo depois do botão
+        semaforo::faixa_esq() + 49.0
     } else {
         side_w()
     }
@@ -703,8 +704,9 @@ fn layout_buttons() {
     let ed_cur = note(editor::current());
     if a().quick {
         // Nota Rápida: bolinhas, Aa e lista de verificação; compartilhar à direita
-        put(B::Format, 112.0, "textformat", 34.0, 20.0, 13.0, false);
-        put(B::Check, 152.0, "checklist", 32.0, 17.0, 15.0, false);
+        let f = semaforo::faixa_esq();
+        put(B::Format, f + 33.0, "textformat", 34.0, 20.0, 13.0, false);
+        put(B::Check, f + 73.0, "checklist", 32.0, 17.0, 15.0, false);
         put(B::Share, cw - 26.0 - dir, "square.and.arrow.up", 32.0, 14.0, 17.0, false);
         let ed = ed_cur.is_some();
         for b in [B::Format, B::Check, B::Share] {
@@ -713,14 +715,14 @@ fn layout_buttons() {
         return;
     }
     let sh = a().side_hidden;
-    put(B::Sidebar, if sh { 104.0 } else { 108f32.min(side_w() - 22.0) }, "sidebar.left", 32.0, 18.0, 14.0, false);
+    put(B::Sidebar, if sh { semaforo::faixa_esq() + 25.0 } else { 108f32.min(side_w() - 22.0) }, "sidebar.left", 32.0, 18.0, 14.0, false);
     let gg = mac26();
     if gg {
         if !sh {
             round(B::Sidebar, side_w() - 26.0, "sidebar.left", 36.0, 18.0, 14.0);
             round(B::Folder, side_w() - 70.0, "folder.badge.plus", 36.0, 19.0, 14.0);
         } else {
-            round(B::Sidebar, 104.0, "sidebar.left", 36.0, 18.0, 14.0);
+            round(B::Sidebar, semaforo::faixa_esq() + 25.0, "sidebar.left", 36.0, 18.0, 14.0);
         }
     }
     let l0 = tool_start();

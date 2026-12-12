@@ -732,9 +732,11 @@ fn paint_golden() {
         mini_month(0.0, sz.height, dark, text_c);
     }
     let (cl, cr) = (x0, sz.width);
-    let mut plus_l = if a().side { cl + 6.0 } else { 84.0 };
+    // semaforos_direita=1: sem os três botões à esquerda, o botão da barra lateral e o + voltam para a margem de sempre
+    let esq = comum::semaforo::faixa_esq() + 5.0;
+    let mut plus_l = if a().side { cl + 6.0 } else { esq };
     if !a().side {
-        let sb = rf(84.0, 7.5, 121.0, 44.5);
+        let sb = rf(esq, 7.5, esq + 37.0, 44.5);
         glass_button(sb, dark, false);
         icon_sidebar(pt((sb.left + sb.right) / 2.0, 26.0), text_c);
         hit(5, 0, 0, sb);

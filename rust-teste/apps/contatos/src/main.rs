@@ -336,9 +336,12 @@ fn paint_golden() {
             text(&tr("Nenhum Contato"), tf!(center), rf(0.0, G_LIST, sbw, sz.height * 0.6), gray);
         }
     } else {
-        let sb = rf(114.0 - 18.5, 26.0 - 18.5, 114.0 + 18.5, 26.0 + 18.5);
+        // sem a barra lateral, o botão abre o canto: com os três botões à esquerda (faixa de 79 pt) ficava a 114; com
+        // semaforos_direita=1 a faixa não existe e ele volta para a margem de sempre
+        let sx = comum::semaforo::faixa_esq() + 35.0;
+        let sb = rf(sx - 18.5, 26.0 - 18.5, sx + 18.5, 26.0 + 18.5);
         glass_button(sb, true, false);
-        icon_sidebar(pt(114.0, 26.0), white);
+        icon_sidebar(pt(sx, 26.0), white);
         hit(8, 0, sb);
         bar_button(sb);
     }
