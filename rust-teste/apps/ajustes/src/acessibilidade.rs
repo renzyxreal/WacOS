@@ -693,6 +693,14 @@ fn keyboard() -> Page {
                 crate::accessibility_keyboard::open,
                 "",
             ),
+            button(
+                "Teclado de toque do Windows",
+                "Abrir",
+                || {
+                    comum::touch_keyboard::toggle();
+                },
+                "",
+            ),
             link(
                 "Abrir teclado virtual clássico do Windows…",
                 || launch("osk.exe", URI),
