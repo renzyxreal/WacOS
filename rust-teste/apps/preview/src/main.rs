@@ -1367,7 +1367,7 @@ fn paint() {
         if a().unified && a().foto.is_some() {
             // no --foto não há a WacOSWindow.dll: os três botões vão desenhados aqui, onde ela os poria
             for (k, c) in semaforo::pick([col(1.0, 0.373, 0.345, 1.0), col(0.996, 0.737, 0.180, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill).iter().enumerate() {
-                let ce = pt(26.0 + 23.0 * k as f32, 26.0);
+                let ce = pt(semaforo::luz_x(k as i32, wd, 26.0, 23.0), 26.0);
                 br.SetColor(c);
                 rt.FillEllipse(&ell(ce, 7.0, 7.0), &br);
             }
