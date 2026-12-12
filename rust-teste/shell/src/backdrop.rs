@@ -197,6 +197,8 @@ struct Entry {
     content_h: i32,
     /// vidro real: a superfície desenhada com o fundo capturado (rg::use_)
     real: bool,
+    /// #420: sem um primeiro quadro completo, mantém o fosco até fechar este menu.
+    menu_frost: bool,
     /// issue #538: queria o vidro real, mas está noutro monitor (a montagem é só do principal): fica o fosco até voltar
     real_fora: bool,
     surf: Option<CompositionDrawingSurface>,
@@ -413,7 +415,7 @@ fn apply(e: &mut Entry) -> Result<()> {
     build_liquid(e)?;
     set_liquid_visible(e, true)?;
     // vidro real (captura + refração) quando ligado; senão fica o fosco do make_frost
-    rg::use_(e, s.real);
+    rg::use_(e, s.real && !e.menu_frost);
     if !e.pieces.is_empty() {
         // várias peças: a tinta e o contorno são de cada peça (desenhados por quem pediu)
         e.tint_brush.SetColor(ucol(0.0, 0.0, 0.0, 0.0))?;
@@ -718,6 +720,7 @@ pub fn attach(h: HWND) -> bool {
             content_w: 0,
             content_h: 0,
             real: false,
+            menu_frost: false,
             real_fora: false,
             surf: None,
             surf_brush: None,
@@ -890,6 +893,15 @@ pub fn set(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor) {
         return;
     }
     let _ = apply(e);
+}
+/// Os dois tipos de menu recebem o fundo antes de aparecer. Não troca de material no meio da abertura.
+pub fn set_menu(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_frost: f32) {
+    if liquid() && real() && !rg::prepare_menu(h) {
+        if let Some(e) = entry(h) {
+            e.menu_frost = true;
+        }
+    }
+    set_pieces(h, w, hgt, pieces, tint, min_frost);
 }
 /// várias peças de vidro soltas numa janela só (módulos da Central): cada uma com a tinta; o contorno é de quem desenha
 pub fn set_pieces(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_frost: f32) {
