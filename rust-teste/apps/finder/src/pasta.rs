@@ -236,8 +236,14 @@ pub fn hit_light(p: Ponto) -> i32 {
     }).unwrap_or(-1)
 }
 pub fn over_lights_area(p: Ponto) -> bool {
-    let (a, b) = (light_center(0).x, light_center(2).x);
-    let (esq, dir) = (a.min(b), a.max(b));
+    // as três bolinhas: com semaforos_direita=1 o minimizar é o mais afastado da ponta, a dois passos dela, e
+    // ficava fora da faixa (só o fechar e o ampliar entravam): a faixa vai do centro mais à esquerda ao mais à direita
+    let (mut esq, mut dir) = (f32::INFINITY, f32::NEG_INFINITY);
+    for k in 0..3 {
+        let x = light_center(k).x;
+        esq = esq.min(x);
+        dir = dir.max(x);
+    }
     let esq = if semaforo::direita() { esq - 13.0 } else { 5.0 };
     p.x >= esq && p.x < dir + 15.0 && (p.y - light_center(0).y).abs() <= 10.0
 }
