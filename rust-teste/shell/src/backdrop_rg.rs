@@ -738,11 +738,101 @@ pub mod rg {
             c.3
         }
     }
+    // Só durante a montagem síncrona do menu. As outras janelas escondidas continuam fora da captura.
+    struct MenuFrame {
+        area: RECT,
+        missing: bool,
+        has_base: bool,
+        ready: bool,
+    }
+    impl MenuFrame {
+        fn new(wr: RECT, screen: RECT) -> Option<Self> {
+            // A peça ainda não existe: reserva também a margem máxima do desfoque e da refração.
+            let m = COMPOSE_MARGIN;
+            let padded = RECT { left: wr.left - m, top: wr.top - m, right: wr.right + m, bottom: wr.bottom + m };
+            Some(Self { area: inter(&padded, &screen)?, missing: false, has_base: false, ready: false })
+        }
+        fn missing_layer(&mut self, rect: RECT) {
+            self.missing |= inter(&self.area, &rect).is_some();
+        }
+        fn layer(&mut self, rect: RECT, width: i32, height: i32) {
+            if width != rect.right - rect.left || height != rect.bottom - rect.top {
+                self.missing_layer(rect); // a janela mudou de tamanho e o quadro ainda é o anterior
+            } else {
+                self.has_base |= inside(&self.area, &[rect]);
+            }
+        }
+        fn finish(&mut self, dirty: &[RECT], ok: bool) {
+            self.ready = ok && self.has_base && !self.missing && inside(&self.area, dirty);
+        }
+    }
+
+    pub(super) fn prepare_menu(h: HWND) -> bool {
+        if rg().busy {
+            return false;
+        }
+        conferir_tela();
+        if !no_monitor(h) {
+            return true; // use_ já escolhe o fosco nos outros monitores
+        }
+        let r = rg();
+        let wr = offset(win_rect(h), -r.mon.left, -r.mon.top);
+        let all = RECT { left: 0, top: 0, right: r.tex_w as i32, bottom: r.tex_h as i32 };
+        let Some(mut menu) = MenuFrame::new(wr, all) else { return false };
+        // Mesmo retângulo de um menu anterior não garante que a textura ainda esteja atual.
+        poll_with_menu(true, Some(&mut menu));
+        menu.ready
+    }
+
+    #[cfg(test)]
+    mod menu_tests {
+        use super::*;
+
+        const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        const POPUP: RECT = RECT { left: 40, top: 28, right: 320, bottom: 240 };
+
+        #[test]
+        fn first_frame_needs_the_clipped_blur_margin_and_a_successful_draw() {
+            let mut m = MenuFrame::new(POPUP, SCREEN).unwrap();
+            assert_eq!(m.area, RECT { left: 0, top: 0, right: 320 + COMPOSE_MARGIN, bottom: 240 + COMPOSE_MARGIN });
+            m.finish(&[SCREEN], true);
+            assert!(!m.ready); // só a limpeza preta
+            m.has_base = true;
+            m.finish(&[POPUP], true);
+            assert!(!m.ready); // sem margem
+            m.finish(&[SCREEN], false);
+            assert!(!m.ready); // EndDraw falhou
+            m.finish(&[SCREEN], true);
+            assert!(m.ready);
+        }
+
+        #[test]
+        fn a_frame_from_before_a_resize_cannot_cover_the_new_window() {
+            let mut m = MenuFrame::new(POPUP, SCREEN).unwrap();
+            m.layer(SCREEN, 1920, 1080);
+            m.layer(POPUP, 160, 120);
+            m.finish(&[SCREEN], true);
+            assert!(!m.ready);
+        }
+
+        #[test]
+        fn only_missing_layers_behind_the_menu_or_its_margin_block_the_frame() {
+            let mut m = MenuFrame::new(POPUP, SCREEN).unwrap();
+            m.has_base = true;
+            m.missing_layer(RECT { left: 900, ..SCREEN });
+            m.finish(&[SCREEN], true);
+            assert!(m.ready);
+            m.missing_layer(RECT { left: POPUP.right, ..SCREEN });
+            m.finish(&[SCREEN], true);
+            assert!(!m.ready); // o papel de parede não substitui o quadro em falta
+        }
+    }
+
     /// Área do fundo que as peças usam (coordenadas da tela principal): cada janela de vidro mais a margem
-    fn glass_areas() -> Vec<RECT> {
+    fn glass_areas(menu: Option<&MenuFrame>) -> Vec<RECT> {
         let r_ = rg();
         let all = RECT { left: 0, top: 0, right: r_.tex_w as i32, bottom: r_.tex_h as i32 };
-        let mut v: Vec<RECT> = Vec::new();
+        let mut v: Vec<RECT> = menu.into_iter().map(|m| m.area).collect();
         for e in st().entries.values() {
             if !e.real || !unsafe { IsWindowVisible(e.hwnd).as_bool() } || covered_by_fullscreen(e.hwnd) {
                 continue;
@@ -773,7 +863,7 @@ pub mod rg {
 
     /// Quais janelas estão na tela agora (de cima para baixo, as 10 primeiras, mesmo cobertas), não só as que estão
     /// atrás das peças; capturas novas abrem numa thread
-    fn refresh_windows() {
+    fn refresh_windows(mut menu: Option<&mut MenuFrame>) {
         let r = rg();
         {
             // sem captura nenhuma por 3 s: também desiste (com o papel de parede por baixo, espera um app de verdade recusar)
@@ -804,7 +894,7 @@ pub mod rg {
             }
         }
         let mut want: Vec<isize> = Vec::new();
-        let any_glass = st().entries.values().any(|e| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() });
+        let any_glass = menu.is_some() || st().entries.values().any(|e| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() });
         if any_glass {
             // As SEMPRE de cima ficam sempre (o Alt+Tab traz uma delas e o vidro já tem o quadro); das outras, só as que
             // aparecem atrás de alguma peça de vidro (não cobertas ali pelas janelas opacas de cima)
@@ -884,7 +974,7 @@ pub mod rg {
                 BOOL::from(!mesa) // a mesa é a última
             }
             unsafe {
-                let mut cx = Cx { out: Vec::new(), me: GetCurrentProcessId(), covered: CreateRectRgn(0, 0, 0, 0), tmp: CreateRectRgn(0, 0, 0, 0), after_mesa: false, areas: glass_areas(), mon: r.mon };
+                let mut cx = Cx { out: Vec::new(), me: GetCurrentProcessId(), covered: CreateRectRgn(0, 0, 0, 0), tmp: CreateRectRgn(0, 0, 0, 0), after_mesa: false, areas: glass_areas(menu.as_deref()), mon: r.mon };
                 let _ = EnumWindows(Some(cb), LPARAM(&mut cx as *mut _ as isize));
                 let _ = DeleteObject(cx.covered);
                 let _ = DeleteObject(cx.tmp);
@@ -904,6 +994,9 @@ pub mod rg {
                 }
             }
             let Some(c) = c else {
+                if let Some(m) = &mut menu {
+                    m.missing_layer(offset(bounds(HWND(*h as *mut _)), -r.mon.left, -r.mon.top));
+                }
                 let failed_recently = r.cap_failed.get(h).is_some_and(|t| tick().wrapping_sub(*t) < 5000);
                 if !failed_recently && !r.pending.contains(h) {
                     r.pending.push(*h);
@@ -1047,12 +1140,12 @@ pub mod rg {
             CAP_DIRTY.store(true, Ordering::SeqCst);
         }
     }
-    fn compose() {
+    fn compose(mut menu: Option<&mut MenuFrame>) {
         conferir_tela();
         MONTAGEM.fetch_add(1, Ordering::SeqCst);
         let r = rg();
         let (Some(target), Some(util)) = (r.target.clone(), r.util.clone()) else { return };
-        let areas = glass_areas();
+        let areas = glass_areas(menu.as_deref());
         r.composed = areas.clone();
         *AREAS_SNAP.lock().unwrap() = areas.clone();
         let mon = r.mon;
@@ -1065,7 +1158,7 @@ pub mod rg {
             return;
         }
         let toca = |c: &WinCap, area: &RECT| inter(&offset(bounds(c.hwnd()), -mon.left, -mon.top), area).is_some();
-        if !ALL_DIRTY.load(Ordering::SeqCst) {
+        if menu.is_none() && !ALL_DIRTY.load(Ordering::SeqCst) {
             // só quadros novos de janelas longe das peças: nada a montar
             let any = r.caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && areas.iter().any(|a| toca(c, a)));
             if !any {
@@ -1087,7 +1180,8 @@ pub mod rg {
             util.BeginDraw();
             util.SetTransform(&mat::ident());
             for area in &areas {
-                if !all && !caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && toca(c, area)) {
+                let mut frame_check = menu.as_deref_mut().filter(|m| inside(&m.area, &[*area]));
+                if !all && frame_check.is_none() && !caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && toca(c, area)) {
                     continue; // só quadro novo: esta área só se alguma janela atrás dela mudou
                 }
                 r.last_dirty.push(*area);
@@ -1095,11 +1189,21 @@ pub mod rg {
                 util.Clear(Some(&col(0.0, 0.0, 0.0, 1.0)));
                 if let Some(p) = &r.papel {
                     let sz = p.GetPixelSize();
+                    if let Some(m) = &mut frame_check {
+                        let left = r.papel_tela.left - mon.left;
+                        let top = r.papel_tela.top - mon.top;
+                        m.has_base = inside(&m.area, &[RECT { left, top, right: left + sz.width as i32, bottom: top + sz.height as i32 }]);
+                    }
                     let (x, y) = ((r.papel_tela.left - mon.left) as f32, (r.papel_tela.top - mon.top) as f32);
                     util.DrawBitmap(p, Some(&rf(x, y, x + sz.width as f32, y + sz.height as f32)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
                 }
                 for (i, c) in caps.iter().enumerate() {
-                    let Some(frame) = locks[i].frame.as_ref() else { continue };
+                    let Some(frame) = locks[i].frame.as_ref() else {
+                        if let Some(m) = &mut frame_check {
+                            m.missing_layer(offset(bounds(c.hwnd()), -mon.left, -mon.top));
+                        }
+                        continue;
+                    };
                     if !toca(c, area) {
                         *c.rect.lock().unwrap() = win_rect(c.hwnd()); // janela fora da área das peças
                         continue;
@@ -1130,11 +1234,18 @@ pub mod rg {
                         let at = if cs.Width != wr.right - wr.left || cs.Height != wr.bottom - wr.top { bounds(c.hwnd()) } else { wr };
                         let (x, y) = ((at.left - mon.left) as f32, (at.top - mon.top) as f32);
                         util.DrawBitmap(&bmp, Some(&rf(x, y, x + cs.Width as f32, y + cs.Height as f32)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&rf(0.0, 0.0, cs.Width as f32, cs.Height as f32)), None);
+                        if let Some(m) = &mut frame_check {
+                            m.layer(offset(at, -mon.left, -mon.top), cs.Width, cs.Height);
+                        }
                         keep += 1;
                         *c.rect.lock().unwrap() = wr;
                         Ok(())
                     })();
-                    let _ = res;
+                    if res.is_err() {
+                        if let Some(m) = &mut frame_check {
+                            m.missing_layer(offset(bounds(c.hwnd()), -mon.left, -mon.top));
+                        }
+                    }
                 }
                 util.PopAxisAlignedClip();
             }
@@ -1146,6 +1257,9 @@ pub mod rg {
             hr
         };
         drop(locks);
+        if let Some(m) = menu {
+            m.finish(&r.last_dirty, hr.is_ok());
+        }
         {
             // nenhuma janela entregou quadro (captura recusada: VM, área remota, política): o fundo ficaria PRETO. Depois
             // de 3 s assim, o vidro real desiste e volta o fosco (só se a captura NUNCA funcionou)
@@ -1245,6 +1359,9 @@ pub mod rg {
 
     /// refresh: relê a lista de janelas (só quando algo abriu/fechou/mexeu)
     fn poll(refresh: bool) {
+        poll_with_menu(refresh, None);
+    }
+    fn poll_with_menu(refresh: bool, mut menu: Option<&mut MenuFrame>) {
         let r = rg();
         if !r.hooks {
             r.hooks = true;
@@ -1261,14 +1378,14 @@ pub mod rg {
         r.busy = true;
         let t0 = crate::anim::now();
         if refresh {
-            refresh_windows();
+            refresh_windows(menu.as_deref_mut());
         }
         // uma peça apareceu ou cresceu para fora da área montada
-        if glass_areas().iter().any(|a| !inside(a, &r.composed)) {
+        if glass_areas(menu.as_deref()).iter().any(|a| !inside(a, &r.composed)) {
             CAP_DIRTY.store(true, Ordering::SeqCst);
             ALL_DIRTY.store(true, Ordering::SeqCst);
         }
-        let mut go = CAP_DIRTY.swap(false, Ordering::SeqCst);
+        let mut go = CAP_DIRTY.swap(false, Ordering::SeqCst) || menu.is_some();
         let so_papel = !go && POLL_SO_PAPEL.load(Ordering::SeqCst);
         let limitado = !so_papel && LIMITADO.load(Ordering::Relaxed);
         let lim = if so_papel { papel_gap() - 1.0 } else if limitado { LIM_GAP - 1.0 } else { 15.0 };
@@ -1287,7 +1404,7 @@ pub mod rg {
             FRAME_DIRTY.store(false, Ordering::SeqCst);
             r.last_frame_compose = crate::anim::now();
             ST_COMPOSES.fetch_add(1, Ordering::Relaxed);
-            crate::ui::diag::trecho("vidro real: montagem", compose);
+            crate::ui::diag::trecho("vidro real: montagem", || compose(menu));
             let mon = r.mon;
             let dirty = r.last_dirty.clone();
             let ks: Vec<isize> = st().entries.iter().filter(|(_, e)| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() }).map(|(k, _)| *k).collect();
