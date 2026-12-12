@@ -2071,13 +2071,40 @@ fn launch_now(mut a: App, args: &str) {
     }
     log!("dock: abrindo {}", a.name);
 }
+/// h (ou uma janela dela, como um diálogo) é a da frente
+fn na_frente(h: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        !fg.0.is_null() && (fg == h || GetAncestor(fg, GA_ROOTOWNER) == h)
+    }
+}
+/// Traz h para a frente. O SetForegroundWindow às vezes volta "certo" e a janela continua atrás (outra janela na
+/// frente, por cima dela: clicar no ícone do Dock de um app aberto atrás do Finder não fazia nada, só ocultando tudo
+/// antes). Agora confere: o truque do Alt, e se o Windows ainda recusar, a fila de entrada junto com a do app da
+/// frente (o mesmo do alertas.rs). O que sobrar é anotado no registro.
 fn force_foreground(h: HWND) {
     unsafe {
-        if SetForegroundWindow(h).as_bool() {
+        if SetForegroundWindow(h).as_bool() && na_frente(h) {
             return;
         }
         shell::libera_frente();
+        if SetForegroundWindow(h).as_bool() && na_frente(h) {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let ft = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let junto = ft != 0 && ft != me && AttachThreadInput(me, ft, true).as_bool();
+        let _ = BringWindowToTop(h);
         let _ = SetForegroundWindow(h);
+        if junto {
+            let _ = AttachThreadInput(me, ft, false);
+        }
+        if !na_frente(h) {
+            let atual = GetForegroundWindow();
+            let c = if atual.0.is_null() { "-".into() } else { shell::class_name(atual) };
+            log!("frente: o Windows recusou trazer {} para a frente (continua: {c})", shell::class_name(h));
+        }
     }
 }
 /// janela oculta pelo Ocultar (minimizada por baixo, mas não aparece no Dock)
