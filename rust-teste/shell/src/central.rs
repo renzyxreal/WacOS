@@ -195,7 +195,7 @@ static CTLS: &[Ctl] = &[
     Ctl { id: "organizador", name: "Organizador Visual", cat: "Mesa e Finder", w: 1, h: 1, sym: "squares.leading.rectangle", fb: 0xE7C4 },
     Ctl { id: "espelhar", name: "Espelhar Tela", cat: "Tela e Brilho", w: 1, h: 1, sym: "rectangle.on.rectangle", fb: 0xEC15 },
     Ctl { id: "escuro", name: "Modo Escuro", cat: "Tela e Brilho", w: 1, h: 1, sym: "circle.lefthalf.filled", fb: 0xE793 },
-    Ctl { id: "captura", name: "Captura de Tela", cat: "Captura de Tela", w: 1, h: 1, sym: "camera.viewfinder", fb: 0xE722 },
+    Ctl { id: "captura", name: "Captura de Tela", cat: "Captura de Tela", w: 1, h: 1, sym: "camera.fill", fb: 0xE722 },
     Ctl { id: "foco", name: "Foco", cat: "Foco", w: 2, h: 1, sym: "moon.fill", fb: 0xE708 },
     Ctl { id: "tela", name: "Tela", cat: "Tela e Brilho", w: 4, h: 1, sym: "sun.max", fb: 0xE706 },
     Ctl { id: "som", name: "Som", cat: "Sons", w: 4, h: 1, sym: "speaker.wave.3.fill", fb: 0xE767 },
@@ -208,6 +208,7 @@ static CTLS: &[Ctl] = &[
     Ctl { id: "terminal", name: "Terminal", cat: "Utilitários", w: 1, h: 1, sym: "terminal", fb: 0xE756 },
     Ctl { id: "lupa", name: "Lupa", cat: "Acessibilidade", w: 1, h: 1, sym: "plus.magnifyingglass", fb: 0xE71E },
     Ctl { id: "teclado", name: "Teclado na Tela", cat: "Teclados", w: 1, h: 1, sym: "keyboard", fb: 0xE765 },
+    Ctl { id: "teclado_toque", name: "Teclado de Toque", cat: "Teclados", w: 1, h: 1, sym: "keyboard.fill", fb: 0xE765 },
     Ctl { id: "alarme", name: "Alarme", cat: "Relógio", w: 1, h: 1, sym: "alarm", fb: 0xEA8F },
     Ctl { id: "cronometro", name: "Cronômetro", cat: "Relógio", w: 1, h: 1, sym: "stopwatch", fb: 0xE916 },
     Ctl { id: "temporizador", name: "Temporizador", cat: "Relógio", w: 1, h: 1, sym: "timer", fb: 0xE823 },
@@ -1999,12 +2000,16 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     sym(dc, &br, "forward.fill", 0xE893, rf(med.right - 32.0, cy - 7.0, med.right - 12.0, cy + 7.0), ctl);
     hit(HitId::Play, rf(med.right - 64.0, med.top, med.right - 38.0, med.bottom));
     hit(HitId::Next, rf(med.right - 38.0, med.top, med.right, med.bottom));
-    // Editar controles
+    // Editar controles e Captura de Tela
     y += BLOCK + G;
     let ed = rf(M, y, M + EDIT, y + EDIT);
     tile(dc, &br, &p, ed);
     sym(dc, &br, "slider.horizontal.3", 0xE713, rf(ed.left + 11.0, ed.top + 12.0, ed.right - 11.0, ed.bottom - 12.0), p.text);
     hit(HitId::Edit, ed);
+    let shot = rf(M + EDIT + G, y, M + 2.0 * EDIT + G, y + EDIT);
+    tile(dc, &br, &p, shot);
+    sym(dc, &br, "camera.fill", 0xE722, rf(shot.left + 11.0, shot.top + 11.0, shot.right - 11.0, shot.bottom - 11.0), p.text);
+    hit(HitId::Shot, shot);
     dc.PopLayer();
 }
 /// o monitor em que a Central abriu (0: o principal)
@@ -3642,6 +3647,9 @@ fn run_extra(id: &str) {
         "spotlight" => spotlight::toggle(),
         "lupa" => open("magnify.exe"),
         "teclado" => open("osk.exe"),
+        "teclado_toque" => {
+            comum::touch_keyboard::toggle();
+        }
         "alarme" | "cronometro" | "temporizador" => crate::widgets::abrir_relogio(id), // na aba do controle (issue #99)
         "luznoturna" => open("ms-settings:nightlight"),
         "hdr" => {

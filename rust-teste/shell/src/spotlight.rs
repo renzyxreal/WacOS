@@ -170,7 +170,7 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("Contas de Internet", "email e-mail contas internet accounts mail", "contas"),
     ("Game Center", "jogos xbox games", "jogos"),
     ("iCloud", "onedrive nuvem backup cloud", "nuvem"),
-    ("Teclado", "repetição teclas digitação keyboard typing repeat", "teclado"),
+    ("Teclado", "repetição teclas digitação teclado de toque touch keyboard tabtip keyboard typing repeat", "teclado"),
     ("Mouse", "rastreamento clique rolagem pointer scroll tracking", "mouse"),
     ("Trackpad", "touchpad gestos gestures", "trackpad"),
     ("Impressoras e Scanners", "imprimir scanner printers print", "impressoras"),
@@ -243,6 +243,7 @@ const WIN_TOOLS: &[(&str, &str, &str, &str, &str)] = &[
     ("Configurações do Mouse", "Mouse settings", "ms-settings:mousetouchpad", "", "mouse speed velocidade scroll"),
     ("Configurações do Touchpad", "Touchpad settings", "ms-settings:devices-touchpad", "", "touchpad gestures gestos"),
     ("Digitação", "Typing settings", "ms-settings:typing", "", "keyboard teclado autocorrect"),
+    ("Teclado de Toque do Windows", "Windows Touch Keyboard", "touchkeyboard:", "", "touch keyboard teclado de toque tabtip on-screen keyboard"),
     ("Reprodução Automática", "AutoPlay settings", "ms-settings:autoplay", "", "autoplay usb"),
     ("Status da Rede", "Network status", "ms-settings:network-status", "", "internet rede network"),
     ("Configurações de Wi-Fi", "Wi-Fi settings", "ms-settings:network-wifi", "", "wifi wireless rede sem fio"),
@@ -884,6 +885,12 @@ fn abre_win(target: &str) {
     }
     let bytes = with_dados(|d| d.win_id.get(target).cloned()).unwrap_or_default();
     let t = target[WIN_PREFIXO.len()..].to_string();
+    if t == "touchkeyboard:" {
+        std::thread::spawn(|| {
+            comum::touch_keyboard::toggle();
+        });
+        return;
+    }
     std::thread::spawn(move || unsafe {
         let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let (arq, args) = t.split_once('|').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((t.clone(), String::new()));

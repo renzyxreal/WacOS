@@ -114,12 +114,13 @@ themes).
 - **Menu bar** with the active app's real menus, the Apple menu, status icons and the system tray. Hidden tray icons
   open from a list that shows each app's icon and name. New: you can move the menu bar to the **bottom, beside the
   Dock** (System Settings > Control Center).
+- **Windows Touch Keyboard** support (optional, off by default): toggle Windows' native Touch Keyboard (`TabTip.exe` via `ITipInvocation`) from an optional menu bar button (System Settings > Control Center > "Windows touch keyboard"), the menu bar input menu, the Control Center **Touch Keyboard** control, Spotlight, or System Settings (**Keyboard** and **Accessibility > Keyboard**). Also lets you configure Windows' automatic touch-keyboard invocation behavior (`Never`, `When no keyboard attached`, `Always`).
 - **Dock** with magnification, running indicators, stacks (Downloads), minimized windows and the Trash. Put it on
   the **bottom, left or right**, hide it always or only when a window touches it (**smart hide**), and customize
   spacing, distance from the edge, corner rounding, glass color and opacity, labels, indicators and the divider.
 - **Change Icon…**: right-click an app in the Dock or Launchpad to use your own PNG/ICO (and restore the original).
 - **Genie** minimize animation drawn by the compositor, with smooth edges all the way into the Dock.
-- **Finder** (file manager), **Spotlight**, **Control Center**, **Notification Center**, **Mission Control**,
+- **Finder** (file manager), **Spotlight**, **Control Center** (with quick-access **Screenshot** and optional **Touch Keyboard** controls), **Notification Center**, **Mission Control**,
   **Launchpad / Apps**, **Quick Look**, **Stage Manager** and **Hot Corners**.
 - **Spotlight** searches apps, files, folders and the web, does math, and completes the best match as you type, with
   Applications, Files, Actions and Clipboard modes. New: it also finds **Windows settings and tools**

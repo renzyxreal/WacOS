@@ -455,6 +455,7 @@ pub fn central_controle() -> Page {
         show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
         // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
         show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
+        show_hide("Teclado de toque do Windows", "barra_teclado_toque", "0", 0xE765, C_GRAY),
     ], "Módulos da Central de Controle", "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus."));
     // pedido do Discord (alipp): um controle de brilho para cada tela no detalhe da Tela; desligado por padrão
     p.groups.push(g(vec![with_icon(toggle("Brilho de cada tela", is1("cc_brilho_por_monitor", "0"), flag_set("cc_brilho_por_monitor"), "Com mais de uma tela, o módulo Tela da Central de Controle mostra um controle de brilho para cada uma (as que aceitam DDC/CI e a tela do notebook)."), 0xE706, C_BLUE)], "Tela", ""));
