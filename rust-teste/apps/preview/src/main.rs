@@ -38,6 +38,15 @@ const WM_PV_PAGE: u32 = WM_APP + 2;
 const WM_PV_ASK: u32 = WM_APP + 3;
 const WM_PV_TEXTO: u32 = WM_APP + 9;
 const TOOLH: f32 = 52.0;
+/// semaforos_direita=1: os três botões da janela ficam no canto direito da barra (a WacOSWindow.dll os desenha a 26,
+/// 49 e 72 pt da borda). O que a barra tem encostado à direita recua esta faixa, para não ficar debaixo deles.
+fn recuo_dir() -> f32 {
+    if comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
 const MB: f32 = 42.0;
 const GAP: f32 = 18.0;
 const MARGIN: f32 = 24.0;
@@ -1282,12 +1291,13 @@ fn paint() {
         let empty = a().pages.is_empty();
         let pdf = a().pdf;
         a().btns = [(0xE70F, B_MARK), (0xE78C, B_EXPORT), (0xE7AD, B_ROT), (0xE71F, B_OUT), (0xE8A3, B_IN), (0xE9A6, B_FIT), (0xE749, B_PRINT)].iter().map(|&(g, id)| Btn { glyph: g, id, r: rf(0.0, 0.0, 0.0, 0.0) }).collect();
-        let mut bx = wd - 14.0;
+        let rd = recuo_dir();
+        let mut bx = wd - 14.0 - rd;
         let markup = a().markup;
         let hover = a().hover_btn;
         if a().unified {
             // macOS 27: da direita para a esquerda imprimir, exportar, girar, marcar (redondos) e a cápsula −/ajustar/+
-            bx = wd - 8.0;
+            bx = wd - 8.0 - rd;
             for k in [6usize, 1, 2, 0] {
                 let r = rf(bx - 36.0, 8.0, bx, 44.0);
                 a().btns[k].r = r;
