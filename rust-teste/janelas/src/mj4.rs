@@ -656,7 +656,9 @@ struct GanchoChromium {
     func: u32,
     sig: [u8; 16],
 }
-const G_GANCHOS: [GanchoChromium; 3] = [
+const G_GANCHOS: [GanchoChromium; 11] = [
+    // Helium 0.23.1.1 (Chromium 159.0.8154.58), informado no PR #347.
+    GanchoChromium { dll: "chrome.dll", vt: 0x10144848, slot: 123, func: 0x34af9c0, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Chrome 157.0.8103.79 (chrome.dll.pdb 57DD8BAFFD89996F4C4C44205044422E1): vftable 0x100845a0, slot 123
     GanchoChromium { dll: "chrome.dll", vt: 0x100845a0, slot: 123, func: 0x371cb40, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Chrome 158.0.8127.37, medido sem o .pdb (27/11/2026): a única função do chrome.dll com os 16 bytes da 157 está em
@@ -667,11 +669,38 @@ const G_GANCHOS: [GanchoChromium; 3] = [
     // como a 158.0.8127.37 no arquivo do disco: uma única função com os 16 bytes (0x363ce60) e um único ponteiro para
     // ela (0x1054c218), precedido de 123 ponteiros de código: slot 123 da tabela que começa em 0x1054be40
     GanchoChromium { dll: "chrome.dll", vt: 0x1054be40, slot: 123, func: 0x363ce60, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    // Brave 158.1.100.62 (chrome.dll de 02/12/2026, medido no arquivo do disco): uma única função com os 16 bytes
+    // (0x3d49b00) mas DUAS tabelas apontam para ela no slot 123 (a da classe base e a da derivada do Brave, 123 ponteiros
+    // de código antes de cada uma): 0x1197ba50 e 0x1197bef0. Sem saber qual das duas o Brave instancia, as duas são trocadas
+    GanchoChromium { dll: "chrome.dll", vt: 0x1197ba50, slot: 123, func: 0x3d49b00, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    GanchoChromium { dll: "chrome.dll", vt: 0x1197bef0, slot: 123, func: 0x3d49b00, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    // Brave 159.1.101.63 (chrome.dll de 08/12/2026, medido no arquivo do disco como o 158.1.100.62): uma única função com os 16
+    // bytes (0x3d8a980) e duas tabelas apontando para ela no slot 123 (123 ponteiros de código antes de cada uma): 0x11bf0ff8
+    // e 0x11bf1498. Sem a linha os botões do Mac cobriam a 1ª aba do Brave
+    GanchoChromium { dll: "chrome.dll", vt: 0x11bf0ff8, slot: 123, func: 0x3d8a980, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    GanchoChromium { dll: "chrome.dll", vt: 0x11bf1498, slot: 123, func: 0x3d8a980, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    // Edge 158.0.4370.61 (msedge.dll, medido no arquivo do disco e confirmado ao vivo): o prólogo do Edge (push rsi/rdi/rbx)
+    // difere do Chrome, então a assinatura é outra. A função vizinha 0x2604520 tem o mesmo desenho mas o Edge NÃO a chama
+    // (testado com um desvio em cada tabela candidata e a janela redimensionada: só 0x2604420 foi chamada), slot 159
+    GanchoChromium { dll: "msedge.dll", vt: 0x125c61b8, slot: 159, func: 0x2604420, sig: [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0x0f, 0x57, 0xc0] },
+    // Thorium 158.0.8127.41 (chrome.dll, medido no arquivo do disco): compilado com AVX, então a mesma função tem os bytes VEX
+    // (vxorps/vmovups) e não casa com a assinatura do Chrome. Achada pelas strings "BrowserFrameViewWin::*" -> vftable
+    // 0x10f50430 (Layout no slot 23, OnPaint no 89, como nos outros) e o slot 123 tem o corpo igual ao do Helium
+    GanchoChromium { dll: "chrome.dll", vt: 0x10f50430, slot: 123, func: 0x3a8a780, sig: [0x48, 0x89, 0xd0, 0xc5, 0xf8, 0x57, 0xc0, 0xc5, 0xfc, 0x11, 0x42, 0x10, 0xc5, 0xf8, 0x10, 0x81] },
+    // NAVER Whale 5.41.429.8 (whale.dll): a vftable tem 156 virtuais a mais na frente (Layout 179, OnPaint 245), então o
+    // slot esperado 123+156 = 279, mas o 279 é uma função de 3 bytes: o slot 280 tem o prólogo do Edge (xmm6-9 salvos) e
+    // foi conferido ao vivo (gancho no slot 280, faixa à esquerda, aba ao lado). O Slimjet (classe Slimjet64_WidgetWin_1,
+    // sem faixa do WacOS) não entra: nada cobre a aba lá
+    GanchoChromium { dll: "whale.dll", vt: 0x1089c968, slot: 280, func: 0x9558020, sig: [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60, 0x44, 0x0f, 0x29, 0x4c, 0x24, 0x50, 0x44, 0x0f, 0x29] },
 ];
+/// o segundo ponteiro trocado (versões com duas tabelas apontando para a mesma função, como o Brave)
+static G_LP_SLOT2: AtomicIsize = AtomicIsize::new(0);
 /// o Chrome já chamou a função trocada (o gancho funciona de verdade nesta versão): só então a faixa deixa de recusar
 /// e a medida das abas passa a valer. Se a linha da tabela apontasse para uma função que o Chrome não usa, a faixa
 /// cobriria a 1ª aba sem recusar (as regressões da build-63)
 pub static G_LP_CHAMADO: AtomicBool = AtomicBool::new(false);
+pub static G_LP_H5: AtomicU32 = AtomicU32::new(0);
+pub static G_LP_H9: AtomicU32 = AtomicU32::new(0);
 pub fn gancho_vivo() -> bool {
     G_LP_SLOT.load(Ordering::SeqCst) != 0 && G_LP_CHAMADO.load(Ordering::SeqCst)
 }
@@ -687,6 +716,11 @@ unsafe fn layout_params_corpo(self_: *mut core::ffi::c_void, out: *mut core::ffi
     let r = orig(self_, out);
     G_LP_CHAMADO.store(true, Ordering::SeqCst);
     let need = lead_w_get();
+    if !out.is_null() {
+        let p = out as *const f32;
+        G_LP_H5.store((*p.add(5)).to_bits(), Ordering::SeqCst);
+        G_LP_H9.store((*p.add(9)).to_bits(), Ordering::SeqCst);
+    }
     if !out.is_null() && need > 0.0 {
         let p = out as *mut f32;
         if *p.add(4) < need {
@@ -718,14 +752,17 @@ pub fn gancho_abas(on: bool) -> bool {
     unsafe {
         let slot = G_LP_SLOT.load(Ordering::SeqCst) as *mut usize;
         if !on {
-            if !slot.is_null() && *slot == layout_params_hook as *const () as usize {
-                let mut old = PAGE_PROTECTION_FLAGS(0);
-                if VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_ok() {
-                    std::ptr::write_volatile(slot, G_LP_ORIG.load(Ordering::SeqCst) as usize);
-                    let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old, &mut old);
+            for s in [slot, G_LP_SLOT2.load(Ordering::SeqCst) as *mut usize] {
+                if !s.is_null() && *s == layout_params_hook as *const () as usize {
+                    let mut old = PAGE_PROTECTION_FLAGS(0);
+                    if VirtualProtect(s as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_ok() {
+                        std::ptr::write_volatile(s, G_LP_ORIG.load(Ordering::SeqCst) as usize);
+                        let _ = VirtualProtect(s as *const _, std::mem::size_of::<usize>(), old, &mut old);
+                    }
                 }
             }
             G_LP_SLOT.store(0, Ordering::SeqCst);
+            G_LP_SLOT2.store(0, Ordering::SeqCst);
             return false;
         }
         if !slot.is_null() {
@@ -756,7 +793,13 @@ pub fn gancho_abas(on: bool) -> bool {
             G_LP_ORIG.store(func as isize, Ordering::SeqCst);
             std::ptr::write_volatile(slot, layout_params_hook as *const () as usize);
             let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old, &mut old);
-            G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
+            if G_LP_SLOT.load(Ordering::SeqCst) == 0 {
+                G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
+            } else {
+                G_LP_SLOT2.store(slot as isize, Ordering::SeqCst); // a 2ª tabela da mesma função (Brave)
+            }
+        }
+        if G_LP_SLOT.load(Ordering::SeqCst) != 0 {
             return true;
         }
         // versão fora da tabela: não mexe (build-63, issues #529 #545 #520 #562 #564 #524). A busca automática pela

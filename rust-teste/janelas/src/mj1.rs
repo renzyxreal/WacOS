@@ -134,6 +134,7 @@ pub struct Info {
     /// o mouse está em cima de: 1 o grupo movido, 2 o ˅, 3 o grupo da direita (repassado ao app)
     pub sobre: i32,
     pub bar_glyph: i32,
+    pub lp_h_log: (i32, i32, i32),
     pub bar_cor: i32,
     /// a faixa cobriria desenho do app: a janela fica com a barra do próprio app
     pub recusa: bool,
@@ -292,6 +293,7 @@ impl Info {
             th_seta: 0,
             sobre: 0,
             bar_glyph: 0,
+            lp_h_log: (0, 0, 0),
             bar_cor: 0,
             recusa: false,
             recusa_n: 0,

@@ -36,6 +36,24 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_TIMER => {
+                if w_.0 == 12 {
+                    // Chromium com a janela na frente: clique esquerdo na faixa das abas (o ˅ do próprio app, Brave) → procura o
+                    // menu que ele abre e o ajusta (levar_menu_da_seta, timer 9). Só lê o botão e o ponteiro, barato
+                    if let Some(i) = inf {
+                        // bit alto: apertado agora; bit baixo: foi apertado desde a última leitura (clique mais curto que o relógio)
+                        let apertou = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8001) != 0;
+                        if i.cromo && i.active && apertou && GetPropW(h, w!("MacSetaMenu")).is_invalid() {
+                            let mut c = POINT::default();
+                            let _ = GetCursorPos(&mut c);
+                            let r = bar_rect(i);
+                            if c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom {
+                                let _ = SetPropW(h, w!("MacSetaMenu"), HANDLE(1 as *mut _));
+                                SetTimer(h, 9, 40, None);
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 if w_.0 == 9 {
                     // o menu do ˅: levar para baixo do ˅ da direita (até 40 tentativas de 40 ms)
                     let n = GetPropW(h, w!("MacSetaMenu")).0 as isize + 1;
@@ -693,7 +711,10 @@ pub fn sample_bar(i: &mut Info) {
         }
         // esquerda: a cor mais comum numa linha do topo, logo depois da faixa dos botões do Mac (só 24 pt)
         let lx = if i.custom { (patch_left(i) * sc) as i32 + 4 } else { (PATCH_L * sc) as i32 + 4 };
-        let linha: Vec<u32> = (lx..w_.min(lx + (24.0 * sc) as i32)).map(|x| at(x, y0)).collect();
+        // 3 pt do topo e não 5: com o gancho das abas a 1ª aba começa logo depois dos botões e a linha a 5 pt já cai dentro
+        // dela (o Brave: a faixa atrás dos botões saía na cor da aba ativa, #39393B, e não na da barra, #1F1F23)
+        let yl = (3.0 * sc) as i32;
+        let linha: Vec<u32> = (lx..w_.min(lx + (24.0 * sc) as i32)).map(|x| at(x, yl)).collect();
         // fora do Chromium a altura também é medida do lado esquerdo, logo depois da faixa, e vale a menor: no WhatsApp
         // (WinUI) o cabeçalho da conversa aberta tem a cor da barra e a medida do lado direito descia até o limite de
         // 48 pt; a faixa da esquerda cobria 10 px do topo do painel ao lado (o canto e a borda dele), um retângulo da
@@ -701,7 +722,7 @@ pub fn sample_bar(i: &mut Info) {
         let mut bar_h_esq = 0;
         if i.custom && !i.cromo && ver_esq {
             if let Some(cor) = mais_comum(&linha) {
-                if let Some(xl) = (lx..w_.min(lx + (24.0 * sc) as i32)).find(|&x| at(x, y0) == cor) {
+                if let Some(xl) = (lx..w_.min(lx + (24.0 * sc) as i32)).find(|&x| at(x, yl) == cor) {
                     bar_h_esq = h;
                     for y in y0..h {
                         if !perto(at(xl, y), cor) && !perto(at(xl, y + 1), cor) {
@@ -734,6 +755,19 @@ pub fn sample_bar(i: &mut Info) {
             bar_h = bar_h_esq;
         }
         i.bar_cor = bar_h;
+        if gancho_vivo() {
+            let h5 = f32::from_bits(G_LP_H5.load(Ordering::SeqCst));
+            let h9 = f32::from_bits(G_LP_H9.load(Ordering::SeqCst));
+            // a linha das abas do Chromium tem a altura dos botões do Windows (h9): a barra medida por cor pode parar no
+            // mínimo de 30 pt e os botões ficavam ~5 px acima das abas (Thorium); só cresce, nunca encolhe
+            if h9 >= 30.0 && h9 <= 48.0 {
+                bar_h = bar_h.max((h9 * sc) as i32);
+            }
+            if i.lp_h_log != (h5 as i32, h9 as i32, bar_h) {
+                i.lp_h_log = (h5 as i32, h9 as i32, bar_h);
+                conta(i.owner, &format!("gancho: altura original {} / {} pt, barra medida {} px", h5, h9, bar_h));
+            }
+        }
         if !i.sem_botoes_dir && i.bar_glyph != 0 {
             bar_h = i.bar_glyph; // a medida pelos botões do app vale mais (medir_barra)
         }

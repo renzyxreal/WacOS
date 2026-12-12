@@ -772,6 +772,9 @@ pub fn attach(h: HWND, mode: i32) {
             if i.custom && exe_name() == "zen.exe" {
                 medir_botoes(i);
             }
+            if i.cromo {
+                SetTimer(i.overlay, 12, 40, None); // o menu do ˅ do próprio app (mj3, timer 12)
+            }
         }
         let corner: u32 = if leopard::on() { 3 } else { 2 }; // DWMWCP_ROUND (Leopard: ROUNDSMALL)
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
@@ -1017,7 +1020,7 @@ static CHROMIUM: AtomicI32 = AtomicI32::new(-1);
 /// este processo é Chromium/Electron? (só eles recebem o modo barra própria). Calculado uma vez.
 pub fn processo_chromium() -> bool {
     if CHROMIUM.load(Ordering::SeqCst) < 0 {
-        let mut ok = ["chrome.dll", "msedge.dll", "libcef.dll", "opera_browser.dll", "vivaldi.dll"].iter().any(|d| unsafe { GetModuleHandleW(pc(&wz(d))) }.is_ok());
+        let mut ok = ["chrome.dll", "msedge.dll", "libcef.dll", "opera_browser.dll", "vivaldi.dll", "whale.dll"].iter().any(|d| unsafe { GetModuleHandleW(pc(&wz(d))) }.is_ok());
         if !ok {
             let mut p = [0u16; 260];
             let n = unsafe { GetModuleFileNameW(None, &mut p) } as usize;
