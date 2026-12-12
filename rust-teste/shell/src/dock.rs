@@ -3831,11 +3831,15 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            let entering = st.mouse_x < 0.0;
             st.mouse_x = x;
             st.last_mouse_x = x;
             // o ponteiro pode sair sem WM_MOUSELEAVE (depois do clique com captura, ou o Dock descendo por baixo dele
             // quando um app abre e ele se esconde): a ampliação ficava enorme. Uma olhada a cada 150 ms resolve
-            SetTimer(h, TIMER_SAIDA, 150, None);
+            if entering {
+                SetTimer(h, TIMER_SAIDA, 150, None);
+                keep_magnification_visible(st);
+            }
             if animating() {
                 ui::frame_clock(st.icons, WM_DOCKFRAME, true);
             }
@@ -4000,6 +4004,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if st.dragging || st.press >= 0 {
                 return LRESULT(0);
             }
+            keep_magnification_visible(st);
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let sob = WindowFromPoint(c);
@@ -4694,6 +4699,42 @@ pub fn external_drop(p: POINT) -> Option<i32> {
     }
     r
 }
+fn covers_magnification(area: RECT, window: RECT, class: &str) -> bool {
+    !matches!(class, "#32768" | "tooltips_class32" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        && window.left.max(area.left) < window.right.min(area.right)
+        && window.top.max(area.top) < window.bottom.min(area.bottom)
+}
+
+fn keep_magnification_visible(st: &D) {
+    if !st.magnify || st.mouse_x < 0.0 || st.reveal < 0.5 || st.fullscreen || st.desligado || st.icons.0.is_null() {
+        return;
+    }
+    let area = to_screen_rect(rf(st.bg.left, 0.0, st.bg.right, st.bg.bottom));
+    unsafe {
+        let mut above = st.icons;
+        for _ in 0..256 {
+            let Ok(w) = GetWindow(above, GW_HWNDPREV) else { break };
+            if w.0.is_null() || w == st.icons {
+                break;
+            }
+            above = w;
+            if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || shell::nossa(w) {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(w, &mut r).is_err() || !covers_magnification(area, r, &shell::class_name(w)) {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+            if cloaked == 0 {
+                raise_layers(st);
+                break;
+            }
+        }
+    }
+}
+
 /// por cima de janelas de tela inteira nossas (Launchpad)
 pub fn raise() {
     each(raise_v); // PR #355: em todos os Docks
@@ -4704,6 +4745,10 @@ fn raise_v() {
         return;
     }
     let alheias = shell::alheias_no_topo();
+    raise_layers(st);
+    shell::devolve_alheias(&alheias);
+}
+fn raise_layers(st: &D) {
     unsafe {
         let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -4712,7 +4757,6 @@ fn raise_v() {
         }
     }
     menus_por_cima();
-    shell::devolve_alheias(&alheias);
 }
 /// modo foto: o Dock desenhado na tela da foto (tela: px; escala), com o mouse opcional sobre um app (etiqueta e
 /// ampliação)
@@ -4751,6 +4795,26 @@ fn label_of_an_app_index_outside_the_list_is_empty() {
 #[cfg(test)]
 mod dock_physics_tests {
     use super::*;
+
+    #[test]
+    fn magnification_detects_overlap_above_the_glass() {
+        let area = RECT { left: 315, top: 873, right: 1605, bottom: 1074 };
+        let app = RECT { left: 0, top: 30, right: 1920, bottom: 985 };
+        assert!(covers_magnification(area, app, "Chrome_WidgetWin_1"));
+        assert!(!covers_magnification(area, RECT { bottom: area.top, ..app }, "App"));
+        assert!(!covers_magnification(area, RECT { left: area.right, ..app }, "App"));
+        for class in ["#32768", "tooltips_class32", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            assert!(!covers_magnification(area, app, class));
+        }
+    }
+
+    #[test]
+    fn magnification_handles_side_docks_on_negative_monitors() {
+        let area = RECT { left: -240, top: 220, right: 0, bottom: 880 };
+        let app = RECT { left: -1920, top: 0, right: -92, bottom: 1080 };
+        assert!(covers_magnification(area, app, "App"));
+        assert!(!covers_magnification(area, RECT { top: 881, ..app }, "App"));
+    }
 
     #[test]
     fn end_of_hop_lands_cleanly_at_ground() {
