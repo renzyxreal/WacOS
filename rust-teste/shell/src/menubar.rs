@@ -2492,19 +2492,24 @@ fn run(id: i32, app: Option<&mut App>) {
                 let _ = PostMessageW(shell::msg_wnd(), reg_msg("ShellReiniciar"), WPARAM(0), LPARAM(0));
             }
             200 => {
-                // issue #548: o Sobre do Finder (e dos apps do WacOS) abria as Propriedades do Windows do .exe, uma
-                // folha que ficava presa na tela. Agora é um aviso próprio com o ícone, o nome e a versão do WacOS
-                let dir = shell::dir().to_lowercase();
-                let proprio = app.as_ref().is_none_or(|a| a.finder || a.exe.is_empty() || a.exe.to_lowercase().starts_with(&dir));
-                if proprio {
-                    let nome = app.as_ref().map(|a| if a.finder { "Finder".to_string() } else { a.name.clone() }).unwrap_or_else(|| "Finder".into());
-                    let exe = app.as_ref().filter(|a| !a.finder && !a.exe.is_empty()).map(|a| a.exe.clone()).unwrap_or_else(|| format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER));
+                // Sobre: o verbo "properties" pode dar erro de associação para um .exe. Lê a versão sem abri-lo.
+                let finder = app.as_ref().is_none_or(|a| a.finder);
+                let (nome, exe) = match app.as_ref().filter(|a| !a.finder) {
+                    Some(a) => {
+                        // Apps identificados pelo AUMID (inclusive o Chrome) podem vir sem caminho no Dock.
+                        let exe = if a.exe.is_empty() && !fg.0.is_null() { apps::exe_of_window(fg) } else { a.exe.clone() };
+                        (a.name.clone(), exe)
+                    }
+                    None => ("Finder".to_string(), format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER)),
+                };
+                let texto = if finder || exe.to_lowercase().starts_with(&format!("{}\\", shell::dir().to_lowercase())) {
                     let v = crate::novidades::versao();
-                    let texto = format!("{} {}\nWacOS", tr("Versão"), if v.is_empty() { "dev".to_string() } else { v });
-                    crate::alertas::informar(&nome, &texto, &exe);
-                } else if let Some(a) = &app {
-                    shell::abrir(Some("properties"), &a.exe, "", "", SW_SHOWNORMAL);
-                }
+                    format!("{} {}\nWacOS", tr("Versão"), if v.is_empty() { "dev" } else { &v })
+                } else {
+                    let v = apps::exe_version(&exe).unwrap_or_else(|| "—".into());
+                    format!("{} {v}", tr("Versão"))
+                };
+                crate::alertas::informar(&nome, &texto, &exe);
             }
             201 => {
                 if let Some(a) = app {

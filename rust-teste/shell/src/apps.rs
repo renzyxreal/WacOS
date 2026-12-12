@@ -173,7 +173,7 @@ fn guarda(h: HWND, de: &DaJanela, muda: impl FnOnce(&mut DaJanela)) {
         }
     }
 }
-fn exe_of_window(h: HWND) -> String {
+pub(super) fn exe_of_window(h: HWND) -> String {
     let d = guardado(h);
     if !d.exe.is_empty() || d.pid == 0 {
         return d.exe;
@@ -331,6 +331,12 @@ fn exe_name(exe: &str) -> String {
     }
 }
 fn version_description(exe: &str) -> Option<String> {
+    version_field(exe, &["FileDescription"])
+}
+pub(super) fn exe_version(exe: &str) -> Option<String> {
+    version_field(exe, &["ProductVersion", "FileVersion"])
+}
+fn version_field(exe: &str, fields: &[&str]) -> Option<String> {
     use comum::windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     unsafe {
         let ew = wz(exe);
@@ -344,16 +350,32 @@ fn version_description(exe: &str) -> Option<String> {
         if !VerQueryValueW(buf.as_ptr() as *const c_void, w!("\\VarFileInfo\\Translation"), &mut tr_, &mut len).as_bool() || len < 4 {
             return None;
         }
-        let lc = std::slice::from_raw_parts(tr_ as *const u16, 2);
-        let key = wz(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lc[0], lc[1]));
-        let (mut desc, mut dl) = (std::ptr::null_mut::<c_void>(), 0u32);
-        if VerQueryValueW(buf.as_ptr() as *const c_void, pc(&key), &mut desc, &mut dl).as_bool() && dl > 1 {
-            let s = from_w(std::slice::from_raw_parts(desc as *const u16, dl as usize));
-            if !s.is_empty() {
-                return Some(s);
+        let langs = std::slice::from_raw_parts(tr_.cast::<u16>(), len as usize / 2);
+        for field in fields {
+            for lc in langs.chunks_exact(2) {
+                let key = wz(&format!("\\StringFileInfo\\{:04x}{:04x}\\{field}", lc[0], lc[1]));
+                let (mut value, mut size) = (std::ptr::null_mut::<c_void>(), 0u32);
+                if VerQueryValueW(buf.as_ptr().cast(), pc(&key), &mut value, &mut size).as_bool() && size > 1 {
+                    let s = from_w(std::slice::from_raw_parts(value.cast::<u16>(), size as usize));
+                    if !s.trim().is_empty() {
+                        return Some(s.trim().to_string());
+                    }
+                }
             }
         }
         None
+    }
+}
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn reads_windows_version_without_opening_the_program() {
+        let exe = format!(r"{}\System32\cmd.exe", std::env::var("SystemRoot").unwrap());
+        assert!(exe_version(&exe).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())));
+        assert!(version_description(&exe).is_some());
+        assert_eq!(exe_version(&format!("{exe}.missing")), None);
     }
 }
 fn display_name_of(parsing: &str) -> String {
