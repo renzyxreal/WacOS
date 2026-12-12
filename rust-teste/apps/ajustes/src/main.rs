@@ -1747,12 +1747,23 @@ fn leo_popup_box(c: &Ctx, b: RectF, cy: f32) {
 }
 
 // ================= Barra lateral
+/// semaforos_direita=1: a faixa dos três botões é a da direita, com a mesma largura espelhada
+fn faixa_x(p: Ponto, x0: f32, x1: f32) -> bool {
+    let (cw, _) = client_dip();
+    if semaforo::direita() {
+        p.x >= cw - x1 && p.x < cw - x0
+    } else {
+        p.x >= x0 && p.x < x1
+    }
+}
 fn draw_lights(c: &Ctx) {
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     let lit = a().win_active || a().hover_lights;
     let dark = a().dark;
+    let (cw, _) = client_dip();
     for k in 0..3 {
-        let p = pt(23.0 + k as f32 * 23.0, 25.0); // padrão do projeto: 14 pt, 23 entre centros
+        // padrão do projeto: 14 pt, 23 entre centros; semaforos_direita=1 espelha para a direita
+        let p = pt(semaforo::luz_x(k as i32, cw, 23.0, 23.0), 25.0);
         unsafe {
             fill_ellipse(c, p, 7.0, if lit {
                 on[k]
@@ -2294,7 +2305,7 @@ fn render_leopard(rt: &ID2D1RenderTarget) {
     leo_text(&c, &title, rf(80.0, 0.0, sw - 80.0, 22.0), &lf_t, col(0.0, 0.0, 0.0, if a().win_active { 0.85 } else { 0.45 }), true);
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     for k in 0..3 {
-        let p = pt(14.5 + k as f32 * 21.0, 11.0);
+        let p = pt(semaforo::luz_x(k as i32, sw, 14.5, 21.0), 11.0);
         unsafe {
             fill_ellipse(&c, p, 7.0, if a().win_active || a().hover_lights { on[k] } else { col(0.75, 0.75, 0.75, 1.0) });
             semaforo::gloss(rt, p, 7.0, &br);
@@ -3036,7 +3047,7 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
             }
             return LRESULT(HTCAPTION as isize);
         }
-        let lights = d.x >= 10.0 && d.x < 76.0 && d.y < 40.0;
+        let lights = faixa_x(d, 10.0, 76.0) && d.y < 40.0;
         let arrows = d.x >= m.side_w + 10.0 && d.x < m.side_w + 84.0 && d.y < m.tool_h;
         if !lights && !arrows && d.y < m.tool_h - 4.0 && (d.x >= m.side_w || d.y < m.search_y - 4.0) {
             return LRESULT(HTCAPTION as isize);
@@ -3345,8 +3356,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     a().barra_hover = nb;
                     invalidate();
                 }
-                let hl = p.x >= 10.0 && p.x < 84.0 && p.y < 40.0;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&p.x));
+                let hl = faixa_x(p, 10.0, 84.0) && p.y < 40.0;
+                ampliacao::verde(h, hl && faixa_x(p, 58.0, 81.0));
                 if hl != a().hover_lights {
                     a().hover_lights = hl;
                     invalidate();

@@ -354,6 +354,16 @@ fn holidays_arrived(year: i32, list: Box<Vec<HolDay>>) {
 }
 
 // ---- desenho
+/// semaforos_direita=1: os três botões da janela ficam no canto direito da barra unificada (a WacOSWindow.dll os
+/// desenha a 26, 49 e 72 pt da borda). O que a barra tem encostado à direita recua esta faixa, como a da esquerda.
+fn recuo_dir() -> f32 {
+    if semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 fn toolbar(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor) {
     let an = from_min(a().anchor);
     let mon = mes_cap(an.wMonth as i32);
@@ -372,9 +382,10 @@ fn toolbar(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor) {
         text(&tr(names[i as usize]), tf("btn"), r, text_c);
         hit(4, i, 0, r);
     }
-    let prev = rf(sz.0 - 150.0, 18.0, sz.0 - 122.0, 44.0);
-    let today = rf(sz.0 - 120.0, 18.0, sz.0 - 50.0, 44.0);
-    let next = rf(sz.0 - 48.0, 18.0, sz.0 - 20.0, 44.0);
+    let rd = recuo_dir(); // com os botões à direita, as setas e o Hoje recuam para a barra não ficar por baixo deles
+    let prev = rf(sz.0 - 150.0 - rd, 18.0, sz.0 - 122.0 - rd, 44.0);
+    let today = rf(sz.0 - 120.0 - rd, 18.0, sz.0 - 50.0 - rd, 44.0);
+    let next = rf(sz.0 - 48.0 - rd, 18.0, sz.0 - 20.0 - rd, 44.0);
     fill(today, if dark { rgb(58, 58, 60, 1.0) } else { rgb(232, 232, 237, 1.0) }, 7.0);
     text(&tr("Hoje"), tf("btn"), today, text_c);
     text("‹", tf("month"), prev, text_c);
@@ -721,9 +732,11 @@ fn paint_golden() {
         mini_month(0.0, sz.height, dark, text_c);
     }
     let (cl, cr) = (x0, sz.width);
-    let mut plus_l = if a().side { cl + 6.0 } else { 84.0 };
+    // semaforos_direita=1: sem os três botões à esquerda, o botão da barra lateral e o + voltam para a margem de sempre
+    let esq = comum::semaforo::faixa_esq() + 5.0;
+    let mut plus_l = if a().side { cl + 6.0 } else { esq };
     if !a().side {
-        let sb = rf(84.0, 7.5, 121.0, 44.5);
+        let sb = rf(esq, 7.5, esq + 37.0, 44.5);
         glass_button(sb, dark, false);
         icon_sidebar(pt((sb.left + sb.right) / 2.0, 26.0), text_c);
         hit(5, 0, 0, sb);

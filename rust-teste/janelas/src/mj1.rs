@@ -233,6 +233,9 @@ pub struct Info {
     pub foto_moldura: Vec<u32>,
     pub foto_barra_sz: SIZE,
     pub foto_moldura_sz: SIZE,
+    /// até quando o pisca do Windows (o app pediu atenção) não acende e apaga os botões: com "Pular quando chega uma
+    /// notificação" desligado o Shell avisa (ShellJanelaPiscou) e os botões ficam como estavam
+    pub pisca_ate: u32,
 }
 impl Info {
     pub fn new(owner: HWND) -> Self {
@@ -357,6 +360,7 @@ impl Info {
             foto_moldura: Vec::new(),
             foto_barra_sz: SIZE::default(),
             foto_moldura_sz: SIZE::default(),
+            pisca_ate: 0,
         }
     }
 }
@@ -897,7 +901,8 @@ pub const PATCH_R: f32 = 3.0 * 46.0 + 6.0;
 /// a medida do app, quando já se sabe (e o grupo levado para a borda direita, coberto)
 pub fn patch_r(i: &Info) -> f32 {
     if i.sem_botoes_dir {
-        return 0.0;
+        // Zen com semaforos_direita=1: a faixa cobre o canto direito do topo, como a do canto esquerdo
+        return if lights_right(i) { patch_l(i) } else { 0.0 };
     }
     let mut b = if i.patch_r > 0.0 { i.patch_r } else { PATCH_R };
     if i.gr_w > 0 {
@@ -941,12 +946,20 @@ pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
 }
 /// pedido no Discord (Tymari, 28/11/2026): quem vem do Windows tem na memória os botões à direita. Com
 /// semaforos_direita=1 os três ficam no canto direito na ordem do Windows (minimizar, ampliar, fechar: amarelo, verde,
-/// vermelho), o fechar na ponta como lá. Só na barra padrão: a barra própria (Chrome e afins), a unificada do macOS 27
-/// e as que já levaram um grupo do app para a direita (setas do Discord) têm conteúdo do app desse lado e ficam como
-/// estão
+/// vermelho), o fechar na ponta como lá. Vale na barra padrão, na barra própria (Chrome, Discord...) e no Zen, que
+/// esconde os botões do Windows (sem_botoes_dir): nele a faixa da direita cobre o canto do topo
 pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
-    (i.custom && i.direita) || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0 && unified_bar(i.owner) == 0)
+    // o ajuste vale na barra padrão, na unificada do macOS 27 (os apps do WacOS) e nos apps com barra própria
+    // (barra_mac_propria=1: Chrome, Discord, Zen...): os três botões vão para o canto direito, na ordem do Windows.
+    // Com ele, a faixa pintada passa a ser a da direita (patch_left devolve 0) e o mj4 não leva mais grupos do app
+    // para o lado dos botões: o que o app desenha à esquerda fica onde está
+    G_DIREITA.load(Ordering::SeqCst)
+}
+/// semaforos_direita=1 (Ajustes > Experimental): o mj4 não move o que o app desenha na barra, os botões do Mac
+/// ocupam a faixa da direita
+pub fn semaforos_direita() -> bool {
+    G_DIREITA.load(Ordering::SeqCst)
 }
 /// centro (pt) do botão k (0 vermelho, 1 amarelo, 2 verde) numa barra de ww pt; o desenho e o clique usam esta
 pub fn light_x(i: &Info, k: usize, ww: f32) -> f32 {
@@ -965,8 +978,8 @@ pub fn patch_l(i: &Info) -> f32 {
 }
 /// a faixa da esquerda pintada: os botões e, quando há, o grupo movido para depois deles
 pub fn patch_left(i: &Info) -> f32 {
-    if i.custom && i.direita {
-        return 0.0; // os botões estão na faixa da direita
+    if lights_right(i) {
+        return 0.0; // os botões (e a faixa pintada) estão na faixa da direita
     }
     let sc = scale(i.owner);
     let mut w_ = patch_l(i);
@@ -980,6 +993,9 @@ pub fn patch_left(i: &Info) -> f32 {
 }
 /// onde a linha das abas começa (gancho do Chrome)
 pub fn lead_w(i: &Info) -> f32 {
+    if lights_right(i) {
+        return 0.0; // a linha das abas começa na borda: os botões do Mac não estão à esquerda
+    }
     let (lx0, lp, lr) = lights_layout(i);
     lx0 + 2.0 * lp + lr + 4.0
 }
@@ -1450,7 +1466,9 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         // dele e a ponta do Fechar aceso (vermelho) aparecia no canto (Chrome, 06/12/2026)
         let pr = patch_r(i);
         if pr > 0.0 {
-            b.SetColor(&cor_d2d(i.right_color, 1.0));
+            // Zen sem botões do Windows à direita: a cor do próprio topo é a medida à esquerda
+            let c = if i.sem_botoes_dir { i.left_color } else { i.right_color };
+            b.SetColor(&cor_d2d(c, 1.0));
             rt.FillRectangle(&rf(ww - pr, 0.0, ww, hh), b);
         }
         if i.filho {
@@ -1881,10 +1899,26 @@ pub fn barra_propria() -> bool {
 pub fn tema_golden() -> bool {
     tema_tahoe() && G_GOLDEN.load(Ordering::SeqCst)
 }
+/// %APPDATA%\Shell\ajustes.txt. Num app empacotado (o Notepad da Store, por exemplo) o APPDATA aponta para a pasta
+/// privada do pacote, sem o ajustes.txt: o de verdade fica em %USERPROFILE%\AppData\Roaming\Shell. Sem este segundo
+/// caminho o app lia "nenhum ajuste" e ficava sempre com os valores de fábrica (os botões presos à esquerda)
+fn caminho_ajustes() -> Option<std::path::PathBuf> {
+    let mut c: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(ad) = std::env::var("APPDATA") {
+        c.push(std::path::Path::new(&ad).join("Shell").join("ajustes.txt"));
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let p = std::path::Path::new(&up).join("AppData").join("Roaming").join("Shell").join("ajustes.txt");
+        if !c.contains(&p) {
+            c.push(p);
+        }
+    }
+    c.into_iter().find(|p| p.exists())
+}
 /// espera o disco
 fn ler_tema() {
-    let Ok(ad) = std::env::var("APPDATA") else { return };
-    let Ok(buf) = std::fs::read(format!("{ad}\\Shell\\ajustes.txt")) else { return };
+    let Some(caminho) = caminho_ajustes() else { return };
+    let Ok(buf) = std::fs::read(caminho) else { return };
     if buf.is_empty() {
         return; // o Shell está gravando (arquivo vazio por um instante): fica o que valia
     }
@@ -2290,6 +2324,14 @@ pub fn medir_botoes(i: &mut Info) {
 /// na borda esquerda e a barra reaparecer, os semáforos voltam junto com ela.
 pub fn zen_compact_check(i: &mut Info) {
     if !i.custom || !i.sem_botoes_dir || i.hover_lights || i.press >= 0 || class_name(i.owner) != "MozillaWindowClass" {
+        return;
+    }
+    // semaforos_direita=1: os semáforos saíram do canto da barra lateral, nada a esconder quando ela recolhe
+    if lights_right(i) {
+        if i.oculto_compact {
+            i.oculto_compact = false;
+            place_overlay(i);
+        }
         return;
     }
     if !visible(i.owner) || iconic(i.owner) || fullscreen(i.owner) {

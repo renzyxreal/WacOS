@@ -326,6 +326,15 @@ fn tile_name(t: &Tile) -> String {
     }
 }
 
+/// com os botões da janela à direita (semaforos_direita), a faixa da direita da barra unificada fica livre para eles
+fn recuo_dir() -> f32 {
+    if bar() > 0.0 && comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 fn paint_golden() {
     let dark = dark();
     let sz = size();
@@ -406,13 +415,16 @@ fn paint_golden() {
     }
     let w_ = sz.width;
     if a().hide_side {
-        let tg = rf(84.0, 8.0, 120.0, 44.0);
+        // a faixa dos três botões (79 pt) só existe com eles à esquerda: com semaforos_direita=1 o botão volta à margem
+        let lx = comum::semaforo::faixa_esq() + 5.0;
+        let tg = rf(lx, 8.0, lx + 36.0, 44.0);
         glass_button(tg, dark, false);
-        icon_sidebar(pt(102.0, 26.0), text_c);
+        icon_sidebar(pt(lx + 18.0, 26.0), text_c);
         hit(9, 0, tg);
         bar_button(tg);
     }
-    let srch = rf(w_ - 8.0 - 224.5, 8.0, w_ - 8.0, 44.0);
+    let d = recuo_dir();
+    let srch = rf(w_ - 8.0 - d - 224.5, 8.0, w_ - 8.0 - d, 44.0);
     let grp = rf(srch.left - 7.0 - 110.0, 8.0, srch.left - 7.0, 44.0);
     glass_button(grp, dark, false);
     glass_button(srch, dark, false);

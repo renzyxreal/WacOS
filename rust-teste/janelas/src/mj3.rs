@@ -23,13 +23,14 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     return LRESULT(HTTRANSPARENT as isize);
                 }
                 // semaforos_direita: a faixa dos botões é a da direita (os botões do Windows por baixo não levam o clique)
+                let faixa = (if unified_bar(i.owner) > 40 { 84.0 } else { 72.0 }) + win_app_inset(i);
                 if lights_right(i) {
-                    if (r.right - r.left - p.x) as f32 / sc < 72.0 + win_app_inset(i) {
+                    if (r.right - r.left - p.x) as f32 / sc < faixa {
                         return LRESULT(HTCLIENT as isize);
                     }
                     return LRESULT(HTTRANSPARENT as isize);
                 }
-                if (p.x as f32 / sc) < (if unified_bar(i.owner) > 40 { 84.0 } else { 72.0 }) + win_app_inset(i) {
+                if (p.x as f32 / sc) < faixa {
                     return LRESULT(HTCLIENT as isize);
                 }
                 LRESULT(HTTRANSPARENT as isize)
@@ -209,8 +210,10 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     }
                     // os símbolos (× − +) só em cima dos botões do Mac, como no Mac
                     let sc_ = scale(i.owner);
+                    // o lado dos botões é o do ajuste (semaforos_direita), na barra padrão e na unificada
+                    let direita = lights_right(i);
                     let luzes = alvo == 0
-                        && (!i.custom || if i.direita { (bar_rect(i).right - bar_rect(i).left - p.x) as f32 / sc_ < patch_l(i) } else { (p.x as f32 / sc_) < patch_l(i) });
+                        && if direita { (bar_rect(i).right - bar_rect(i).left - p.x) as f32 / sc_ < patch_l(i) } else { (p.x as f32 / sc_) < patch_l(i) };
                     if luzes != i.hover_lights {
                         i.hover_lights = luzes;
                         paint(i);

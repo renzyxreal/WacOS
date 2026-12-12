@@ -123,6 +123,12 @@ fn marca_uso() {
 }
 /// 10 min sem uso de verdade: a escuta do nome fica com o reconhecimento do Windows
 fn whisper_ocioso() -> bool {
+    // (11/12/2026, "se reiniciar o app a escuta do nome para": o uso começa a contar agora. Sem isso, o
+    // WSERV_USO em 0 contra o GetTickCount64 do Windows (ligado há horas) já parecia 10 min de ociosidade no
+    // primeiro segundo, e a escuta do nome começava no reconhecimento do Windows, que não pegava o nome; ela
+    // só voltava ao Whisper depois que a pessoa usasse o assistente uma vez)
+    static INICIO: std::sync::Once = std::sync::Once::new();
+    INICIO.call_once(|| WSERV_USO.store(agora(), Ordering::SeqCst));
     agora().saturating_sub(WSERV_USO.load(Ordering::SeqCst)) > 10 * 60000
 }
 fn porta_livre() -> Option<u16> {

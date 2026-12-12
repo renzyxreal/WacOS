@@ -46,8 +46,24 @@ pub fn wide_toolbar() -> bool {
     }
 }
 const Z: RectF = RectF { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
+/// semaforos_direita=1: largura (pt) que a barra deixa livre na ponta direita para os três botões da janela
+pub fn reserva_luzes() -> f32 {
+    if !semaforo::direita() {
+        return 0.0;
+    }
+    semaforo::faixa_botoes(x0_luzes(), 23.0, 7.0) + 4.0
+}
+/// centro do primeiro botão (pt, da borda esquerda): o mesmo do projeto, 26 no macOS 27
+fn x0_luzes() -> f32 {
+    if s().tahoe_lay {
+        26.0
+    } else {
+        23.0
+    }
+}
 pub fn tool_rect(k: usize) -> RectF {
     let (sw, _) = client_dip();
+    let sw = sw - reserva_luzes();
     let cy = s().lay.tool_cy;
     let h = lay::BTN / 2.0;
     let sbw = s().lay.sidebar_w;
@@ -204,12 +220,14 @@ pub fn slider_rect() -> RectF {
     let cy = sh - s().lay.status_h / 2.0;
     rf(sw - 14.0 - lay::SLIDER_W, cy - 8.0, sw - 14.0, cy + 8.0)
 }
-/// botões da janela: padrão do projeto 14 pt, 23 entre centros; Tahoe: centros 26, 49, 72
+/// botões da janela: padrão do projeto 14 pt, 23 entre centros; Tahoe: centros 26, 49, 72. Com
+/// semaforos_direita=1 ficam no canto direito, na ordem do Windows (minimizar, ampliar, fechar: o fechar na ponta)
 pub fn light_center(k: i32) -> Ponto {
+    let w = client_dip().0;
     if !s().tahoe_lay && crate::leopard_theme() {
-        return pt(14.5 + k as f32 * 21.0, 12.0); // Leopard: na linha do título (22 px), 21 entre centros
+        return pt(semaforo::luz_x(k, w, 14.5, 21.0), 12.0); // Leopard: na linha do título (22 px), 21 entre centros
     }
-    pt(if s().tahoe_lay { 26.0 } else { 23.0 } + k as f32 * 23.0, s().lay.tool_cy)
+    pt(semaforo::luz_x(k, w, x0_luzes(), 23.0), s().lay.tool_cy)
 }
 pub fn hit_light(p: Ponto) -> i32 {
     (0..3).find(|&k| {
@@ -218,7 +236,16 @@ pub fn hit_light(p: Ponto) -> i32 {
     }).unwrap_or(-1)
 }
 pub fn over_lights_area(p: Ponto) -> bool {
-    p.x >= 5.0 && p.x < light_center(2).x + 15.0 && (p.y - light_center(0).y).abs() <= 10.0
+    // as três bolinhas: com semaforos_direita=1 o minimizar é o mais afastado da ponta, a dois passos dela, e
+    // ficava fora da faixa (só o fechar e o ampliar entravam): a faixa vai do centro mais à esquerda ao mais à direita
+    let (mut esq, mut dir) = (f32::INFINITY, f32::NEG_INFINITY);
+    for k in 0..3 {
+        let x = light_center(k).x;
+        esq = esq.min(x);
+        dir = dir.max(x);
+    }
+    let esq = if semaforo::direita() { esq - 13.0 } else { 5.0 };
+    p.x >= esq && p.x < dir + 15.0 && (p.y - light_center(0).y).abs() <= 10.0
 }
 /// borda da barra lateral (abaixo da barra de cima): arrastar muda a largura
 pub fn over_side_edge(p: Ponto) -> bool {

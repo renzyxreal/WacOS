@@ -489,6 +489,17 @@ fn paint_world_golden(sz: D2D_SIZE_F, dark: bool) {
 
 const TABS: [&str; 4] = ["Relógio Mundial", "Alarmes", "Cronômetro", "Timer"];
 
+/// semaforos_direita=1 (Ajustes > Experimental > Botões da janela à direita): a WacOSWindow.dll põe os três botões no
+/// canto DIREITO da barra unificada, nos primeiros 84 pt. O que a barra ancora à direita recua essa faixa, senão fica
+/// por baixo deles (o clique também seria dos botões)
+fn recuo_dir() -> f32 {
+    if comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
     let txt = if dark { rgb(245, 245, 247, 1.0) } else { rgb(29, 29, 31, 1.0) };
     let mut ws = [0f32; 4];
@@ -511,7 +522,8 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
         x += ws[i];
     }
     if a().tab <= 1 {
-        let add = rf(sz.width - 8.0 - 36.0, 8.0, sz.width - 8.0, 44.0);
+        let d = recuo_dir();
+        let add = rf(sz.width - 8.0 - 36.0 - d, 8.0, sz.width - 8.0 - d, 44.0);
         glass_button(add, dark, false);
         icon_plus(pt((add.left + add.right) / 2.0, 26.0), txt, 7.0);
         hit(H::Add, 0, add);

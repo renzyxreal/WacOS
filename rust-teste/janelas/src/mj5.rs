@@ -100,6 +100,8 @@ fn reg_static(nome: &'static str, slot: &'static AtomicU32) -> u32 {
     v
 }
 static MSG_SETTINGS: AtomicU32 = AtomicU32::new(0);
+/// a janela pediu atenção (pisca do Windows, uma notificação): o Shell avisa quando o pulo está desligado
+static MSG_PISCOU: AtomicU32 = AtomicU32::new(0);
 static MSG_SHOW: AtomicU32 = AtomicU32::new(0);
 static MSG_MOVE: AtomicU32 = AtomicU32::new(0);
 pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM, _id: usize, rf_: usize) -> LRESULT {
@@ -134,6 +136,11 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             // o tema pode ter mudado a altura da barra (Leopard: 22): refaz a moldura e reposiciona a faixa
             let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             paint(i);
+        }
+        let msg_piscou = reg_static("ShellJanelaPiscou", &MSG_PISCOU);
+        if m == msg_piscou && msg_piscou != 0 {
+            // "Pular quando chega uma notificação" desligado: o pisca do Windows não acende e apaga os botões da janela
+            i.pisca_ate = tick().wrapping_add(3000);
         }
         // barra própria: o mouse em cima dos botões do Windows escondidos (fora da faixa, numa linha que sobrou) nem chega
         // ao app. O Chrome acendia o Fechar por baixo (o risco vermelho no canto) e um clique ali podia fechá-lo: o
@@ -480,9 +487,13 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 LRESULT(0)
             }
             WM_NCACTIVATE => {
+                // o pisca do Windows alterna ativo/inativo para chamar atenção: com o pulo da notificação desligado a
+                // janela de trás fica apagada em vez de acender e apagar os três botões
+                let piscando = i.pisca_ate != 0 && (tick().wrapping_sub(i.pisca_ate) as i32) < 0;
+                let ativo = if piscando && GetForegroundWindow() != h { false } else { w_.0 != 0 };
                 if !i.custom && i.rgn.cx != 0 {
                     // sem o desenho clássico da barra (lParam -1); pintamos nós
-                    i.active = w_.0 != 0;
+                    i.active = ativo;
                     DefSubclassProc(h, m, w_, LPARAM(-1));
                     paint_nc(i);
                     paint(i);
@@ -494,7 +505,7 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                     }
                     return LRESULT(1);
                 }
-                i.active = w_.0 != 0;
+                i.active = ativo;
                 if i.custom {
                     // a cor lembrada do novo estado já neste quadro (antes ficava a do estado anterior até a leitura)
                     cores_do_estado(i, i.active);
@@ -671,6 +682,9 @@ pub fn attach(h: HWND, mode: i32) {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(overlay_proc), hInstance: g_mod(), lpszClassName: w!("MacJanelaBarra"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
         }
         cria_fabricas();
+        // janela nova: lê o ajustes.txt agora, sem o valor que sobrou do cache de 3 s desta thread (o "Botões da janela à
+        // direita" salvo antes de abrir a janela já vale nela)
+        tema_tahoe_f(true);
         let ip = Box::into_raw(Box::new(Info::new(h)));
         let i = &mut *ip;
         i.style = get_style(h);

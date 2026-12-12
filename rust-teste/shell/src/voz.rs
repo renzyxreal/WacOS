@@ -1457,14 +1457,24 @@ fn escuta_palavra(to: isize, msg: u32, nome: &str, gen: i32) -> Result<u32> {
     }))?;
     ses.StartAsync()?.get()?;
     log!("voz: esperando a palavra \"{nome}\" ({})", if tag.is_empty() { "idioma de fala do Windows" } else { &tag });
+    let mut t = 0u32;
+    let mut troca = false;
     while gen == PAL_GEN.load(Ordering::SeqCst) && fim.load(Ordering::SeqCst) < 0 {
         std::thread::sleep(std::time::Duration::from_millis(150));
+        // a cada ~5 s: se o Whisper ficou pronto (a pessoa usou o assistente), a escuta do nome volta para ele.
+        // Antes ela ficava no reconhecimento do Windows até o Shell reiniciar
+        t += 1;
+        if t % 34 == 0 && palavra_pelo_whisper() {
+            log!("voz: o Whisper ficou pronto; a escuta do nome volta para ele");
+            troca = true;
+            break;
+        }
     }
     if fim.load(Ordering::SeqCst) < 0 {
         if let Ok(op) = ses.CancelAsync() {
             let _ = op.get();
         }
-        return Ok(0);
+        return Ok(if troca { 1000 } else { 0 });
     }
     log!("voz: a escuta da palavra parou sozinha ({})", fim.load(Ordering::SeqCst));
     Ok(3000)
