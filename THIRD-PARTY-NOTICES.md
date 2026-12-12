@@ -1,5 +1,12 @@
 # Third-party notices
 
+## Finder sidebar templates
+
+The 48 × 48 PNG masks in `icones/finder-sidebar` use Apple artwork from macOS 27.3. Apple Inc. retains the rights to this artwork. The masks are third-party material under the [WacOS license](LICENSE) and remain subject to the applicable [Apple software license](https://www.apple.com/legal/sla/) and [SF Symbols terms](https://developer.apple.com/sf-symbols/).
+
+- `applications.png` comes from `CoreTypes.bundle/Contents/Resources/SidebarApplicationsFolder.icns`.
+- The other masks were rendered through AppKit using the system symbols `clock`, `menubar.dock.rectangle`, `doc`, `arrow.down.circle`, `photo`, `music.note`, `film`, `house`, `icloud`, `display`, `internaldrive`, `externaldrive` and `folder`. Documents and remote drives both use `doc`.
+
 ## Stage Manager for Windows
 
 The Stage Manager engine in `src/shell/palco.cpp` (parking windows off the desktop with a recovery journal, the stage and strip model, the window catalog rules and the foreground handling) is a C++ port of [stage-manager-for-windows](https://github.com/e1roy/stage-manager-for-windows) by e1roy, itself a fork of [renkai9418/stage-bar](https://github.com/renkai9418/stage-bar).

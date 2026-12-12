@@ -380,19 +380,33 @@ pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
         let (mut w_, mut h) = (0, 0);
         cv.GetSize(&mut w_, &mut h).ok()?;
-        let mut px = vec![0u8; (w_ * h * 4) as usize];
+        let pixels = w_.checked_mul(h)?;
+        if pixels == 0 || pixels > 4096 * 4096 {
+            return None;
+        }
+        let mut px = vec![0u8; pixels as usize * 4];
         cv.CopyPixels(std::ptr::null(), w_ * 4, &mut px).ok()?;
         Some((w_, h, px))
     }
 }
-/// bitmap de um PNG do pacote (icones\<pasta>\<nome>.png), guardado por alvo de desenho
+const SIDEBAR_DIR: &str = "finder-sidebar";
+
 fn pack_bitmap(rt: &ID2D1RenderTarget, dir: &str, name: &str) -> Option<ID2D1Bitmap> {
     let key = format!("{dir}\\{name}");
     if let Some(b) = s().pack_bmps.get(&key) {
         return b.clone();
     }
-    let file = install_dir().join("icones").join(dir).join(format!("{name}.png"));
-    let b = png_pixels(&file).and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
+    let filename = format!("{name}.png");
+    let custom = if dir == SIDEBAR_DIR {
+        comum::ajustes::caminho_padrao().and_then(|settings| {
+            png_pixels(&settings.with_file_name(dir).join(&filename))
+        })
+    } else {
+        None
+    };
+    let b = custom
+        .or_else(|| png_pixels(&install_dir().join("icones").join(dir).join(filename)))
+        .and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
     s().pack_bmps.insert(key, b.clone());
     b
 }
@@ -651,7 +665,7 @@ pub fn side_panel_r() -> f32 {
     19.0
 }
 /// PR #343: os ícones do Google Drive e do OneDrive (traço fino, como os outros da barra lateral), em SVG
-unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32) -> bool {
+unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, modern: bool) -> bool {
     const GOOGLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 8.28,5.03 Q 8.90,3.95 10.15,3.95 L 13.85,3.95 Q 15.10,3.95 15.72,5.03 L 20.68,13.61 Q 21.30,14.69 20.68,15.77 L 18.82,18.98 Q 18.20,20.06 16.95,20.06 L 7.05,20.06 Q 5.80,20.06 5.18,18.98 L 3.32,15.77 Q 2.70,14.69 3.32,13.61 Z"/><path d="M 9.06,4.22 L 15.10,14.69"/><path d="M 5.96,19.79 L 12.00,9.32"/><path d="M 20.99,14.69 L 8.90,14.69"/></svg>"##;
     const ONEDRIVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 6.45,18.40 A 4.45,4.45 0 1,1 6.69,9.51 A 5.75,5.75 0 0,1 17.83,11.02 A 3.70,3.70 0 1,1 18.25,18.40 Z"/><path d="M 6.69,9.51 Q 8.19,9.59 21.32,16.77"/><path d="M 2.94,16.69 Q 16.34,11.19 17.83,11.02"/></svg>"##;
     if cloud != 1 && cloud != 3 {
@@ -681,12 +695,45 @@ unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32) 
     let mut old = Default::default();
     rt.GetTransform(&mut old);
     // a largura visível dos dois SVGs igual à dos outros símbolos da barra lateral
-    let k = if google { 0.72 } else { 0.67 };
+    let k = if google { 0.72 } else { 0.67 } + if modern { 0.14 } else { 0.0 };
     let half = 12.0 * k;
     let m = comum::windows::Foundation::Numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx - half, M32: cy - half };
     rt.SetTransform(&(m * old));
     dc5.DrawSvgDocument(&doc);
     rt.SetTransform(&old);
+    true
+}
+unsafe fn draw_sidebar_symbol(rt: &ID2D1RenderTarget, b: &ID2D1Brush, entry: &SideEntry, cx: f32, cy: f32) -> bool {
+    let name = match entry.glyph {
+        0xE823 => "recents",
+        0xE71D => "applications",
+        0xE7F4 if entry.tag == VIEW_COMPUTER => "computer",
+        0xE7F4 => "desktop",
+        0xE8A5 => "documents",
+        0xE896 => "downloads",
+        0xE91B => "pictures",
+        0xE8D6 => "music",
+        0xE714 => "movies",
+        0xE80F => "home",
+        0xE753 if entry.cloud == 2 => "icloud",
+        0xEDA2 => "internal-drive",
+        0xE88E => "external-drive",
+        0xE968 => "remote-drive",
+        0xE8B7 => "folder",
+        _ => return false,
+    };
+    let Some(mask) = pack_bitmap(rt, SIDEBAR_DIR, name) else { return false };
+    let size = mask.GetPixelSize();
+    let scale = 24.0 / size.width.max(size.height) as f32;
+    let (w, h) = (size.width as f32 * scale, size.height as f32 * scale);
+    let dpi = s().scale;
+    let left = ((cx - w / 2.0) * dpi).round() / dpi;
+    let top = ((cy - h / 2.0) * dpi).round() / dpi;
+    let dest = rf(left, top, left + w, top + h);
+    let old = rt.GetAntialiasMode();
+    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    rt.FillOpacityMask(&mask, b, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&dest), None);
+    rt.SetAntialiasMode(old);
     true
 }
 pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
@@ -720,6 +767,10 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
     }
     let leo_side = !tahoe && crate::leopard_theme();
     let dark = s().dark;
+    let blue = tahoe && dark && matches!(crate::tema().accent.as_str(), "" | "azul");
+    let icon_accent = if blue { rgb(16, 165, 255, 1.0) } else { crate::accent(dark) };
+    let icon_neutral = if dark { rgb(196, 195, 197, 1.0) } else { col(pal.text.r, pal.text.g, pal.text.b, 0.70) };
+    let modern_glyph = s().f.side_glyph.clone();
     let (side_f, hdr_f) = (s().f.side.clone(), s().f.side_hdr.clone());
     for k in 0..s().side.len() {
         let e = s().side[k].clone();
@@ -794,8 +845,14 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             b.SetColor(&crate::rgb_u32(e.tag_color));
             rt.FillEllipse(&ell(pt(24.7 + dx, cy), 5.0, 5.0), b);
         } else {
-            // os ícones da barra lateral na cor de destaque, mais clara no escuro, como no Mac
-            b.SetColor(&crate::accent(dark));
+            let color = if tahoe && (e.fav < 0 || e.glyph == 0xE80F) {
+                icon_neutral
+            } else if blue && cur {
+                rgb(45, 179, 255, 1.0)
+            } else {
+                icon_accent
+            };
+            b.SetColor(&color);
             let pasta = [0xE7F4, 0xE8A5, 0xE896, 0xE91B, 0xE8D6, 0xE714, 0xE80F, 0xE8B7].contains(&e.glyph);
             let leo_icon = if leo_side {
                 Some(if e.tag == VIEW_COMPUTER {
@@ -827,7 +884,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 None
             };
             let ib = rf(16.7 + dx, cy - 8.0, 32.7 + dx, cy + 8.0);
-            if draw_cloud_brand(rt, e.cloud, 24.7 + dx, cy) {
+            let cx = 24.7 + dx;
+            if draw_cloud_brand(rt, e.cloud, cx, cy, tahoe) || (tahoe && draw_sidebar_symbol(rt, &bb, &e, cx, cy)) {
             } else if leo_icon.map(|n| draw_leo_png(rt, n, ib)).unwrap_or(false) {
             } else if leo_side && pasta {
                 draw_folder(rt, ib, if e.glyph == 0xE8B7 { 0 } else { e.glyph }, b);
@@ -835,7 +893,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 if leo_side {
                     b.SetColor(&if cur { col(1.0, 1.0, 1.0, 1.0) } else { rgb(96, 110, 128, 1.0) });
                 }
-                draw_glyph(rt, e.glyph, rf(15.7 + dx, y, 33.7 + dx, y + srh), &bb, None);
+                let half = if tahoe { 10.0 } else { 9.0 };
+                draw_glyph(rt, e.glyph, rf(cx - half, y, cx + half, y + srh), &bb, tahoe.then_some(&modern_glyph));
             }
         }
         b.SetColor(&if tahoe && cur {

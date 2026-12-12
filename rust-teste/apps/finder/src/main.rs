@@ -283,6 +283,7 @@ fn create_formats() -> (Fonts, String, String, DWRITE_FONT_WEIGHT) {
     }
     let fonts = Fonts {
         glyph: format(&icons, 14.0, nw, c, m, false),
+        side_glyph: format(&icons, 18.0, nw, c, m, false),
         side: f(13.0, body, l, m, false),
         side_hdr: f(11.0, sb, l, n, false),
         title: f(15.0, sb, l, m, false),
