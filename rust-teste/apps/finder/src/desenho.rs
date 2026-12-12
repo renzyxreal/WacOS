@@ -12,6 +12,7 @@ use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+use comum::windows::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_REMOTE, DRIVE_REMOVABLE};
 use comum::*;
 
 use crate::base::*;
@@ -371,6 +372,9 @@ pub unsafe fn draw_tool_icon(rt: &ID2D1RenderTarget, k: usize, r: RectF, b: &ID2
 
 // ---- pastas, documentos e discos
 pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
+    scaled_png_pixels(file, 0)
+}
+fn scaled_png_pixels(file: &std::path::Path, side: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let p = wz(&file.to_string_lossy());
@@ -378,6 +382,17 @@ pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         let fr = dec.GetFrame(0).ok()?;
         let cv = f.CreateFormatConverter().ok()?;
         cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        if side > 0 {
+            let (mut width, mut height) = (0, 0);
+            cv.GetSize(&mut width, &mut height).ok()?;
+            if side < width && width == height {
+                let scaler = f.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&cv, side, side, WICBitmapInterpolationModeFant).ok()?;
+                let mut px = vec![0u8; (side * side * 4) as usize];
+                scaler.CopyPixels(std::ptr::null(), side * 4, &mut px).ok()?;
+                return Some((side, side, px));
+            }
+        }
         let (mut w_, mut h) = (0, 0);
         cv.GetSize(&mut w_, &mut h).ok()?;
         let mut px = vec![0u8; (w_ * h * 4) as usize];
@@ -1143,8 +1158,74 @@ pub fn thumb_bucket() -> i32 {
 pub fn is_app_file(e: &Entry) -> bool {
     ["exe", "msi", "lnk", "url", "appref-ms"].contains(&ext_of(e).as_str())
 }
-/// Disco no estilo do Mac: caixa prateada achatada com faixa escura e luz.
-pub unsafe fn draw_drive(rt: &ID2D1RenderTarget, bx: RectF, b: &ID2D1SolidColorBrush) {
+fn drive_asset(kind: u32, leopard: bool) -> &'static str {
+    match kind {
+        DRIVE_CDROM => "CD",
+        DRIVE_REMOTE if leopard => "side rede",
+        DRIVE_REMOVABLE if leopard => "side removivel",
+        _ if leopard => "side disco",
+        _ => "HD",
+    }
+}
+
+fn tint_drive(px: &mut [u8], kind: u32) {
+    let tint = match kind {
+        DRIVE_REMOVABLE => [0.23, 0.76, 1.18],
+        DRIVE_REMOTE => [1.15, 0.84, 0.36],
+        _ => return,
+    };
+    for p in px.chunks_exact_mut(4) {
+        let light = 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.30 * p[2] as f32;
+        for (channel, factor) in tint.iter().enumerate() {
+            let color = 0.2 * p[channel] as f32 + 0.8 * light * factor;
+            p[channel] = color.round().min(p[3] as f32) as u8;
+        }
+    }
+}
+
+fn drive_bitmap(rt: &ID2D1RenderTarget, kind: u32, side: u32) -> Option<ID2D1Bitmap> {
+    let key = format!("drive:{kind}:{side}");
+    if let Some(bmp) = s().pack_bmps.get(&key) {
+        return bmp.clone();
+    }
+    let file = install_dir().join("icones/sequoia").join(format!("{}.png", drive_asset(kind, false)));
+    let bmp = scaled_png_pixels(&file, side).and_then(|(w, h, mut px)| {
+        tint_drive(&mut px, kind);
+        unsafe { bitmap_bgra(rt, w, h, &px) }
+    });
+    s().pack_bmps.insert(key, bmp.clone());
+    bmp
+}
+
+unsafe fn draw_drive(rt: &ID2D1RenderTarget, kind: u32, bx: RectF, b: &ID2D1SolidColorBrush) {
+    if !s().tahoe && crate::leopard_theme() && draw_leo_png(rt, drive_asset(kind, true), bx) {
+        return;
+    }
+    let side = (bx.right - bx.left).min(bx.bottom - bx.top);
+    let x = (bx.left + bx.right - side) * 0.5;
+    let y = (bx.top + bx.bottom - side) * 0.5;
+    let square = rf(x, y, x + side, y + side);
+    let pixels = (side * s().scale).ceil().clamp(1.0, 256.0) as u32;
+    let pixels = if pixels <= 64 { pixels } else { pixels.next_power_of_two() };
+    if let Some(bmp) = drive_bitmap(rt, kind, pixels) {
+        rt.DrawBitmap(&bmp, Some(&square), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+    } else {
+        draw_drive_fallback(rt, square, b);
+    }
+    if kind == DRIVE_REMOTE {
+        let c = pt(x + side * 0.74, y + side * 0.74);
+        let r = side * 0.22;
+        let stroke = (r * 0.15).max(0.8);
+        b.SetColor(&col(0.02, 0.36, 0.82, 1.0));
+        rt.FillEllipse(&ell(c, r, r), b);
+        b.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+        rt.DrawEllipse(&ell(c, r, r), b, stroke, None);
+        rt.DrawEllipse(&ell(c, r * 0.44, r), b, stroke, None);
+        rt.DrawLine(pt(c.x - r, c.y), pt(c.x + r, c.y), b, stroke, None);
+    }
+}
+
+unsafe fn draw_drive_fallback(rt: &ID2D1RenderTarget, bx: RectF, b: &ID2D1SolidColorBrush) {
     let w_ = bx.right - bx.left;
     let h = w_ * 0.62;
     let (cx, bottom) = ((bx.left + bx.right) / 2.0, bx.bottom - w_ * 0.08);
@@ -1178,10 +1259,6 @@ pub fn thumb_alpha(key: &str) -> f32 {
     let a_ = a_.max(0.0);
     a_ * (2.0 - a_) // desacelera no fim
 }
-fn is_drive_root(p: &str) -> bool {
-    let b = p.as_bytes();
-    b.len() == 3 && b[1] == b':'
-}
 pub fn dim_color(mut c: D2D1_COLOR_F, hidden: bool, factor: f32) -> D2D1_COLOR_F {
     if hidden {
         c.a *= factor;
@@ -1190,25 +1267,15 @@ pub fn dim_color(mut c: D2D1_COLOR_F, hidden: bool, factor: f32) -> D2D1_COLOR_F
 }
 unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &ID2D1SolidColorBrush) {
     let tahoe = s().tahoe;
-    if !tahoe && crate::leopard_theme() {
-        // Leopard: discos e documentos com os ícones do 10.5
-        if e.dir && is_drive_root(&e.path) {
-            let pw = wz(&e.path);
-            let rem = comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(pc(&pw)) == 2;
-            if draw_leo_png(rt, if rem { "side removivel" } else { "side disco" }, ir) {
-                return;
-            }
-        }
-        if !e.dir {
-            let n = leopard::doc_icon(&e.name);
-            if !n.is_empty() && draw_leo_png(rt, n, ir) {
-                return;
-            }
-        }
-    }
     if e.dir && is_drive_root(&e.path) {
-        draw_drive(rt, ir, b);
+        draw_drive(rt, e.drive_type, ir, b);
         return;
+    }
+    if !e.dir && !tahoe && crate::leopard_theme() {
+        let n = leopard::doc_icon(&e.name);
+        if !n.is_empty() && draw_leo_png(rt, n, ir) {
+            return;
+        }
     }
     if e.dir && pastacor::draw(rt, &e.path, ir, tahoe) {
         return; // cor e símbolo escolhidos (Personalizar Pasta)
@@ -1270,6 +1337,10 @@ pub unsafe fn draw_entry_icon(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
 /// sem esmaecer os ocultos: o Quick Look mostra o arquivo em cheio (porte do GitHub PR #78)
 pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b: &ID2D1SolidColorBrush) {
     let tahoe = s().tahoe;
+    if e.dir && is_drive_root(&e.path) {
+        draw_drive(rt, e.drive_type, bx, b);
+        return;
+    }
     if e.dir && pastacor::draw(rt, &e.path, bx, tahoe) {
         return;
     }
@@ -1434,6 +1505,41 @@ pub fn hit_header(p: Ponto) -> Option<SortCol> {
 #[allow(unused)]
 fn _uso() {
     let _ = unsafe { GetTickCount() };
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+    use comum::windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+    #[test]
+    fn only_volume_roots_get_drive_icons() {
+        for root in ["C:\\", "e:/", "T:\\"] {
+            assert!(is_drive_root(root));
+        }
+        for path in ["", "C:", "C:x", "C:\\x", "1:\\", "\\\\server\\share"] {
+            assert!(!is_drive_root(path));
+        }
+    }
+
+    #[test]
+    fn volumes_use_distinct_artwork() {
+        assert_eq!(drive_asset(DRIVE_FIXED, false), "HD");
+        assert_eq!(drive_asset(DRIVE_CDROM, false), "CD");
+        assert_eq!(drive_asset(DRIVE_REMOTE, true), "side rede");
+        assert_eq!(drive_asset(DRIVE_REMOVABLE, true), "side removivel");
+        let pixel = [120, 120, 120, 128];
+        let [fixed, usb, network] = [DRIVE_FIXED, DRIVE_REMOVABLE, DRIVE_REMOTE].map(|kind| {
+            let mut result = pixel;
+            tint_drive(&mut result, kind);
+            assert_eq!(result[3], pixel[3]);
+            assert!(result[..3].iter().all(|&c| c <= result[3]));
+            result
+        });
+        assert_eq!(fixed, pixel);
+        assert!(usb[2] > usb[1] && usb[1] > usb[0]);
+        assert!(network[0] > network[1] && network[1] > network[2]);
+    }
 }
 
 #[cfg(test)]

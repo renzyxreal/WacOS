@@ -695,11 +695,20 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
 }
 /// item de um caminho (etiquetas, buscas, Lixeira)
 pub fn entry_from_path(p: &str) -> Option<Entry> {
+    let drive_type = if is_drive_root(p) {
+        unsafe { comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(pc(&wz(p))) }
+    } else {
+        0
+    };
+    entry_with_drive_type(p, drive_type)
+}
+
+pub fn entry_with_drive_type(p: &str, drive_type: u32) -> Option<Entry> {
     let md = std::fs::metadata(p).ok()?;
     use std::os::windows::fs::MetadataExt;
     let name = file_name(p);
-    let hidden = is_hidden_entry(md.file_attributes(), &name);
-    let mut e = Entry { path: p.into(), name, dir: md.is_dir(), hidden, mtime: md.last_write_time(), size: md.file_size(), ctime: md.creation_time(), ..Default::default() };
+    let hidden = drive_type == 0 && is_hidden_entry(md.file_attributes(), &name);
+    let mut e = Entry { path: p.into(), name, dir: md.is_dir(), hidden, drive_type, mtime: md.last_write_time(), size: md.file_size(), ctime: md.creation_time(), ..Default::default() };
     e.label = e.name.clone();
     strip_lnk(&mut e);
     if e.dir {

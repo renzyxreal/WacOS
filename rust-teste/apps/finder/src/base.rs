@@ -13,6 +13,10 @@ use comum::*;
 use crate::estado::*;
 use crate::tags;
 
+pub fn is_drive_root(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'\\' | b'/'] if letter.is_ascii_alphabetic())
+}
+
 #[derive(Clone, Default)]
 pub struct Entry {
     pub name: String,
@@ -21,6 +25,7 @@ pub struct Entry {
     pub label: String,
     pub dir: bool,
     pub hidden: bool,
+    pub drive_type: u32,
     /// símbolo gravado na pasta (Mesa, Documentos...)
     pub emblem: u16,
     pub mtime: u64,

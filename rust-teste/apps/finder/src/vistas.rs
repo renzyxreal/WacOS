@@ -54,7 +54,7 @@ pub fn load_tag_items() {
             if ![2, 3, 4, 5].contains(&t) {
                 continue; // removível, fixo, rede, CD
             }
-            let Some(mut e) = entry_from_path(&root) else { continue };
+            let Some(mut e) = entry_with_drive_type(&root, t) else { continue };
             e.name = display_name(&root);
             e.label = e.name.clone();
             e.path = root;
