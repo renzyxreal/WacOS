@@ -2,6 +2,7 @@
 //! Os dicionários são os mesmos idioma_<código>.inc do C++, convertidos pelo build.rs.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Globalization::*;
@@ -53,8 +54,8 @@ pub const INFO: [Info; COUNT] = [
 pub const MENU_ORDER: [usize; COUNT] = [EN, PT, ES, FR, DE, IT, PL, RU, TR, VI, AR, JA, KO, ZH];
 
 static LANG: Global<Option<usize>> = Global::new(None);
-static DICTS: Global<[Option<HashMap<&'static str, &'static str>>; COUNT]> =
-    Global::new([None, None, None, None, None, None, None, None, None, None, None, None, None, None]);
+const EMPTY_DICT: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+static DICTS: [OnceLock<HashMap<&'static str, &'static str>>; COUNT] = [EMPTY_DICT; COUNT];
 
 pub fn from_code(c: &str) -> usize {
     let c = c.to_lowercase();
@@ -117,8 +118,7 @@ fn tabela(l: usize) -> Option<&'static [(&'static str, &'static str)]> {
 }
 pub fn map_for(l: usize) -> Option<&'static HashMap<&'static str, &'static str>> {
     let t = tabela(l)?;
-    let d = &mut DICTS.get()[l];
-    Some(d.get_or_insert_with(|| t.iter().copied().collect()))
+    Some(DICTS[l].get_or_init(|| t.iter().copied().collect()))
 }
 
 /// pt -> idioma escolhido; sem tradução: inglês; sem inglês: None
