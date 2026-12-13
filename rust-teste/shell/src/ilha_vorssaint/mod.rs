@@ -6,6 +6,7 @@
 pub mod activities;
 pub mod components;
 pub mod config;
+pub mod fixtures;
 pub mod glifos;
 pub mod input;
 pub mod layout;
@@ -298,7 +299,7 @@ pub unsafe fn paint_on(dc: &ID2D1DeviceContext) {
     let mem_hist: Vec<f32> = st.st.mem.iter().copied().collect();
     let net_hist: Vec<f32> = st.st.net.iter().copied().collect();
     let pos = if st.m.has {
-        (st.m.pos + if st.m.playing && st.foto.is_none() { (now - st.m.at) / 1000.0 } else { 0.0 }).clamp(0.0, st.m.len.max(0.0))
+        (st.m.pos + if st.m.playing && st.foto.is_none() && vs.foto_mode.is_none() { (now - st.m.at) / 1000.0 } else { 0.0 }).clamp(0.0, st.m.len.max(0.0))
     } else {
         0.0
     };

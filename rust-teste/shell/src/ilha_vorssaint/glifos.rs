@@ -361,6 +361,164 @@ pub unsafe fn draw_glyph(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nam
             line(13.5, 6.5, 10.5, 17.5);
             polyline(&[(15.5, 8.0), (19.5, 12.0), (15.5, 16.0)], false, false);
         }
+        // ---- Glifos autocontidos para ícones comuns (garantem nitidez mesmo sem pasta icones/simbolos)
+        "slider.horizontal.3" => {
+            line(4.0, 6.5, 20.0, 6.5);
+            dc.FillEllipse(&ell(p(9.0, 6.5), 2.2 * s, 2.2 * s), br);
+            line(4.0, 12.0, 20.0, 12.0);
+            dc.FillEllipse(&ell(p(15.5, 12.0), 2.2 * s, 2.2 * s), br);
+            line(4.0, 17.5, 20.0, 17.5);
+            dc.FillEllipse(&ell(p(10.5, 17.5), 2.2 * s, 2.2 * s), br);
+        }
+        "music.note" => {
+            polyline(&[(9.5, 17.0), (9.5, 6.5), (18.5, 4.5), (18.5, 15.0)], false, false);
+            dc.FillEllipse(&ell(p(7.2, 17.5), 2.6 * s, 2.1 * s), br);
+            dc.FillEllipse(&ell(p(16.2, 15.5), 2.6 * s, 2.1 * s), br);
+        }
+        "calendar" => {
+            dc.DrawRoundedRectangle(&rr(r2(4.0, 5.5, 16.0, 14.5), 2.8 * s, 2.8 * s), br, sw, st_ref);
+            line(4.2, 10.0, 19.8, 10.0);
+            line(8.2, 3.8, 8.2, 6.6);
+            line(15.8, 3.8, 15.8, 6.6);
+            for (dx, dy) in [(8.0, 13.5), (12.0, 13.5), (16.0, 13.5), (8.0, 16.8), (12.0, 16.8)] {
+                dc.FillEllipse(&ell(p(dx, dy), 1.0 * s, 1.0 * s), br);
+            }
+        }
+        "timer" => {
+            dc.DrawEllipse(&ell(p(12.0, 13.0), 7.6 * s, 7.6 * s), br, sw, st_ref);
+            line(9.5, 3.5, 14.5, 3.5);
+            line(12.0, 3.5, 12.0, 5.4);
+            line(12.0, 13.0, 15.6, 9.4);
+            dc.FillEllipse(&ell(p(12.0, 13.0), 1.2 * s, 1.2 * s), br);
+        }
+        "note.text" => {
+            dc.DrawRoundedRectangle(&rr(r2(4.5, 4.0, 15.0, 16.0), 2.6 * s, 2.6 * s), br, sw, st_ref);
+            line(8.0, 9.0, 16.0, 9.0);
+            line(8.0, 12.5, 16.0, 12.5);
+            line(8.0, 16.0, 13.0, 16.0);
+        }
+        "sparkles" => {
+            polyline(&[(10.0, 4.0), (11.5, 9.5), (17.0, 11.0), (11.5, 12.5), (10.0, 18.0), (8.5, 12.5), (3.0, 11.0), (8.5, 9.5)], true, true);
+            polyline(&[(18.0, 14.0), (18.8, 16.6), (21.4, 17.4), (18.8, 18.2), (18.0, 20.8), (17.2, 18.2), (14.6, 17.4), (17.2, 16.6)], true, true);
+        }
+        "play.fill" => {
+            polyline(&[(7.0, 5.2), (19.0, 12.0), (7.0, 18.8)], true, true);
+        }
+        "pause.fill" => {
+            dc.FillRoundedRectangle(&rr(r2(6.5, 5.5, 4.0, 13.0), 1.2 * s, 1.2 * s), br);
+            dc.FillRoundedRectangle(&rr(r2(13.5, 5.5, 4.0, 13.0), 1.2 * s, 1.2 * s), br);
+        }
+        "forward.fill" => {
+            polyline(&[(4.5, 6.5), (12.0, 12.0), (4.5, 17.5)], true, true);
+            polyline(&[(12.5, 6.5), (20.0, 12.0), (12.5, 17.5)], true, true);
+        }
+        "speaker.wave.2.fill" => {
+            polyline(&[(3.5, 9.5), (7.5, 9.5), (12.0, 5.5), (12.0, 18.5), (7.5, 14.5), (3.5, 14.5)], true, true);
+            polyline(&[(15.5, 9.2), (17.0, 12.0), (15.5, 14.8)], false, false);
+            polyline(&[(18.5, 6.8), (20.8, 12.0), (18.5, 17.2)], false, false);
+        }
+        "speaker.slash.fill" => {
+            polyline(&[(3.5, 9.5), (7.5, 9.5), (12.0, 5.5), (12.0, 18.5), (7.5, 14.5), (3.5, 14.5)], true, true);
+            line(15.5, 9.2, 20.5, 14.8);
+            line(20.5, 9.2, 15.5, 14.8);
+        }
+        "sun.max.fill" => {
+            dc.FillEllipse(&ell(p(12.0, 12.0), 4.4 * s, 4.4 * s), br);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (sn, cs) = a.sin_cos();
+                line(12.0 + cs * 6.8, 12.0 + sn * 6.8, 12.0 + cs * 9.2, 12.0 + sn * 9.2);
+            }
+        }
+        "chevron.left" => {
+            polyline(&[(15.0, 6.0), (9.0, 12.0), (15.0, 18.0)], false, false);
+        }
+        "chevron.down" => {
+            polyline(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)], false, false);
+        }
+        "magnifyingglass" => {
+            dc.DrawEllipse(&ell(p(10.5, 10.5), 5.8 * s, 5.8 * s), br, sw, st_ref);
+            line(15.0, 15.0, 19.8, 19.8);
+        }
+        "pin" | "pin.fill" => {
+            let filled = name.ends_with(".fill");
+            polyline(&[(8.5, 4.8), (15.5, 4.8), (14.5, 10.5), (17.2, 13.0), (6.8, 13.0), (9.5, 10.5)], true, filled);
+            line(12.0, 13.0, 12.0, 20.0);
+        }
+        "trash" => {
+            line(5.0, 6.8, 19.0, 6.8);
+            line(9.5, 4.5, 14.5, 4.5);
+            dc.DrawRoundedRectangle(&rr(r2(6.8, 8.2, 10.4, 11.8), 1.8 * s, 1.8 * s), br, sw, st_ref);
+            line(10.2, 11.0, 10.2, 17.0);
+            line(13.8, 11.0, 13.8, 17.0);
+        }
+        "link" => {
+            dc.DrawRoundedRectangle(&rr(r2(3.5, 8.5, 8.8, 7.0), 3.4 * s, 3.4 * s), br, sw, st_ref);
+            dc.DrawRoundedRectangle(&rr(r2(11.7, 8.5, 8.8, 7.0), 3.4 * s, 3.4 * s), br, sw, st_ref);
+            line(9.0, 12.0, 15.0, 12.0);
+        }
+        "desktopcomputer" => {
+            dc.DrawRoundedRectangle(&rr(r2(3.5, 4.5, 17.0, 12.0), 2.2 * s, 2.2 * s), br, sw, st_ref);
+            line(8.5, 19.8, 15.5, 19.8);
+            line(12.0, 16.5, 12.0, 19.8);
+        }
+        "arrow.down.circle.fill" => {
+            dc.FillEllipse(&ell(p(12.0, 12.0), 9.0 * s, 9.0 * s), br);
+            br.SetColor(&Cor { r: 0.0, g: 0.0, b: 0.0, a: color.a });
+            line(12.0, 7.5, 12.0, 15.8);
+            polyline(&[(8.8, 12.6), (12.0, 16.0), (15.2, 12.6)], false, false);
+            br.SetColor(&color);
+        }
+        "arrow.counterclockwise" => {
+            polyline(&[(5.5, 12.0), (6.5, 16.8), (11.0, 19.2), (16.2, 18.0), (19.0, 13.5), (18.0, 8.2), (13.5, 5.2), (8.0, 6.2), (5.8, 8.5)], false, false);
+            polyline(&[(5.5, 5.0), (5.5, 9.0), (9.5, 9.0)], false, false);
+        }
+        "arrow.uturn.backward" => {
+            polyline(&[(8.5, 6.0), (4.8, 9.5), (8.5, 13.0)], false, false);
+            polyline(&[(5.2, 9.5), (15.5, 9.5), (18.8, 12.0), (18.8, 16.2), (15.5, 18.5), (8.5, 18.5)], false, false);
+        }
+        "battery.100percent" | "battery.100percent.bolt" => {
+            dc.DrawRoundedRectangle(&rr(r2(3.5, 7.5, 15.5, 9.0), 2.2 * s, 2.2 * s), br, sw, st_ref);
+            dc.FillRoundedRectangle(&rr(r2(19.6, 10.2, 1.8, 3.6), 0.7 * s, 0.7 * s), br);
+            if name.ends_with(".bolt") {
+                polyline(&[(12.2, 9.2), (9.6, 12.4), (12.0, 12.4), (10.6, 15.2), (13.4, 11.8), (11.2, 11.8)], true, true);
+            } else {
+                dc.FillRoundedRectangle(&rr(r2(5.8, 9.6, 10.8, 4.8), 1.0 * s, 1.0 * s), br);
+            }
+        }
+        "airplay.audio" => {
+            dc.DrawEllipse(&ell(p(12.0, 11.5), 7.5 * s, 7.5 * s), br, sw, st_ref);
+            dc.DrawEllipse(&ell(p(12.0, 11.5), 4.2 * s, 4.2 * s), br, sw, st_ref);
+            polyline(&[(8.2, 19.5), (12.0, 14.5), (15.8, 19.5)], true, true);
+        }
+        "list.bullet" => {
+            for y in [7.2, 12.0, 16.8] {
+                dc.FillEllipse(&ell(p(5.5, y), 1.3 * s, 1.3 * s), br);
+                line(9.2, y, 19.2, y);
+            }
+        }
+        "photo.on.rectangle.angled" => {
+            dc.DrawRoundedRectangle(&rr(r2(4.2, 5.5, 15.6, 13.0), 2.4 * s, 2.4 * s), br, sw, st_ref);
+            dc.FillEllipse(&ell(p(9.0, 9.6), 1.5 * s, 1.5 * s), br);
+            polyline(&[(6.0, 16.2), (10.5, 12.0), (13.8, 14.8), (16.0, 12.8), (18.4, 16.2)], false, false);
+        }
+        "rectangle.3.group" => {
+            dc.DrawRoundedRectangle(&rr(r2(3.5, 5.0, 8.0, 6.2), 1.8 * s, 1.8 * s), br, sw, st_ref);
+            dc.DrawRoundedRectangle(&rr(r2(13.0, 5.0, 7.5, 14.0), 1.8 * s, 1.8 * s), br, sw, st_ref);
+            dc.DrawRoundedRectangle(&rr(r2(3.5, 12.8, 8.0, 6.2), 1.8 * s, 1.8 * s), br, sw, st_ref);
+        }
+        "folder" => {
+            polyline(&[(3.5, 7.0), (9.0, 7.0), (11.0, 9.2), (20.5, 9.2), (20.5, 18.5), (3.5, 18.5)], true, false);
+        }
+        "network" => {
+            dc.DrawEllipse(&ell(p(12.0, 12.0), 8.2 * s, 8.2 * s), br, sw, st_ref);
+            dc.DrawEllipse(&ell(p(12.0, 12.0), 3.8 * s, 8.2 * s), br, sw * 0.85, st_ref);
+            line(4.2, 9.5, 19.8, 9.5);
+            line(4.2, 14.5, 19.8, 14.5);
+        }
+        "checkmark" => {
+            polyline(&[(5.5, 12.5), (10.0, 17.0), (18.8, 7.5)], false, false);
+        }
         _ => return false,
     }
     true

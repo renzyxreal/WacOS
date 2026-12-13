@@ -9253,6 +9253,10 @@ pub fn privacidade() -> i32 {
 /// modo foto: a Ilha no topo da tela com dados de exemplo (nunca lê a mídia, a área de transferência nem o registro).
 /// `estilo` notch|ilha|aviso; `modo` parada|musica|aberta|timer|volume|aviso|ola|sistema
 pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
+    if estilo.starts_with("vorssaint") || estilo.starts_with("vors") {
+        vorssaint::fixtures::foto(tela_w, estilo, modo);
+        return;
+    }
     // "painel~grafite": o tema do painel só na foto (as páginas painel-x tratam isso no px_foto)
     let modo = match modo.split_once('~') {
         Some((m, v)) if !m.starts_with("painel-") || m == "painel-musica" => {

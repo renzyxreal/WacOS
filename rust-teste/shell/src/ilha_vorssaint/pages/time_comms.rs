@@ -163,7 +163,7 @@ pub unsafe fn draw_calendar(
 ) {
     let cy = (band.top + band.bottom) * 0.5;
     let months = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
-    let m_name = months[(vs.cal_month.saturating_sub(1) as usize).min(11)];
+    let m_name = tr(months[(vs.cal_month.saturating_sub(1) as usize).min(11)]);
     let title = format!("{m_name} {}", vs.cal_year);
     let tw = measure_text_w(&title, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 22.0;
     let mt_r = rf(band.left, cy - 14.0, band.left + tw, cy + 14.0);
@@ -189,7 +189,8 @@ pub unsafe fn draw_calendar(
     }
 
     let today = local_today_days();
-    let dows = ["D", "S", "T", "Q", "Q", "S", "S"];
+    let dows: [String; 7] = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]
+        .map(|k| tr(k).chars().next().map(|c| c.to_string()).unwrap_or_else(|| k[..1].into()));
 
     let agenda_r = if vs.cal_show_month_grid {
         // Layout lado a lado: grade mensal 196 pt + divisor + agenda
@@ -225,7 +226,7 @@ pub unsafe fn draw_calendar(
             let day_id = sun + i;
             let (_, _, dom) = days_to_ymd(day_id);
             let cx = week_r.left + (i as f32 + 0.5) * cw;
-            draw_text(dc, br, dows[i as usize], 9.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - 14.0, week_r.top, cx + 14.0, week_r.top + 14.0), C_TEXT3);
+            draw_text(dc, br, &dows[i as usize], 9.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - 14.0, week_r.top, cx + 14.0, week_r.top + 14.0), C_TEXT3);
             draw_cal_day_cell(dc, br, vs, cx, week_r.top + 32.0, dom, day_id, today);
         }
         rf(page.left, week_r.bottom + 10.0, page.right, page.bottom)
@@ -354,7 +355,7 @@ pub unsafe fn draw_notifications(
     }
 
     let cw = ((page.right - page.left - 8.0) * 0.5).clamp(190.0, 260.0);
-    let ch = 98.0f32;
+    let ch = 92.0f32;
     let gap = 8.0f32;
     let list = vs.notifs.clone();
     dc.PushAxisAlignedClip(&page, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -376,8 +377,8 @@ pub unsafe fn draw_notifications(
         draw_icon_btn(dc, br, opn_r, "arrow.up.forward.app", false, vs.hover_hit == VorsHitId::NotifOpen && vs.hover_arg == i as i32, None);
         draw_icon_btn(dc, br, dis_r, "xmark", false, vs.hover_hit == VorsHitId::NotifDismiss && vs.hover_arg == i as i32, None);
 
-        draw_text(dc, br, &n.title, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 12.0, r.top + 30.0, r.right - 12.0, r.top + 48.0), C_WHITE);
-        draw_text_wrap(dc, br, &n.body, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 12.0, r.top + 48.0, r.right - 12.0, r.bottom - 10.0), col(1.0, 1.0, 1.0, 0.78));
+        draw_text(dc, br, &n.title, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 12.0, r.top + 28.0, r.right - 12.0, r.top + 45.0), C_WHITE);
+        draw_text_wrap(dc, br, &n.body, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 12.0, r.top + 46.0, r.right - 12.0, r.bottom - 8.0), col(1.0, 1.0, 1.0, 0.78));
 
         vs.hits.push(VorsHit { id: VorsHitId::NotifOpen, r: rf(r.left, r.top + 28.0, r.right, r.bottom), arg: i as i32 });
         vs.hits.push(VorsHit { id: VorsHitId::NotifOpen, r: opn_r, arg: i as i32 });

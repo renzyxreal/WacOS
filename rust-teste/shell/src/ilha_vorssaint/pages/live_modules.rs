@@ -107,12 +107,12 @@ pub unsafe fn draw_agents(
     draw_text(dc, br, &tr("Sessões ativas"), 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c3.left + 12.0, c3.top + 8.0, c3.right - 12.0, c3.top + 24.0), C_TEXT2);
     let alpha = breathing_alpha(now_ms, anim::reduce_motion());
     for (i, sess) in res.sessoes.iter().take(3).enumerate() {
-        let sy = c3.top + 26.0 + i as f32 * 22.0;
+        let sy = c3.top + 24.0 + i as f32 * 19.5;
         let sc = agent_color(sess.provedor);
         br.SetColor(&with_alpha(sc, if sess.tok5 > 0 { alpha } else { 0.45 }));
-        dc.FillEllipse(&ell(pt(c3.left + 16.0, sy + 9.0), 3.0, 3.0), br);
-        draw_text(dc, br, &sess.titulo, 11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c3.left + 25.0, sy, c3.right - 52.0, sy + 18.0), C_WHITE);
-        draw_mono(dc, br, &ia_uso::compacto(sess.tok30 as f64), 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, rf(c3.right - 50.0, sy, c3.right - 10.0, sy + 18.0), C_TEXT2);
+        dc.FillEllipse(&ell(pt(c3.left + 16.0, sy + 8.5), 3.0, 3.0), br);
+        draw_text(dc, br, &sess.titulo, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c3.left + 25.0, sy, c3.right - 52.0, sy + 17.0), C_WHITE);
+        draw_mono(dc, br, &ia_uso::compacto(sess.tok30 as f64), 9.8, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, rf(c3.right - 50.0, sy, c3.right - 10.0, sy + 17.0), C_TEXT2);
     }
 
     // Cartão 4 (Base direita): Heatmap de atividade 13 x 7

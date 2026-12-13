@@ -94,16 +94,23 @@ pub unsafe fn draw_system(
         return;
     }
 
-    // Grade balanceada de 6 cartões de métricas (72 pt de altura, squircle r18, 1.015 hover scale)
+    // Grade balanceada de 6 cartões de métricas (squircle r18, 1.015 hover scale)
+    let (gpu_has, gpu_val, gpu_temp) = if pci.tem_gpu {
+        (true, pci.gpu_now, pci.temp)
+    } else if vs.foto_mode.is_some() {
+        (true, 0.24, 54.0)
+    } else {
+        (false, 0.0, 0.0)
+    };
     let cards: [(&str, String, String, Option<f32>, Cor, Option<String>); 6] = [
         ("cpu", "CPU".into(), format!("{:.0}%", cpu_now * 100.0), Some(cpu_now), if cpu_now >= 0.85 { C_ORANGE } else { C_BLUE }, None),
         (
             "display",
             "GPU".into(),
-            if pci.tem_gpu { format!("{:.0}%", pci.gpu_now * 100.0) } else { "--".into() },
-            if pci.tem_gpu { Some(pci.gpu_now) } else { None },
-            if pci.gpu_now >= 0.85 { C_ORANGE } else { C_PURPLE },
-            if pci.temp > 0.0 { Some(format!("{:.0}°C", pci.temp)) } else { None },
+            if gpu_has { format!("{:.0}%", gpu_val * 100.0) } else { "--".into() },
+            if gpu_has { Some(gpu_val) } else { None },
+            if gpu_val >= 0.85 { C_ORANGE } else { C_PURPLE },
+            if gpu_temp > 0.0 { Some(format!("{:.0}°C", gpu_temp)) } else { None },
         ),
         ("memorychip", tr("Memória"), format!("{:.0}%", mem_now * 100.0), Some(mem_now), if mem_now >= 0.85 { C_ORANGE } else { C_GREEN }, Some(format!("{mem_used_gb:.1}G"))),
         ("internaldrive", tr("Disco"), format!("{:.0}%", disk_frac * 100.0), Some(disk_frac), if disk_frac >= 0.90 { C_ORANGE } else { col(0.65, 0.68, 0.78, 1.0) }, Some(disk_lbl)),
@@ -118,9 +125,9 @@ pub unsafe fn draw_system(
         ),
     ];
 
-    let inset = ((page.right - page.left) * 0.015).ceil() + 1.0;
-    let gap = 10.0f32;
-    let cols = if page.right - page.left >= 440.0 { 3usize } else { 2usize };
+    let inset = ((page.right - page.left) * 0.012).ceil() + 1.0;
+    let gap = 8.0f32;
+    let cols = if page.right - page.left >= 390.0 { 3usize } else { 2usize };
     let cw = (page.right - page.left - 2.0 * inset - (cols - 1) as f32 * gap) / cols as f32;
     let ch = ((page.bottom - page.top - gap) / 2.0).clamp(66.0, 96.0);
 
@@ -236,7 +243,10 @@ pub unsafe fn draw_tools(
     let gap = 6.0f32;
     let cols = if page.right - page.left >= 480.0 { 7usize } else { 5usize };
     let tw = (page.right - page.left - (cols - 1) as f32 * gap) / cols as f32;
-    let th = 72.0f32;
+    let compact_rows = cols == 5;
+    let th = if compact_rows { 61.0f32 } else { 72.0f32 };
+    let well_sz = if compact_rows { 30.0f32 } else { 34.0f32 };
+    let well_cy = if compact_rows { 17.0f32 } else { 22.0f32 };
 
     for (i, (sym, title, active, accent)) in items.iter().enumerate() {
         let c = i % cols;
@@ -249,21 +259,21 @@ pub unsafe fn draw_tools(
         let r = rf(x, y, x + tw, y + th);
         let hovered = vs.hover_hit == VorsHitId::ToolTile && vs.hover_arg == i as i32;
         let cx = (r.left + r.right) * 0.5;
-        let well = box_around(cx, r.top + 22.0, 34.0, 34.0);
-        fill_squircle(dc, br, well, 14.0, if hovered { col(1.0, 1.0, 1.0, 0.14) } else { C_CTL });
-        draw_icon(dc, br, sym, box_around(cx, r.top + 22.0, 16.5, 16.5), if *active { *accent } else { col(1.0, 1.0, 1.0, 0.85) });
+        let well = box_around(cx, r.top + well_cy, well_sz, well_sz);
+        fill_squircle(dc, br, well, if compact_rows { 12.0 } else { 14.0 }, if hovered { col(1.0, 1.0, 1.0, 0.14) } else { C_CTL });
+        draw_icon(dc, br, sym, box_around(cx, r.top + well_cy, if compact_rows { 15.0 } else { 16.5 }, if compact_rows { 15.0 } else { 16.5 }), if *active { *accent } else { col(1.0, 1.0, 1.0, 0.85) });
         if *active {
             br.SetColor(&C_GREEN);
-            dc.FillEllipse(&ell(pt(well.right - 3.0, well.top + 3.0), 3.5, 3.5), br);
+            dc.FillEllipse(&ell(pt(well.right - 3.0, well.top + 3.0), 3.2, 3.2), br);
         }
         draw_text_wrap(
             dc,
             br,
             title,
-            10.0,
+            if compact_rows { 9.5 } else { 10.0 },
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_CENTER,
-            rf(r.left, well.bottom + 4.0, r.right, r.bottom),
+            rf(r.left, well.bottom + 3.0, r.right, r.bottom),
             if hovered { C_WHITE } else { C_TEXT2 },
         );
         vs.hits.push(VorsHit { id: VorsHitId::ToolTile, r, arg: i as i32 });
@@ -280,16 +290,16 @@ pub unsafe fn draw_captures(
     now_ms: f64,
 ) {
     let cy = (band.top + band.bottom) * 0.5;
-    // Barra de ferramentas de captura na banda (Região, Tela cheia, Barra, Conta-gotas)
+    // Barra de ferramentas de captura na banda (Região, Tela, Snip, Cor)
     let actions = [
         (0, "camera.viewfinder", tr("Área")),
-        (1, "display", tr("Tela cheia")),
-        (2, "rectangle.3.group", "Win+Shift+5".into()),
-        (3, "eyedropper", tr("Conta-gotas")),
+        (1, "display", tr("Tela")),
+        (2, "rectangle.3.group", "Snip".into()),
+        (3, "eyedropper", tr("Cor")),
     ];
     let mut ax = band.left;
     for (id, sym, lbl) in actions {
-        let w_ = (measure_text_w(&lbl, 11.0, DWRITE_FONT_WEIGHT_MEDIUM) + 28.0).min(116.0);
+        let w_ = (measure_text_w(&lbl, 11.0, DWRITE_FONT_WEIGHT_MEDIUM) + 32.0).min(110.0);
         if ax + w_ > band.right {
             break;
         }

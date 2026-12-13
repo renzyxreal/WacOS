@@ -23,9 +23,9 @@ pub const OVERSHOOT_LIMIT: f32 = 12.0;
 
 // Círculos rápidos flutuantes (44 pt)
 pub const CIRCLE_D: f32 = 44.0;
-pub const CIRCLE_GAP_X: f32 = 34.0;
+pub const CIRCLE_GAP_X: f32 = 16.0;
 pub const CIRCLE_STEP_Y: f32 = 54.0;
-pub const CIRCLE_GUTTER: f32 = 84.0;
+pub const CIRCLE_GUTTER: f32 = 72.0;
 
 // ================= Mola SwiftUI com limite de 12 pt
 #[derive(Clone, Copy, Default)]
@@ -169,6 +169,10 @@ pub fn open_target_size(vs: &VorsState) -> (f32, f32) {
             };
             (preset_w.min(480.0), top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
         }
+        VorsModule::Tools => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(198.0) + BOTTOM_INSET),
+        VorsModule::Notifications => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(204.0) + BOTTOM_INSET),
+        VorsModule::Agents => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(206.0) + BOTTOM_INSET),
+        VorsModule::Watch => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(198.0) + BOTTOM_INSET),
         _ => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h + BOTTOM_INSET),
     }
 }
@@ -195,7 +199,7 @@ pub fn build_silhouette(surf: RectF, silhueta: Silhueta, open: bool, bar_pt: f32
     let h = (surf.bottom - surf.top).max(2.0);
     unsafe {
         if silhueta == Silhueta::Capsula {
-            let gap = capsule_gap(bar_pt);
+            let gap = if open { 6.0 } else { capsule_gap(bar_pt) };
             let inset_x = if open { 0.0 } else { shoulder_of(h).min(5.0) };
             let r_box = rf(
                 surf.left + inset_x,
