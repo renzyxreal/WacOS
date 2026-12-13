@@ -1,10 +1,15 @@
-//! Despacho dos 16 módulos da Ilha Dinâmica no modo Vorssaint.
+//! Despacho completo dos 16 módulos da Ilha Dinâmica no modo Vorssaint.
+pub mod live_modules;
+pub mod media_audio;
+pub mod productivity;
+pub mod system_tools;
+pub mod time_comms;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::{Cor, RectF};
 
-use super::components::*;
 use super::model::*;
 
 pub fn now_unix_minutes() -> i64 {
@@ -19,27 +24,50 @@ pub unsafe fn draw_module(
     dc: &ID2D1DeviceContext,
     br: &ID2D1SolidColorBrush,
     vs: &mut VorsState,
-    _band: RectF,
+    band: RectF,
     page: RectF,
-    _now_ms: f64,
-    _media_title: &str,
-    _media_artist: &str,
-    _media_has: bool,
-    _media_playing: bool,
-    _media_shuffle: bool,
-    _media_pos: f64,
-    _media_len: f64,
-    _media_tint: Cor,
-    _media_art: Option<&ID2D1Bitmap>,
-    _clips: &[String],
-    _shelf: &[String],
-    _cpu_now: f32,
-    _mem_now: f32,
-    _net_down: f64,
-    _net_up: f64,
-    _cpu_hist: &[f32],
-    _mem_hist: &[f32],
-    _net_hist: &[f32],
+    now_ms: f64,
+    media_title: &str,
+    media_artist: &str,
+    media_has: bool,
+    media_playing: bool,
+    media_shuffle: bool,
+    media_pos: f64,
+    media_len: f64,
+    media_tint: Cor,
+    media_art: Option<&ID2D1Bitmap>,
+    clips: &[String],
+    shelf: &[String],
+    cpu_now: f32,
+    mem_now: f32,
+    net_down: f64,
+    net_up: f64,
+    cpu_hist: &[f32],
+    mem_hist: &[f32],
+    net_hist: &[f32],
 ) {
-    draw_empty_state(dc, br, page, vs.active_module.symbol(), &vs.active_module.title());
+    match vs.active_module {
+        VorsModule::Controls => media_audio::draw_controls(
+            dc, br, vs, band, page, media_title, media_artist, media_has, media_playing, media_tint, media_art,
+        ),
+        VorsModule::Mixer => media_audio::draw_mixer(dc, br, vs, band, page),
+        VorsModule::Music => media_audio::draw_music(
+            dc, br, vs, page, now_ms, media_title, media_artist, media_has, media_playing, media_shuffle, media_pos, media_len, media_tint, media_art,
+        ),
+        VorsModule::Clipboard => productivity::draw_clipboard(dc, br, vs, band, page, now_ms, clips),
+        VorsModule::Captures => system_tools::draw_captures(dc, br, vs, band, page, now_ms),
+        VorsModule::Files => productivity::draw_files(dc, br, vs, band, page, shelf),
+        VorsModule::System => system_tools::draw_system(
+            dc, br, vs, band, page, cpu_now, mem_now, net_down, net_up, cpu_hist, mem_hist, net_hist,
+        ),
+        VorsModule::Tools => system_tools::draw_tools(dc, br, vs, band, page, now_ms),
+        VorsModule::Calendar => time_comms::draw_calendar(dc, br, vs, band, page),
+        VorsModule::Notifications => time_comms::draw_notifications(dc, br, vs, band, page),
+        VorsModule::Timer => time_comms::draw_timer(dc, br, vs, band, page),
+        VorsModule::Camera => live_modules::draw_camera(dc, br, vs, band, page),
+        VorsModule::Downloads => productivity::draw_downloads(dc, br, vs, band, page),
+        VorsModule::Scratchpad => productivity::draw_scratchpad(dc, br, vs, band, page, now_ms),
+        VorsModule::Agents => live_modules::draw_agents(dc, br, vs, band, page, now_ms),
+        VorsModule::Watch => live_modules::draw_watch(dc, br, vs, band, page),
+    }
 }
