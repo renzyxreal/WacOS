@@ -51,6 +51,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("senhas", "geral", Pagina("Preenchimento Automático e Senhas", crate::w_mac::senhas)),
         ("graficos", "telas", Pagina("Gráficos", crate::w_tela::graficos)),
         ("redesconhecidas", "wifi", Pagina("Redes Conhecidas", crate::w_rede::redes_conhecidas)),
+        ("ilha_vorssaint", "ilha", Pagina("Editor Visual Vorssaint", crate::vorssaint_editor::pagina)),
         // Sistema
         ("ms-settings:display", "telas", Nada),
         ("ms-settings:screenrotation", "telas", Nada),

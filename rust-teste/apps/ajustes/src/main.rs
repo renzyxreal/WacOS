@@ -21,6 +21,7 @@ mod sistema;
 mod storage;
 mod storage_cache;
 mod storage_scan;
+mod vorssaint_editor;
 mod w_apps;
 mod w_comum;
 mod w_energia;
@@ -425,6 +426,61 @@ pub fn set_setting(k: &str, v: &str) {
     if k == "tema" || k == "destaque" {
         a().dark = read_dark();
     }
+}
+/// grava várias chaves de uma vez atomicamente e avisa o Shell (no modo foto, só na memória).
+pub fn set_settings_batch(pairs: &[(&str, &str)]) {
+    if pairs.is_empty() {
+        return;
+    }
+    if modo_foto() {
+        let s = SETTINGS.get();
+        for &(k, v) in pairs {
+            s.insert(k.into(), v.into());
+        }
+        a().dark = read_dark();
+        return;
+    }
+    flush_slide();
+    load_settings();
+    {
+        let s = SETTINGS.get();
+        for &(k, v) in pairs {
+            s.insert(k.into(), v.into());
+        }
+    }
+    let caminho = std::path::Path::new(SETTINGS_PATH.get().as_str());
+    match ajustes::atualizar(caminho, |m| {
+        for &(k, v) in pairs {
+            m.insert(k.into(), v.into());
+        }
+    }) {
+        Ok(()) => {
+            load_settings();
+        }
+        Err(e) => {
+            let w = wz(&format!("WacOS Ajustes: não foi possível gravar ajustes.txt ({e})\n"));
+            unsafe { comum::windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(pc(&w)) };
+        }
+    }
+    if let Some(sh) = paginas2::shell_msg_window() {
+        let mut any_failed = false;
+        for &(k, v) in pairs {
+            let kv = wz(&format!("{k}={v}"));
+            let cd = COPYDATASTRUCT { dwData: 0x534A5354, cbData: (kv.len() * 2) as u32, lpData: kv.as_ptr() as *mut c_void };
+            let mut r = 0usize;
+            unsafe {
+                if SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(a().hwnd.0 as usize), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 500, Some(&mut r)).0 == 0 || r == 0 {
+                    any_failed = true;
+                }
+            }
+        }
+        if any_failed {
+            unsafe {
+                let _ = PostMessageW(sh, reg_msg("ShellAjustesMudaram"), WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    a().dark = read_dark();
 }
 fn read_dark() -> bool {
     if leo_theme() {
@@ -3697,6 +3753,7 @@ fn foto(pasta: &str, so: Option<String>) {
         }
     };
     let rolar = std::env::args().any(|x| x == "--rolar");
+    let rolar_meio = std::env::args().any(|x| x == "--rolar-meio");
     for (n, (i, id)) in ids.iter().enumerate() {
         if *i < 0 {
             println!("{id}: página não existe");
@@ -3712,10 +3769,14 @@ fn foto(pasta: &str, so: Option<String>) {
         }
         let nome = format!("{:02}-{id}", n + 1);
         println!("{nome}: {:?}", shot(&nome));
-        if rolar {
-            // a página rolada até o fim (o que não coube na primeira foto)
+        if rolar || rolar_meio {
             let ms = max_scroll();
-            if ms > 0.0 {
+            if rolar_meio && ms > 200.0 {
+                a().scroll_s.snap((ms * 0.48).round());
+                println!("{nome}-meio: {:?}", shot(&format!("{nome}-meio")));
+            }
+            if rolar && ms > 0.0 {
+                // a página rolada até o fim (o que não coube na primeira foto)
                 a().scroll_s.snap(ms);
                 println!("{nome}-fim: {:?}", shot(&format!("{nome}-fim")));
             }
@@ -3832,6 +3893,24 @@ fn main() {
         let esc = args.iter().any(|x| x == "--escuro");
         FOTO_ESCURO.store(esc, Ordering::Relaxed);
         SETTINGS.get().insert("tema".into(), if esc { "escuro".into() } else { "claro".into() });
+        if page == "ilha_vorssaint" || args.iter().any(|x| x == "--vorssaint" || x == "--vorssaint-demo") {
+            let s = SETTINGS.get();
+            s.insert("ilha".into(), "1".into());
+            s.insert("ilha_modo".into(), "vorssaint".into());
+            if args.iter().any(|x| x == "--vorssaint-demo") {
+                s.insert(comum::vorssaint::keys::ESTILO.into(), "notch".into());
+                s.insert(comum::vorssaint::keys::LARGURA_PCT.into(), "112".into());
+                s.insert(comum::vorssaint::keys::ALTURA_PCT.into(), "106".into());
+                s.insert(comum::vorssaint::keys::RAIO.into(), "34".into());
+                s.insert(comum::vorssaint::keys::OMBRO.into(), "20".into());
+                s.insert(comum::vorssaint::keys::EASING.into(), "rapido".into());
+                s.insert(comum::vorssaint::keys::ANIM_VEL.into(), "130".into());
+                s.insert(comum::vorssaint::keys::CIRCULO_ACOES.into(), "agents,timer,ajustes,acordado,musica".into());
+                s.insert(comum::vorssaint::keys::CIRCULO_VIS.into(), "1,0,1,1,1".into());
+                s.insert(comum::vorssaint::keys::MODULOS_ORDEM.into(), "agents,music,timer,clipboard,files,controls".into());
+                s.insert(comum::vorssaint::keys::MODULOS_OCULTOS.into(), "camera,watch".into());
+            }
+        }
     }
     let tahoe = tahoe_on();
     let fonts = create_formats();

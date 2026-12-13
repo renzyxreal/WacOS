@@ -720,6 +720,15 @@ pub fn ilha_dinamica() -> Page {
             rebuild();
         }));
         if modo_vors {
+            // Prévia ao vivo + atalho direto ao Editor Visual completo
+            ilha.push(crate::vorssaint_editor::mini_preview_row());
+            ilha.push(link_v(
+                "Editor Visual do Vorssaint",
+                || push_page("Editor Visual Vorssaint", crate::vorssaint_editor::pagina),
+                0xE790,
+                C_PURPLE,
+                crate::vorssaint_editor::summary_badge,
+            ));
             // Modo Vorssaint: silhueta Notch (padrão) / Cápsula, tamanho espaçoso/compacto, círculos rápidos e repouso
             ilha.push(popup("Silhueta", &["Notch", "Cápsula", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
                 "ilha" | "capsula" => 1,
