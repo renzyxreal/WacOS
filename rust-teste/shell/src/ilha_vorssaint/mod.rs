@@ -22,7 +22,7 @@ use comum::windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use comum::windows::Win32::Graphics::Gdi::SetWindowRgn;
 use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetCapture, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::{tr, Global};
@@ -63,23 +63,57 @@ fn watch_cb(triggered: bool) {
     super::post(super::WM_IL_VORS, if triggered { 2 } else { 1 }, 0);
 }
 
+pub fn is_interacting() -> bool {
+    if !active() {
+        return false;
+    }
+    let vs = state();
+    vs.open || vs.hover_in || vs.pinned || vs.menu_active || vs.dragging_slider.is_some() || vs.timer.dragging_ruler
+}
+
+pub fn stop_live_capture() {
+    camera_previa::parar();
+    let vs = state();
+    vs.cam_bmp = None;
+    vs.cam_bmp_gen = 0;
+}
+
 pub fn reload() {
     let vs = state();
+    let st = super::s();
     let was = vs.cfg.ativo;
+    let old_dim = (layout::window_wmax(&vs.cfg), layout::window_hmax(&vs.cfg));
     vs.cfg = config::ler();
-    ia_uso::ilha_subscreve(vs.cfg.ativo && super::s().on);
+    let new_dim = (layout::window_wmax(&vs.cfg), layout::window_hmax(&vs.cfg));
+    let master_on = st.on;
+    ia_uso::ilha_subscreve(vs.cfg.ativo && master_on);
     if vs.cfg.ativo && !HOOKS_REG.swap(true, Ordering::SeqCst) {
         manter_acordado::registrar_aviso(wake_ui);
         camera_previa::registrar_aviso(wake_ui);
         vigia_tela::registrar_aviso(watch_cb);
     }
-    if was != vs.cfg.ativo {
-        camera_previa::parar();
-        vigia_tela::parar();
+    if was != vs.cfg.ativo || !master_on {
+        stop_live_capture();
+        if !vs.cfg.ativo || !master_on {
+            vigia_tela::parar();
+        }
         vs.open = false;
         vs.showing_sections = false;
         vs.notice = None;
-        let st = super::s();
+        vs.hover_in = false;
+        vs.hover_hit = VorsHitId::None;
+        vs.dragging_slider = None;
+        vs.timer.dragging_ruler = false;
+        vs.rgn_cache = None;
+        st.rgn = comum::windows::Win32::Foundation::RECT::default();
+        if !st.wnd.0.is_null() {
+            unsafe {
+                let _ = KillTimer(st.wnd, super::TM_VORS);
+                let _ = KillTimer(st.wnd, super::TM_HOVER);
+                let _ = KillTimer(st.wnd, super::TM_LEAVE);
+                let _ = KillTimer(st.wnd, super::TM_FORA);
+            }
+        }
         if st.shown && st.foto.is_none() {
             unsafe {
                 let _ = ShowWindow(st.wnd, SW_HIDE);
@@ -88,7 +122,15 @@ pub fn reload() {
         }
     }
     if vs.cfg.ativo {
+        if was != vs.cfg.ativo || (old_dim.0 - new_dim.0).abs() > 0.5 || (old_dim.1 - new_dim.1).abs() > 0.5 {
+            vs.rgn_cache = None;
+            st.rgn = comum::windows::Win32::Foundation::RECT::default();
+            if st.foto.is_none() && !st.wnd.0.is_null() {
+                super::place();
+            }
+        }
         sync_targets(false);
+        set_region();
     }
 }
 
@@ -345,11 +387,29 @@ pub fn set_region() {
     }
     let k = super::sc();
     let surf = render::surface_rect(vs, wmax());
-    let circles = layout::quick_circles(surf, vs.showing_sections, vs.spr_circles.x);
     let show_c = vs.open && vs.cfg.circulos && vs.spr_circles.x > 0.1;
+    let key = (
+        (surf.left * k).round() as i32,
+        (surf.top * k).round() as i32,
+        (surf.right * k).round() as i32,
+        (surf.bottom * k).round() as i32,
+        show_c,
+        if show_c { (vs.spr_circles.x * 100.0).round() as i32 } else { 0 },
+    );
+    if vs.rgn_cache == Some(key) {
+        return;
+    }
+    let circles = layout::quick_circles(surf, vs.cfg.silhueta, st.bar_pt, vs.showing_sections, vs.spr_circles.x);
     unsafe {
-        let rgn = layout::build_window_region(surf, &circles, show_c, k);
-        let _ = SetWindowRgn(st.wnd, rgn, false);
+        let rgn = layout::build_window_region(surf, vs.cfg.silhueta, &circles, show_c, k);
+        if !rgn.is_invalid() {
+            if SetWindowRgn(st.wnd, rgn, false) != 0 {
+                vs.rgn_cache = Some(key);
+                st.rgn = comum::windows::Win32::Foundation::RECT::default();
+            } else {
+                let _ = comum::windows::Win32::Graphics::Gdi::DeleteObject(rgn);
+            }
+        }
     }
 }
 
@@ -366,7 +426,11 @@ pub fn hide_now() {
     vs.showing_sections = false;
     vs.notice = None;
     vs.hover_in = false;
-    camera_previa::parar();
+    vs.hover_hit = VorsHitId::None;
+    vs.dragging_slider = None;
+    vs.timer.dragging_ruler = false;
+    vs.rgn_cache = None;
+    stop_live_capture();
     vs.spr_a.set_immediate(0.0);
     vs.spr_circles.set_immediate(0.0);
 }
@@ -399,12 +463,12 @@ pub fn on_volume(level: f32, muted: bool) {
     sync_targets(false);
 }
 
-pub fn on_brightness(pct: i32) {
+pub fn on_brightness(pct: i32) -> bool {
     let vs = state();
     let lvl = (pct.clamp(0, 100) as f32) / 100.0;
     vs.brightness_val = lvl;
     if !vs.cfg.mostrar_volume {
-        return;
+        return false;
     }
     let now = anim::now();
     vs.push_notice(
@@ -424,6 +488,7 @@ pub fn on_brightness(pct: i32) {
         now,
     );
     sync_targets(false);
+    true
 }
 
 pub fn on_caps(on: bool) {
@@ -685,6 +750,9 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
                     sync_targets(false);
                 }
             }
+            if !vs.open && vs.hover_cover_since > 0.0 && now - vs.hover_cover_since >= 280.0 && vs.spr_w.t < 254.0 {
+                sync_targets(false);
+            }
             if st.shown && !st.running {
                 super::paint();
             }
@@ -700,6 +768,25 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
         }
         WM_TIMER if wp.0 == super::TM_LEAVE => {
             let _ = KillTimer(h, super::TM_LEAVE);
+            if vs.menu_active || GetCapture() == h || vs.dragging_slider.is_some() || vs.timer.dragging_ruler || st.drag_in {
+                return Some(LRESULT(0));
+            }
+            // Envelope de hover: evita fechar ao atravessar o corredor transparente de 16 pt até os círculos rápidos!
+            if vs.open && vs.open_by_hover && !vs.pinned && vs.cfg.circulos {
+                let mut cp = POINT::default();
+                if GetCursorPos(&mut cp).is_ok() && comum::windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut cp).as_bool() {
+                    let k = super::sc().max(0.5);
+                    let px = cp.x as f32 / k;
+                    let py = cp.y as f32 / k;
+                    let surf = render::surface_rect(vs, wmax());
+                    let pad_x = layout::CIRCLE_GAP_X + layout::CIRCLE_D + 10.0;
+                    let pad_b = 14.0 + layout::CIRCLE_D + 10.0;
+                    if px >= surf.left - pad_x && px <= surf.right + pad_x && py >= 0.0 && py <= surf.bottom + pad_b {
+                        SetTimer(h, super::TM_LEAVE, 220, None);
+                        return Some(LRESULT(0));
+                    }
+                }
+            }
             if !vs.hover_in {
                 vs.show_activity_picker = false;
                 if vs.open && vs.open_by_hover && !vs.pinned {
@@ -712,7 +799,7 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
         WM_TIMER if wp.0 == super::TM_FORA => {
             if !vs.open || vs.pinned {
                 let _ = KillTimer(h, super::TM_FORA);
-            } else {
+            } else if !vs.menu_active && GetCapture() != h && vs.dragging_slider.is_none() && !vs.timer.dragging_ruler && !st.drag_in {
                 let pressed = [comum::windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON, comum::windows::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON]
                     .iter()
                     .any(|k| comum::windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(k.0 as i32) as u16 & 0x8001 != 0);
@@ -727,6 +814,13 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
                     }
                 }
             }
+            Some(LRESULT(0))
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            vs.press_hit = VorsHitId::None;
+            vs.press_arg = -1;
+            vs.dragging_slider = None;
+            vs.timer.dragging_ruler = false;
             Some(LRESULT(0))
         }
         WM_MOUSEMOVE => {
@@ -804,7 +898,19 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
         }
         WM_LBUTTONDOWN => {
             let p = input::pt_from_lparam(l, super::sc());
-            vs.open_by_hover = false;
+            if vs.open {
+                let fg = GetForegroundWindow();
+                if !fg.0.is_null() && fg != h {
+                    vs.prev_foreground = fg.0 as isize;
+                }
+                if vs.open_by_hover || fg != h {
+                    vs.open_by_hover = false;
+                    let _ = SetForegroundWindow(h);
+                    let _ = SetFocus(h);
+                }
+            } else {
+                vs.open_by_hover = false;
+            }
             if input::handle_mousedown(vs, p) {
                 SetCapture(h);
                 if !st.running {
@@ -851,14 +957,11 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
                     }
                 }
             }
-            if !vs.open {
-                input::open_island(vs, h, false, None);
-                sync_targets(false);
-            }
             Some(LRESULT(0))
         }
         WM_RBUTTONUP => {
             if vs.open {
+                let _ = SetForegroundWindow(h);
                 let mut sp = POINT::default();
                 let _ = GetCursorPos(&mut sp);
                 if input::show_context_menu(vs, h, sp) {
@@ -872,14 +975,27 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
         }
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) as u16 as i16) as i32;
-            let p = comum::pt(vs.mouse_pt.0, vs.mouse_pt.1);
-            if input::handle_wheel(vs, delta, p) {
-                if !st.running {
-                    super::paint();
+            let mut sp = POINT { x: comum::get_x_lparam(l), y: comum::get_y_lparam(l) };
+            let p = if comum::windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut sp).as_bool() {
+                let k = super::sc().max(0.5);
+                comum::pt(sp.x as f32 / k, sp.y as f32 / k)
+            } else {
+                comum::pt(vs.mouse_pt.0, vs.mouse_pt.1)
+            };
+            vs.wheel_accum += delta;
+            let steps = vs.wheel_accum / 120;
+            if steps != 0 {
+                vs.wheel_accum -= steps * 120;
+                if input::handle_wheel(vs, steps * 120, p) {
+                    if !st.running {
+                        super::paint();
+                    }
+                    return Some(LRESULT(0));
                 }
+            } else if vs.open {
                 return Some(LRESULT(0));
             }
-            Some(LRESULT(0))
+            None
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let clips_vec: Vec<String> = st.clips.iter().cloned().collect();

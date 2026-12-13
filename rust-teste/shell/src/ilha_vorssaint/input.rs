@@ -13,7 +13,13 @@ use super::model::*;
 use super::services;
 
 pub fn hit_at(vs: &VorsState, p: Ponto) -> Option<VorsHit> {
-    vs.hits.iter().rev().find(|h| p.x >= h.r.left && p.x < h.r.right && p.y >= h.r.top && p.y < h.r.bottom).copied()
+    vs.hits.iter().rev().find(|h| {
+        if h.id == VorsHitId::QuickCircle {
+            super::layout::point_in_circle(h.r, p.x, p.y)
+        } else {
+            p.x >= h.r.left && p.x < h.r.right && p.y >= h.r.top && p.y < h.r.bottom
+        }
+    }).copied()
 }
 
 pub fn set_module(vs: &mut VorsState, m: VorsModule) {
@@ -92,8 +98,15 @@ pub fn collapse_island(vs: &mut VorsState, hwnd: HWND) {
     vs.color_picker_active = false;
     vs.dragging_slider = None;
     vs.timer.dragging_ruler = false;
+    vs.press_hit = VorsHitId::None;
+    vs.press_arg = -1;
     vs.spr_circles.retarget(0.0);
-    camera_previa::parar();
+    super::stop_live_capture();
+    unsafe {
+        if !hwnd.0.is_null() && GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+    }
     // Devolve o foco à janela anterior (essencial para colar da Transferência)
     if vs.prev_foreground != 0 {
         let prev = HWND(vs.prev_foreground as *mut _);
@@ -115,11 +128,16 @@ pub fn show_context_menu(vs: &mut VorsState, hwnd: HWND, screen_pt: POINT) -> bo
         Item::sep(),
         Item::new(tr("Recolher"), 4),
     ];
+    vs.menu_active = true;
     let picked = comum::ctxmenu::show_items(hwnd, screen_pt, &items);
+    vs.menu_active = false;
     match picked {
         1 => {
             vs.showing_sections = !vs.showing_sections;
             vs.section_query.clear();
+            if vs.showing_sections {
+                super::stop_live_capture();
+            }
             true
         }
         2 => {
@@ -191,6 +209,9 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
         vs.section_query.clear();
         vs.section_row = 0;
         vs.keyboard_focus = true;
+        if vs.showing_sections {
+            super::stop_live_capture();
+        }
         return true;
     }
 
@@ -238,7 +259,8 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
             return true;
         }
         if let Some(pos) = list.iter().position(|&m| m == vs.highlighted_section) {
-            let cols = if vs.cfg.tamanho == super::config::TamanhoAberto::Compacto { 4 } else { 5 };
+            let cols = vs.gallery_cols.max(1);
+            let vis_rows = vs.gallery_visible_rows.max(1);
             let next_pos = match vk {
                 x if x == VK_RIGHT.0 as u32 || (x == VK_TAB.0 as u32 && !shift) => (pos + 1).min(list.len() - 1),
                 x if x == VK_LEFT.0 as u32 || (x == VK_TAB.0 as u32 && shift) => pos.saturating_sub(1),
@@ -248,7 +270,12 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
             };
             if next_pos != pos {
                 vs.highlighted_section = list[next_pos];
-                vs.section_row = (next_pos / cols).saturating_sub(2);
+                let row = next_pos / cols;
+                if row < vs.section_row {
+                    vs.section_row = row;
+                } else if row >= vs.section_row + vis_rows {
+                    vs.section_row = row + 1 - vis_rows;
+                }
                 return true;
             }
         }
@@ -258,7 +285,7 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
     // Atalhos específicos por página
     match vs.active_module {
         VorsModule::Music if vk == VK_SPACE.0 as u32 => {
-            super::super::media_cmd(0, 0.0);
+            super::super::media_cmd(1, 0.0);
             return true;
         }
         VorsModule::Clipboard => {
@@ -495,8 +522,10 @@ pub fn handle_drag_move(vs: &mut VorsState, p: Ponto) -> bool {
         VorsHitId::MusicSeek => {
             let frac = ((p.x - rect.left) / (rect.right - rect.left).max(1.0)).clamp(0.0, 1.0) as f64;
             let len = super::super::s().m.len;
-            if len > 1.0 {
-                super::super::media_cmd(3, frac * len);
+            let now = anim::now();
+            if len > 1.0 && now - vs.last_seek_at >= 75.0 {
+                vs.last_seek_at = now;
+                super::super::media_cmd(5, frac * len);
             }
         }
         _ => return false,
@@ -545,7 +574,7 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             open_island(vs, hwnd, false, m);
         }
         VorsHitId::CompactMusicPlay => {
-            super::super::media_cmd(0, 0.0);
+            super::super::media_cmd(1, 0.0);
         }
         VorsHitId::ActivityChip => {
             if let Some(act) = CompactActivity::PRIORITY.iter().copied().find(|a| *a as i32 == h.arg) {
@@ -578,6 +607,9 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             vs.showing_sections = !vs.showing_sections;
             vs.section_query.clear();
             vs.section_row = 0;
+            if vs.showing_sections {
+                super::stop_live_capture();
+            }
         }
         VorsHitId::PinButton => {
             vs.pinned = !vs.pinned;
@@ -586,6 +618,9 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             0 => {
                 vs.showing_sections = !vs.showing_sections;
                 vs.section_query.clear();
+                if vs.showing_sections {
+                    super::stop_live_capture();
+                }
             }
             1 => set_module(vs, VorsModule::Timer),
             2 => {
@@ -619,10 +654,13 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
         VorsHitId::CtrlVolOutput | VorsHitId::MixerOutputMenu | VorsHitId::MusicOutput => {
             show_output_menu(vs, hwnd);
         }
-        VorsHitId::CtrlMusicPrev | VorsHitId::MusicPrev => super::super::media_cmd(2, 0.0),
-        VorsHitId::CtrlMusicPlay | VorsHitId::MusicPlay => super::super::media_cmd(0, 0.0),
-        VorsHitId::CtrlMusicNext | VorsHitId::MusicNext => super::super::media_cmd(1, 0.0),
-        VorsHitId::MusicShuffle => super::super::media_cmd(4, 0.0),
+        VorsHitId::CtrlMusicPrev | VorsHitId::MusicPrev => super::super::media_cmd(3, 0.0),
+        VorsHitId::CtrlMusicPlay | VorsHitId::MusicPlay => super::super::media_cmd(1, 0.0),
+        VorsHitId::CtrlMusicNext | VorsHitId::MusicNext => super::super::media_cmd(2, 0.0),
+        VorsHitId::MusicShuffle => {
+            let want = !super::super::s().m.shuffle;
+            super::super::media_cmd(4, if want { 1.0 } else { 0.0 });
+        }
         VorsHitId::MusicLyricsToggle => {
             vs.music_show_lyrics = !vs.music_show_lyrics;
             if vs.music_show_lyrics {
@@ -688,15 +726,17 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
         VorsHitId::ClipCompactToggle => vs.clip_compact = !vs.clip_compact,
         VorsHitId::ClipClear => {
             super::super::s().clips.retain(|c| vs.clip_pinned.contains(c));
+            super::super::save_clips();
         }
         VorsHitId::ClipCard => {
             paste_clip_index(vs, hwnd, clips, h.arg as usize);
         }
         VorsHitId::ClipCopyBtn => {
             if let Some(txt) = filtered_clips(vs, clips).get(h.arg as usize) {
-                copy_text_to_clipboard(txt);
-                vs.clip_copied_idx = h.arg;
-                vs.clip_copied_at = now;
+                if copy_text_to_clipboard(txt) {
+                    vs.clip_copied_idx = h.arg;
+                    vs.clip_copied_at = now;
+                }
             }
         }
         VorsHitId::ClipPinBtn => {
@@ -710,6 +750,7 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             if let Some(txt) = filtered_clips(vs, clips).get(h.arg as usize).cloned() {
                 super::super::s().clips.retain(|c| c != &txt);
                 vs.clip_pinned.remove(&txt);
+                super::super::save_clips();
             }
         }
         // Capturas
@@ -726,7 +767,7 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
                 collapse_island(vs, hwnd);
                 services::trigger_screenshot(5);
             }
-            3 => {
+            3 | 4 => {
                 if vs.color_picker_active {
                     let hex = services::format_hex(vs.picked_rgb);
                     copy_text_to_clipboard(&hex);
@@ -943,7 +984,12 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
         }
         VorsHitId::PadAddTab => vs.pad.add_tab(),
         VorsHitId::PadCloseTab => vs.pad.close_current_tab(),
-        VorsHitId::PadTogglePreview => vs.pad.preview = !vs.pad.preview,
+        VorsHitId::PadTogglePreview => {
+            vs.pad.preview = !vs.pad.preview;
+            if vs.pad.preview {
+                vs.pad.editing = false;
+            }
+        }
         VorsHitId::PadCopyAll => {
             copy_text_to_clipboard(&vs.pad.active_tab().body);
             vs.pad.copied_at = now;
@@ -1079,7 +1125,9 @@ fn show_output_menu(vs: &mut VorsState, hwnd: HWND) {
     unsafe {
         let _ = GetCursorPos(&mut pt_scr);
     }
+    vs.menu_active = true;
     let pick = comum::ctxmenu::show_items(hwnd, pt_scr, &items);
+    vs.menu_active = false;
     if pick > 0 {
         if let Some(out) = vs.audio.saidas.get((pick - 1) as usize) {
             audio_sessoes::trocar_saida_padrao(&out.id);
@@ -1101,20 +1149,49 @@ pub fn filtered_clips(vs: &VorsState, clips: &[String]) -> Vec<String> {
     out
 }
 
-pub fn copy_text_to_clipboard(txt: &str) {
-    super::super::s().self_copy = true;
-    super::super::copy_text(txt);
+pub fn copy_text_to_clipboard(txt: &str) -> bool {
+    let st = super::super::s();
+    st.self_copy = true;
+    if txt.starts_with("\x01") {
+        super::super::copy_text(txt);
+        return true;
+    }
+    let ok = comum::clipboard_set_text(st.wnd, txt);
+    if !ok {
+        st.self_copy = false;
+    }
+    ok
 }
 
 fn paste_clip_index(vs: &mut VorsState, hwnd: HWND, clips: &[String], idx: usize) -> bool {
     let list = filtered_clips(vs, clips);
     let Some(txt) = list.get(idx).cloned() else { return false };
-    copy_text_to_clipboard(&txt);
+    if !copy_text_to_clipboard(&txt) {
+        return false;
+    }
+    let prev_raw = vs.prev_foreground;
     collapse_island(vs, hwnd);
-    // Envia Ctrl+V para a janela anterior após devolver o foco
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(60));
+    if prev_raw == 0 {
+        return true;
+    }
+    // Envia Ctrl+V apenas se a janela anterior realmente recebeu foco de volta
+    std::thread::spawn(move || {
+        let prev = HWND(prev_raw as *mut _);
+        for _ in 0..8 {
+            unsafe {
+                if !IsWindow(prev).as_bool() {
+                    return;
+                }
+                if GetForegroundWindow() == prev {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         unsafe {
+            if !IsWindow(prev).as_bool() || GetForegroundWindow() != prev {
+                return;
+            }
             let down = |vk: VIRTUAL_KEY| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {

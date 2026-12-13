@@ -207,8 +207,9 @@ pub unsafe fn draw_tools(
     now_ms: f64,
 ) {
     // Feedback rápido na banda (ex.: "URL limpa e copiada", "Lixeira esvaziada")
+    let fb_right = if vs.tools_confirm_trash { (band.right - 118.0).max(band.left + 40.0) } else { band.right };
     if !vs.tools_feedback.is_empty() && now_ms - vs.tools_feedback_at < 3000.0 {
-        draw_text(dc, br, &vs.tools_feedback, 11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(band.left + 4.0, band.top, band.right, band.bottom), C_GREEN);
+        draw_text(dc, br, &vs.tools_feedback, 11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(band.left + 4.0, band.top, fb_right, band.bottom), C_GREEN);
     }
     if vs.tools_confirm_trash {
         let cy = (band.top + band.bottom) * 0.5;
@@ -325,37 +326,44 @@ pub unsafe fn draw_captures(
         draw_mono(dc, br, &hex, 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(sw.right + 14.0, card.top + 14.0, card.right - 110.0, card.top + 44.0), C_WHITE);
         draw_mono(dc, br, &format!("RGB({r8}, {g8}, {b8})"), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(sw.right + 14.0, card.top + 46.0, card.right - 110.0, card.bottom - 12.0), C_TEXT2);
         let copy_r = rf(card.right - 96.0, card.top + 28.0, card.right - 14.0, card.top + 58.0);
-        draw_pill_btn(dc, br, copy_r, &tr("Copiar"), with_alpha(C_PINK, 0.24), C_PINK, vs.hover_hit == VorsHitId::CapAction && vs.hover_arg == 3);
-        vs.hits.push(VorsHit { id: VorsHitId::CapAction, r: copy_r, arg: 3 });
+        draw_pill_btn(dc, br, copy_r, &tr("Copiar"), with_alpha(C_PINK, 0.24), C_PINK, vs.hover_hit == VorsHitId::CapAction && vs.hover_arg == 4);
+        vs.hits.push(VorsHit { id: VorsHitId::CapAction, r: copy_r, arg: 4 });
         return;
     }
 
+    let mut cards_top = page.top;
     if now_ms - vs.picked_copied_at < 2500.0 {
-        let banner = rf(page.left, page.top, page.right, page.top + 26.0);
+        let banner = rf(page.left, page.top, page.right, page.top + 24.0);
         draw_text(dc, br, &format!("{} {}", tr("Cor copiada"), services::format_hex(vs.picked_rgb)), 11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, banner, C_GREEN);
+        cards_top += 28.0;
     }
+    let list_r = rf(page.left, cards_top, page.right, page.bottom);
 
     if vs.captures.is_empty() {
-        draw_empty_state(dc, br, page, "camera.viewfinder", &tr("Nenhuma captura recente"));
+        draw_empty_state(dc, br, list_r, "camera.viewfinder", &tr("Nenhuma captura recente"));
         return;
     }
 
     // Rail de cartões de capturas recentes (236 x 84, r16)
-    let cw = ((page.right - page.left - 8.0) * 0.5).clamp(180.0, 248.0);
+    let cw = ((list_r.right - list_r.left - 8.0) * 0.5).clamp(180.0, 248.0);
     let ch = 78.0f32;
     let gap = 8.0f32;
     let items = vs.captures.clone();
-    dc.PushAxisAlignedClip(&page, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    let total_rows = items.len().div_ceil(2);
+    let max_cs = (total_rows as f32 * (ch + gap) - gap - (list_r.bottom - list_r.top)).max(0.0);
+    vs.captures_scroll = vs.captures_scroll.clamp(0.0, max_cs);
+    dc.PushAxisAlignedClip(&list_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     for (i, cap) in items.iter().enumerate() {
         let col_i = i % 2;
         let row_i = i / 2;
-        let x = page.left + col_i as f32 * (cw + gap);
-        let y = page.top + row_i as f32 * (ch + gap) - vs.captures_scroll;
-        if y + ch < page.top || y > page.bottom {
+        let x = list_r.left + col_i as f32 * (cw + gap);
+        let y = list_r.top + row_i as f32 * (ch + gap) - vs.captures_scroll;
+        if y + ch < list_r.top || y > list_r.bottom {
             continue;
         }
         let r = rf(x, y, x + cw, y + ch);
-        fill_squircle(dc, br, r, 16.0, C_CTL);
+        let c_hov = (vs.hover_hit == VorsHitId::CapItemOpen || vs.hover_hit == VorsHitId::CapItemShelf) && vs.hover_arg == i as i32;
+        fill_squircle(dc, br, r, 16.0, if c_hov { C_CTL_SEL } else { C_CTL });
         let thumb = rf(r.left + 10.0, r.top + 10.0, r.left + 68.0, r.bottom - 10.0);
         fill_squircle(dc, br, thumb, 8.0, col(1.0, 1.0, 1.0, 0.06));
         draw_icon(dc, br, "photo.on.rectangle.angled", box_around((thumb.left + thumb.right) * 0.5, (thumb.top + thumb.bottom) * 0.5, 22.0, 22.0), C_TEXT2);
@@ -368,8 +376,12 @@ pub unsafe fn draw_captures(
         let op_r = rf(sh_r.right + 4.0, r.bottom - 26.0, sh_r.right + 28.0, r.bottom - 6.0);
         draw_icon_btn(dc, br, sh_r, "tray.and.arrow.down", false, vs.hover_hit == VorsHitId::CapItemShelf && vs.hover_arg == i as i32, None);
         draw_icon_btn(dc, br, op_r, "arrow.up.forward.app", false, vs.hover_hit == VorsHitId::CapItemOpen && vs.hover_arg == i as i32, None);
-        vs.hits.push(VorsHit { id: VorsHitId::CapItemOpen, r, arg: i as i32 });
-        vs.hits.push(VorsHit { id: VorsHitId::CapItemShelf, r: sh_r, arg: i as i32 });
+        if let Some(cr) = super::clip_hit(r, list_r) {
+            vs.hits.push(VorsHit { id: VorsHitId::CapItemOpen, r: cr, arg: i as i32 });
+        }
+        if let Some(cr) = super::clip_hit(sh_r, list_r) {
+            vs.hits.push(VorsHit { id: VorsHitId::CapItemShelf, r: cr, arg: i as i32 });
+        }
     }
     dc.PopAxisAlignedClip();
 }

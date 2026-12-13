@@ -63,7 +63,7 @@ pub unsafe fn paint_vorssaint(
     // 1. Círculos rápidos flutuantes (desenhados fora da máscara principal)
     let circles_p = vs.spr_circles.x.clamp(0.0, 1.0);
     if vs.cfg.circulos && circles_p > 0.02 && vs.open {
-        let specs = quick_circles(surf, vs.showing_sections, circles_p);
+        let specs = quick_circles(surf, vs.cfg.silhueta, bar_pt, vs.showing_sections, circles_p);
         for c in specs {
             let cx = (c.rect.left + c.rect.right) * 0.5;
             let cy = (c.rect.top + c.rect.bottom) * 0.5;
@@ -76,13 +76,20 @@ pub unsafe fn paint_vorssaint(
                 4 => !vs.showing_sections && vs.active_module == VorsModule::Music,
                 _ => false,
             };
-            br.SetColor(&with_alpha(C_BG, alpha * circles_p));
+            br.SetColor(&fade(C_BG, alpha * circles_p));
             dc.FillEllipse(&ell(pt(cx, cy), rad, rad), &br);
             if hovered {
-                br.SetColor(&with_alpha(C_WASH, alpha * circles_p));
+                // Multiplica o alfa (fade) em vez de substituir — evita o círculo ficar branco opaco no hover!
+                br.SetColor(&fade(col(1.0, 1.0, 1.0, 0.14), alpha * circles_p));
                 dc.FillEllipse(&ell(pt(cx, cy), rad, rad), &br);
             }
-            let stroke_a = if selected || vs.cfg.alto_contraste { 0.60 } else { 0.16 };
+            let stroke_a = if selected || vs.cfg.alto_contraste {
+                0.60
+            } else if hovered {
+                0.34
+            } else {
+                0.16
+            };
             br.SetColor(&col(1.0, 1.0, 1.0, stroke_a * alpha * circles_p));
             dc.DrawEllipse(&ell(pt(cx, cy), rad - 0.5, rad - 0.5), &br, 0.85, None);
             let ic_tint = match c.id {
@@ -90,8 +97,14 @@ pub unsafe fn paint_vorssaint(
                 4 if media_playing => C_PINK,
                 _ => C_WHITE,
             };
-            draw_icon(dc, &br, c.symbol, box_around(cx, cy, 17.0 * (0.4 + 0.6 * circles_p), 17.0 * (0.4 + 0.6 * circles_p)), with_alpha(ic_tint, alpha * circles_p));
-            if circles_p > 0.85 {
+            draw_icon(
+                dc,
+                &br,
+                c.symbol,
+                box_around(cx, cy, 17.0 * (0.4 + 0.6 * circles_p), 17.0 * (0.4 + 0.6 * circles_p)),
+                fade(ic_tint, alpha * circles_p),
+            );
+            if circles_p > 0.70 {
                 vs.hits.push(VorsHit { id: VorsHitId::QuickCircle, r: c.rect, arg: c.id });
             }
         }
@@ -287,10 +300,11 @@ unsafe fn draw_open(
         );
     }
 
-    // Sobreposição de leitura de volume/brilho enquanto aberta (exceto na página Controles, que já tem os sliders)
+    // Sobreposição de leitura de volume/brilho enquanto aberta (dentro de `band_inner` e bloqueando cliques abaixo)
     if let Some(n) = &vs.notice {
         if n.kind.is_level() && (now_ms < n.expires_at || vs.foto_mode.is_some()) && (vs.showing_sections || vs.active_module != VorsModule::Controls) {
-            let lvl_r = rf(band.right - 170.0, band.top + 4.0, band.right, band.top + 32.0);
+            let right_edge = band_inner.right;
+            let lvl_r = rf((right_edge - 170.0).max(band_inner.left), band.top + 4.0, right_edge, band.top + 32.0);
             br.SetColor(&C_BG);
             dc.FillRoundedRectangle(&rr(lvl_r, 14.0, 14.0), br);
             br.SetColor(&C_HAIR);
@@ -300,13 +314,21 @@ unsafe fn draw_open(
             draw_icon(dc, br, n.symbol, box_around(lvl_r.left + 14.0, cy, 13.0, 13.0), if n.muted { C_RED } else { C_WHITE });
             draw_meter(dc, br, rf(lvl_r.left + 26.0, cy - 2.5, lvl_r.right - 40.0, cy + 2.5), if n.muted { 0.0 } else { val }, C_WHITE);
             draw_mono(dc, br, &format!("{}%", (val * 100.0).round() as i32), 11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_TRAILING, rf(lvl_r.right - 38.0, lvl_r.top, lvl_r.right - 8.0, lvl_r.bottom), C_WHITE);
+            vs.hits.push(VorsHit { id: VorsHitId::NoticeBody, r: lvl_r, arg: 0 });
         }
+    }
+
+    // Sem banda no Sistema (quando círculos rápidos estão desligados), garante saída para Seções no canto superior direito
+    if !vs.showing_sections && vs.active_module == VorsModule::System && vs.sys_detail.is_none() && !vs.cfg.circulos {
+        let sr = rf(page.right - 26.0, page.top - 10.0, page.right, page.top + 16.0);
+        draw_icon_btn(dc, br, sr, "square.grid.2x2", false, vs.hover_hit == VorsHitId::BackOrSections, None);
+        vs.hits.push(VorsHit { id: VorsHitId::BackOrSections, r: sr, arg: 0 });
     }
 }
 
 /// Busca desdobrável na banda superior da Galeria de Seções.
 unsafe fn draw_sections_band(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, vs: &mut VorsState, band: RectF) {
-    let expanded = vs.section_search_focused || !vs.section_query.is_empty() || vs.hover_hit == VorsHitId::GallerySearch;
+    let expanded = vs.section_search_focused || !vs.section_query.is_empty() || vs.hover_hit == VorsHitId::GallerySearch || vs.hover_hit == VorsHitId::GallerySearchClear;
     let w_field = if expanded { (band.right - band.left).min(176.0) } else { 28.0 };
     let sr = rf(band.left, band.top + 4.0, band.left + w_field, band.top + 32.0);
     if expanded {
@@ -314,6 +336,8 @@ unsafe fn draw_sections_band(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush,
     }
     let cy = (sr.top + sr.bottom) * 0.5;
     draw_icon(dc, br, "magnifyingglass", box_around(sr.left + 13.0, cy, 12.5, 12.5), if expanded { C_WHITE } else { C_ICON_DIM });
+    // Registra o pai (GallerySearch) ANTES do filho (GallerySearchClear) para o botão X receber o clique!
+    vs.hits.push(VorsHit { id: VorsHitId::GallerySearch, r: sr, arg: 0 });
     if expanded {
         let clear_room = if vs.section_query.is_empty() { 8.0 } else { 24.0 };
         let txt_r = rf(sr.left + 26.0, sr.top, sr.right - clear_room, sr.bottom);
@@ -322,11 +346,10 @@ unsafe fn draw_sections_band(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush,
         } else {
             draw_text(dc, br, &vs.section_query, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, txt_r, C_WHITE);
             let clr_r = rf(sr.right - 22.0, sr.top + 4.0, sr.right - 2.0, sr.bottom - 4.0);
-            draw_icon(dc, br, "xmark.circle.fill", box_around((clr_r.left + clr_r.right) * 0.5, cy, 12.0, 12.0), C_TEXT2);
+            draw_icon(dc, br, "xmark.circle.fill", box_around((clr_r.left + clr_r.right) * 0.5, cy, 12.0, 12.0), if vs.hover_hit == VorsHitId::GallerySearchClear { C_WHITE } else { C_TEXT2 });
             vs.hits.push(VorsHit { id: VorsHitId::GallerySearchClear, r: clr_r, arg: 0 });
         }
     }
-    vs.hits.push(VorsHit { id: VorsHitId::GallerySearch, r: sr, arg: 0 });
 }
 
 /// Galeria de Seções (grade 4 colunas em Compacto 480 / 5 colunas em Espaçoso 560,
@@ -338,15 +361,20 @@ unsafe fn draw_sections_gallery(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBru
         return;
     }
 
-    let indicator_w = 12.0f32;
+    let indicator_w = 16.0f32;
     let grid_w = (area.right - area.left - indicator_w).max(200.0);
-    let cols = if vs.cfg.tamanho == TamanhoAberto::Compacto { 4usize } else { (((grid_w + 8.0) / 100.0).floor() as usize).clamp(4, 5) };
-    let gap = 8.0f32;
+    let cols = if vs.cfg.tamanho == TamanhoAberto::Compacto { 4usize } else { (((grid_w + GALLERY_GAP) / 100.0).floor() as usize).clamp(4, 5) };
+    let gap = GALLERY_GAP;
     let tile_w = (grid_w - (cols - 1) as f32 * gap) / cols as f32;
-    let tile_h = 86.0f32;
+    let tile_h = GALLERY_TILE_H;
 
+    // Usa a altura alvo estabilizada para evitar que os pontos de paginação pisquem 4->3->2 durante a mola
+    let (tw_s, th_s) = open_target_size(vs);
+    let settled_page = page_rect(rf(0.0, 0.0, tw_s, th_s), vs.cfg.silhueta, true);
     let total_rows = sections.len().div_ceil(cols);
-    let visible_rows = (((area.bottom - area.top + gap) / (tile_h + gap)).floor() as usize).clamp(1, 3);
+    let visible_rows = (((settled_page.bottom - settled_page.top + gap + 0.5) / (tile_h + gap)).floor() as usize).clamp(1, GALLERY_ROWS);
+    vs.gallery_cols = cols;
+    vs.gallery_visible_rows = visible_rows;
     let positions = total_rows.saturating_sub(visible_rows) + 1;
     let first_row = vs.section_row.min(positions.saturating_sub(1));
     vs.section_row = first_row;
@@ -414,7 +442,7 @@ unsafe fn draw_sections_gallery(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBru
 
     // Pontos de paginação à direita (somente quando há mais de 1 posição)
     if positions > 1 {
-        let dot_x = area.right - 5.0;
+        let dot_x = area.right - 6.0;
         let total_dh = positions as f32 * 6.0 + (positions - 1) as f32 * 5.0;
         let start_y = (area.top + area.bottom - total_dh) * 0.5 + 3.0;
         for pos in 0..positions {

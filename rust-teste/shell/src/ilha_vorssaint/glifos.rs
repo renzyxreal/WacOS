@@ -2,11 +2,16 @@
 //! usados pelo modo Vorssaint que não existem nos SVGs do WacOS — zero assets de terceiros.
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
-use comum::{ell, pt, rf, rr, Cor, RectF};
+use comum::{ell, pt, rf, rr, Cor, Global, RectF};
 
 use crate::ui;
 
 fn stroke_round() -> Option<ID2D1StrokeStyle> {
+    static CACHE: Global<Option<ID2D1StrokeStyle>> = Global::new(None);
+    let slot = CACHE.get();
+    if let Some(st) = slot {
+        return Some(st.clone());
+    }
     let props = D2D1_STROKE_STYLE_PROPERTIES {
         startCap: D2D1_CAP_STYLE_ROUND,
         endCap: D2D1_CAP_STYLE_ROUND,
@@ -16,7 +21,11 @@ fn stroke_round() -> Option<ID2D1StrokeStyle> {
         dashStyle: D2D1_DASH_STYLE_SOLID,
         dashOffset: 0.0,
     };
-    unsafe { ui::d2d().CreateStrokeStyle(&props, None).ok() }
+    let created = unsafe { ui::d2d().CreateStrokeStyle(&props, None).ok() };
+    if let Some(ref st) = created {
+        *slot = Some(st.clone());
+    }
+    created
 }
 
 /// Desenha um glifo original na grade 24x24 centralizado em `box_r`.

@@ -86,13 +86,18 @@ pub unsafe fn draw_clipboard(
             && vs.hover_arg == i as i32;
         let hi = vs.clip_highlight == i;
 
-        fill_squircle(dc, br, r, 14.0, if pinned || hovered { C_CTL_SEL } else { C_CTL });
+        let bg = if hovered {
+            if pinned { col(1.0, 1.0, 1.0, 0.16) } else { C_CTL_SEL }
+        } else {
+            C_CTL
+        };
+        fill_squircle(dc, br, r, 14.0, bg);
         if hi {
             stroke_squircle(dc, br, rf(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 14.0, 1.0, col(1.0, 1.0, 1.0, 0.34));
         }
 
         let preview = txt.trim().replace('\r', "").replace('\n', " ");
-        let body_r = rf(r.left + 12.0, r.top + 8.0, r.right - if hovered { 92.0 } else { 52.0 }, r.bottom - if vs.clip_compact { 8.0 } else { 24.0 });
+        let body_r = rf(r.left + 12.0, r.top + 8.0, r.right - 92.0, r.bottom - if vs.clip_compact { 8.0 } else { 24.0 });
         draw_text_wrap(dc, br, &preview, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, body_r, C_WHITE);
 
         // Rodapé / atalho Ctrl+1..9
@@ -101,7 +106,7 @@ pub unsafe fn draw_clipboard(
             if pinned {
                 draw_icon(dc, br, "pin.fill", box_around(r.left + 17.0, foot_y + 7.0, 10.0, 10.0), C_ORANGE);
             }
-            let len_lbl = format!("{} chars", txt.chars().count());
+            let len_lbl = format!("{} {}", txt.chars().count(), tr("caracteres"));
             draw_text(
                 dc,
                 br,
@@ -136,12 +141,20 @@ pub unsafe fn draw_clipboard(
             draw_icon_btn(dc, br, cpy_r, if just_copied { "checkmark" } else { "doc.on.doc" }, just_copied, vs.hover_hit == VorsHitId::ClipCopyBtn && vs.hover_arg == i as i32, if just_copied { Some(C_GREEN) } else { None });
             draw_icon_btn(dc, br, pin_b, if pinned { "pin.fill" } else { "pin" }, pinned, vs.hover_hit == VorsHitId::ClipPinBtn && vs.hover_arg == i as i32, if pinned { Some(C_ORANGE) } else { None });
             draw_icon_btn(dc, br, del_r, "trash", false, vs.hover_hit == VorsHitId::ClipDelBtn && vs.hover_arg == i as i32, None);
-            vs.hits.push(VorsHit { id: VorsHitId::ClipCard, r, arg: i as i32 });
-            vs.hits.push(VorsHit { id: VorsHitId::ClipCopyBtn, r: cpy_r, arg: i as i32 });
-            vs.hits.push(VorsHit { id: VorsHitId::ClipPinBtn, r: pin_b, arg: i as i32 });
-            vs.hits.push(VorsHit { id: VorsHitId::ClipDelBtn, r: del_r, arg: i as i32 });
-        } else {
-            vs.hits.push(VorsHit { id: VorsHitId::ClipCard, r, arg: i as i32 });
+            if let Some(cr) = super::clip_hit(r, list_r) {
+                vs.hits.push(VorsHit { id: VorsHitId::ClipCard, r: cr, arg: i as i32 });
+            }
+            if let Some(cr) = super::clip_hit(cpy_r, list_r) {
+                vs.hits.push(VorsHit { id: VorsHitId::ClipCopyBtn, r: cr, arg: i as i32 });
+            }
+            if let Some(cr) = super::clip_hit(pin_b, list_r) {
+                vs.hits.push(VorsHit { id: VorsHitId::ClipPinBtn, r: cr, arg: i as i32 });
+            }
+            if let Some(cr) = super::clip_hit(del_r, list_r) {
+                vs.hits.push(VorsHit { id: VorsHitId::ClipDelBtn, r: cr, arg: i as i32 });
+            }
+        } else if let Some(cr) = super::clip_hit(r, list_r) {
+            vs.hits.push(VorsHit { id: VorsHitId::ClipCard, r: cr, arg: i as i32 });
         }
     }
     dc.PopAxisAlignedClip();
@@ -160,7 +173,7 @@ pub unsafe fn draw_files(
     let hint = if !vs.selected_files.is_empty() {
         format!("{} {}", vs.selected_files.len(), tr("selecionados"))
     } else if shelf.is_empty() {
-        tr("Arraste arquivos para cá")
+        tr("Arquivos")
     } else {
         format!("{} {}", shelf.len(), tr("Arquivos"))
     };
@@ -193,10 +206,14 @@ pub unsafe fn draw_files(
         return;
     }
 
-    let tile_w = 78.0f32;
-    let tile_h = 88.0f32;
     let gap = 10.0f32;
-    let cols = (((page.right - page.left + gap) / (tile_w + gap)).floor() as usize).max(1);
+    let page_w = (page.right - page.left).max(80.0);
+    let cols = (((page_w + gap) / (78.0 + gap)).floor() as usize).max(1);
+    let tile_w = (page_w - (cols - 1) as f32 * gap) / cols as f32;
+    let tile_h = 82.0f32;
+    let total_rows = shelf.len().div_ceil(cols);
+    let max_fs = (total_rows as f32 * (tile_h + gap) - gap - (page.bottom - page.top)).max(0.0);
+    vs.files_scroll = vs.files_scroll.clamp(0.0, max_fs);
     dc.PushAxisAlignedClip(&page, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     for (i, path) in shelf.iter().enumerate() {
         let c = i % cols;
@@ -210,12 +227,12 @@ pub unsafe fn draw_files(
         let sel = vs.selected_files.contains(&i);
         let hov = vs.hover_hit == VorsHitId::FileTile && vs.hover_arg == i as i32;
         if sel {
-            fill_squircle(dc, br, r, 10.0, with_alpha(C_BLUE, 0.18));
+            fill_squircle(dc, br, r, 10.0, with_alpha(C_BLUE, if hov { 0.24 } else { 0.18 }));
             stroke_squircle(dc, br, r, 10.0, 1.8, C_BLUE);
         } else if hov {
             fill_squircle(dc, br, r, 10.0, C_WASH);
         }
-        let well = rf(r.left + 7.0, r.top + 6.0, r.right - 7.0, r.top + 54.0);
+        let well = rf(r.left + 7.0, r.top + 6.0, r.right - 7.0, r.top + 50.0);
         fill_squircle(dc, br, well, 8.0, col(1.0, 1.0, 1.0, 0.06));
         let is_dir = std::path::Path::new(path).is_dir();
         draw_icon(
@@ -231,7 +248,9 @@ pub unsafe fn draw_files(
         let fname = path.rsplit('\\').next().unwrap_or(path);
         let trunc = middle_truncate(fname, tile_w - 8.0, 10.0, DWRITE_FONT_WEIGHT_NORMAL);
         draw_text(dc, br, &trunc, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, rf(r.left + 3.0, well.bottom + 4.0, r.right - 3.0, r.bottom - 2.0), C_TEXT2);
-        vs.hits.push(VorsHit { id: VorsHitId::FileTile, r, arg: i as i32 });
+        if let Some(cr) = super::clip_hit(r, page) {
+            vs.hits.push(VorsHit { id: VorsHitId::FileTile, r: cr, arg: i as i32 });
+        }
     }
     dc.PopAxisAlignedClip();
 }
@@ -271,7 +290,8 @@ pub unsafe fn draw_downloads(
             continue;
         }
         let r = rf(page.left, y, page.right, y + card_h);
-        fill_squircle(dc, br, r, 14.0, col(1.0, 1.0, 1.0, 0.07));
+        let d_hov = (vs.hover_hit == VorsHitId::DownOpen || vs.hover_hit == VorsHitId::DownReveal || vs.hover_hit == VorsHitId::DownToShelf) && vs.hover_arg == i as i32;
+        fill_squircle(dc, br, r, 14.0, if d_hov { C_CTL_SEL } else { col(1.0, 1.0, 1.0, 0.07) });
         let c_y = (r.top + r.bottom) * 0.5;
         let sym = if d.active { "arrow.down.circle" } else { "checkmark.circle.fill" };
         let col_i = if d.active { C_BLUE } else { C_GREEN };
@@ -291,9 +311,15 @@ pub unsafe fn draw_downloads(
         let rv_r = box_around(r.right - 50.0, c_y, 26.0, 26.0);
         draw_icon_btn(dc, br, rv_r, "folder", false, vs.hover_hit == VorsHitId::DownReveal && vs.hover_arg == i as i32, None);
         draw_icon_btn(dc, br, sh_r, "tray.and.arrow.down", false, vs.hover_hit == VorsHitId::DownToShelf && vs.hover_arg == i as i32, None);
-        vs.hits.push(VorsHit { id: VorsHitId::DownOpen, r: rf(r.left, r.top, rv_r.left - 4.0, r.bottom), arg: i as i32 });
-        vs.hits.push(VorsHit { id: VorsHitId::DownReveal, r: rv_r, arg: i as i32 });
-        vs.hits.push(VorsHit { id: VorsHitId::DownToShelf, r: sh_r, arg: i as i32 });
+        if let Some(cr) = super::clip_hit(rf(r.left, r.top, rv_r.left - 4.0, r.bottom), page) {
+            vs.hits.push(VorsHit { id: VorsHitId::DownOpen, r: cr, arg: i as i32 });
+        }
+        if let Some(cr) = super::clip_hit(rv_r, page) {
+            vs.hits.push(VorsHit { id: VorsHitId::DownReveal, r: cr, arg: i as i32 });
+        }
+        if let Some(cr) = super::clip_hit(sh_r, page) {
+            vs.hits.push(VorsHit { id: VorsHitId::DownToShelf, r: cr, arg: i as i32 });
+        }
     }
     dc.PopAxisAlignedClip();
 }
@@ -335,9 +361,10 @@ pub unsafe fn draw_scratchpad(
         }
         let r = rf(tx, cy - 11.0, tx + tw, cy + 11.0);
         let sel = i == vs.pad.current;
-        br.SetColor(&col(1.0, 1.0, 1.0, if sel { 0.16 } else { 0.055 }));
+        let tab_hov = vs.hover_hit == VorsHitId::PadTab && vs.hover_arg == i as i32;
+        br.SetColor(&col(1.0, 1.0, 1.0, if sel { if tab_hov { 0.20 } else { 0.16 } } else if tab_hov { 0.11 } else { 0.055 }));
         dc.FillRoundedRectangle(&rr(r, 11.0, 11.0), br);
-        draw_text(dc, br, title, 11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, r, if sel { C_WHITE } else { C_TEXT2 });
+        draw_text(dc, br, title, 11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, r, if sel || tab_hov { C_WHITE } else { C_TEXT2 });
         vs.hits.push(VorsHit { id: VorsHitId::PadTab, r, arg: i as i32 });
         tx += tw + 5.0;
     }

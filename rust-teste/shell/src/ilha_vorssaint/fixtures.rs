@@ -306,7 +306,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
     *vs = VorsState::default();
     vs.foto_mode = Some(modo.to_string());
     vs.cfg.ativo = true;
-    vs.cfg.silhueta = if estilo.contains("notch") { Silhueta::Notch } else { Silhueta::Capsula };
+    vs.cfg.silhueta = if estilo.contains("capsula") || estilo.contains("ilha") { Silhueta::Capsula } else { Silhueta::Notch };
     vs.cfg.vidro = estilo.contains("+vidro");
     vs.cfg.contorno = estilo.contains("+contorno");
     vs.cfg.tamanho = if modo.contains("@compacto") { TamanhoAberto::Compacto } else { TamanhoAberto::Espacoso };
@@ -336,6 +336,14 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             vs.showing_sections = true;
             vs.keyboard_focus = true;
             vs.highlighted_section = VorsModule::Music;
+        }
+        "secoes-hover" => {
+            vs.open = true;
+            vs.showing_sections = true;
+            vs.keyboard_focus = true;
+            vs.highlighted_section = VorsModule::Music;
+            vs.hover_hit = VorsHitId::QuickCircle;
+            vs.hover_arg = 2;
         }
         "secoes-busca" => {
             vs.open = true;
@@ -442,7 +450,6 @@ fn render_pages_contact_sheet(tela_w: f32) {
     let vs = super::state();
     vs.cfg.tamanho = TamanhoAberto::Compacto;
     vs.cfg.circulos = false;
-    vs.cfg.silhueta = Silhueta::Capsula;
     vs.open = true;
     vs.showing_sections = false;
     vs.spr_a.set_immediate(1.0);
@@ -514,10 +521,10 @@ fn render_closed_contact_sheet(tela_w: f32) {
         ("Hanging Notch · Music", Silhueta::Notch),
         ("Timer + Music Pair", Silhueta::Capsula),
         ("Keep Awake", Silhueta::Capsula),
-        ("AI Agents Active", Silhueta::Capsula),
-        ("Volume HUD", Silhueta::Capsula),
-        ("Activity Picker", Silhueta::Capsula),
-        ("Notification Expanded", Silhueta::Capsula),
+        ("AI Agents Active", Silhueta::Notch),
+        ("Volume HUD", Silhueta::Notch),
+        ("Hanging Notch · Activity Picker", Silhueta::Notch),
+        ("Notification Expanded", Silhueta::Notch),
     ];
 
     unsafe {

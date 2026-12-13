@@ -342,6 +342,13 @@ pub enum PomodoroPhase {
     LongBreak,
 }
 
+fn unix_ms_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Clone)]
 pub struct VorsTimer {
     pub mode: TimerMode,
@@ -353,6 +360,8 @@ pub struct VorsTimer {
     pub remaining_ms: f64,
     pub elapsed_ms: f64,
     pub last_tick_at: f64,
+    /// Deadline absoluto em ms Unix (Countdown/Pomodoro) ou início absoluto (Stopwatch) — sobrevive à suspensão
+    pub deadline_unix_ms: i64,
     // Pomodoro
     pub pomo_focus_min: i32,
     pub pomo_short_min: i32,
@@ -379,6 +388,7 @@ impl Default for VorsTimer {
             remaining_ms: 15.0 * 60_000.0,
             elapsed_ms: 0.0,
             last_tick_at: 0.0,
+            deadline_unix_ms: 0,
             pomo_focus_min: 25,
             pomo_short_min: 5,
             pomo_long_min: 15,
@@ -403,17 +413,20 @@ impl VorsTimer {
         self.running = true;
         self.paused = false;
         self.last_tick_at = now;
+        let wall = unix_ms_now();
         match self.mode {
             TimerMode::Countdown => {
                 let m = self.selected_minutes.clamp(1, 180) as f64;
                 self.total_ms = m * 60_000.0;
                 self.remaining_ms = self.total_ms;
                 self.elapsed_ms = 0.0;
+                self.deadline_unix_ms = wall + self.total_ms as i64;
             }
             TimerMode::Stopwatch => {
                 self.elapsed_ms = 0.0;
                 self.total_ms = 0.0;
                 self.remaining_ms = 0.0;
+                self.deadline_unix_ms = wall;
             }
             TimerMode::Pomodoro => {
                 self.pomo_phase = PomodoroPhase::Focus;
@@ -421,6 +434,7 @@ impl VorsTimer {
                 self.total_ms = self.pomo_focus_min as f64 * 60_000.0;
                 self.remaining_ms = self.total_ms;
                 self.elapsed_ms = 0.0;
+                self.deadline_unix_ms = wall + self.total_ms as i64;
             }
         }
     }
@@ -429,12 +443,19 @@ impl VorsTimer {
         if !self.running {
             return;
         }
+        let wall = unix_ms_now();
         if self.paused {
             self.paused = false;
             self.last_tick_at = now;
+            self.deadline_unix_ms = match self.mode {
+                TimerMode::Stopwatch => wall - self.elapsed_ms as i64,
+                TimerMode::Countdown | TimerMode::Pomodoro => wall + self.remaining_ms as i64,
+            };
         } else {
-            self.tick(now);
-            self.paused = true;
+            let done = self.tick(now);
+            if !done {
+                self.paused = true;
+            }
         }
     }
 
@@ -443,6 +464,7 @@ impl VorsTimer {
         self.paused = false;
         self.finished = false;
         self.elapsed_ms = 0.0;
+        self.deadline_unix_ms = 0;
         self.remaining_ms = self.selected_minutes as f64 * 60_000.0;
     }
 
@@ -473,25 +495,30 @@ impl VorsTimer {
         }
         self.remaining_ms = self.total_ms;
         self.last_tick_at = now;
+        self.deadline_unix_ms = unix_ms_now() + self.total_ms as i64;
         self.finished = false;
         self.running = true;
         self.paused = false;
     }
 
-    /// Avança o relógio; devolve `true` se o timer acabou de concluir neste passo.
+    /// Avança o relógio usando deadline absoluto (sobrevive à suspensão); devolve `true` ao concluir.
     pub fn tick(&mut self, now: f64) -> bool {
         if !self.running || self.paused {
             return false;
         }
-        let dt = (now - self.last_tick_at).clamp(0.0, 5000.0);
         self.last_tick_at = now;
+        let wall = unix_ms_now();
         match self.mode {
             TimerMode::Stopwatch => {
-                self.elapsed_ms += dt;
+                if self.deadline_unix_ms > 0 {
+                    self.elapsed_ms = (wall - self.deadline_unix_ms).max(0) as f64;
+                }
                 false
             }
             TimerMode::Countdown | TimerMode::Pomodoro => {
-                self.remaining_ms = (self.remaining_ms - dt).max(0.0);
+                if self.deadline_unix_ms > 0 {
+                    self.remaining_ms = (self.deadline_unix_ms - wall).max(0) as f64;
+                }
                 if self.remaining_ms <= 0.0 {
                     self.running = false;
                     self.paused = false;
@@ -898,6 +925,8 @@ pub struct VorsState {
 
     // Galeria de seções
     pub section_row: usize,
+    pub gallery_cols: usize,
+    pub gallery_visible_rows: usize,
     pub section_query: String,
     pub section_search_focused: bool,
     pub highlighted_section: VorsModule,
@@ -987,13 +1016,17 @@ pub struct VorsState {
     pub watch_bmp: Option<ID2D1Bitmap>,
     pub watch_bmp_gen: u64,
 
-    // Hit-testing & hover
+    // Hit-testing, hover, menu modal, roda e cache de região Win32
     pub hits: Vec<VorsHit>,
     pub hover_hit: VorsHitId,
     pub hover_arg: i32,
     pub press_hit: VorsHitId,
     pub press_arg: i32,
     pub mouse_pt: (f32, f32),
+    pub menu_active: bool,
+    pub wheel_accum: i32,
+    pub last_seek_at: f64,
+    pub rgn_cache: Option<(i32, i32, i32, i32, bool, i32)>,
 
     // Modo foto (fixture sintética)
     pub foto_mode: Option<String>,
@@ -1032,6 +1065,8 @@ impl Default for VorsState {
             show_activity_picker: false,
             notice: None,
             section_row: 0,
+            gallery_cols: 5,
+            gallery_visible_rows: 3,
             section_query: String::new(),
             section_search_focused: false,
             highlighted_section: VorsModule::Controls,
@@ -1096,6 +1131,10 @@ impl Default for VorsState {
             press_hit: VorsHitId::None,
             press_arg: -1,
             mouse_pt: (0.0, 0.0),
+            menu_active: false,
+            wheel_accum: 0,
+            last_seek_at: 0.0,
+            rgn_cache: None,
             foto_mode: None,
             foto_active_activities: Vec::new(),
             foto_keep_awake: None,

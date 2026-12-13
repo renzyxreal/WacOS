@@ -30,6 +30,9 @@ pub unsafe fn draw_controls(
     // Volume à esquerda
     let vr = rf(band.left, cy - 14.0, band.left + half, cy + 14.0);
     let mute_r = rf(vr.left, vr.top + 3.0, vr.left + 22.0, vr.bottom - 3.0);
+    if vs.hover_hit == VorsHitId::CtrlVolMute {
+        fill_squircle(dc, br, mute_r, 6.0, C_WASH);
+    }
     let vol_sym = if vs.audio.mudo_saida || vs.audio.vol_saida <= 0.005 {
         "speaker.slash.fill"
     } else {
@@ -45,7 +48,10 @@ pub unsafe fn draw_controls(
     vs.hits.push(VorsHit { id: VorsHitId::CtrlVolMute, r: mute_r, arg: 0 });
 
     let out_r = rf(vr.right - 18.0, vr.top + 2.0, vr.right, vr.bottom - 2.0);
-    draw_icon(dc, br, "chevron.down", box_around((out_r.left + out_r.right) * 0.5, cy, 9.5, 9.5), C_TEXT2);
+    if vs.hover_hit == VorsHitId::CtrlVolOutput {
+        fill_squircle(dc, br, out_r, 6.0, C_WASH);
+    }
+    draw_icon(dc, br, "chevron.down", box_around((out_r.left + out_r.right) * 0.5, cy, 9.5, 9.5), if vs.hover_hit == VorsHitId::CtrlVolOutput { C_WHITE } else { C_TEXT2 });
     vs.hits.push(VorsHit { id: VorsHitId::CtrlVolOutput, r: out_r, arg: 0 });
 
     let vsl_r = rf(mute_r.right + 4.0, vr.top + 2.0, out_r.left - 4.0, vr.bottom - 2.0);
@@ -258,6 +264,7 @@ pub unsafe fn draw_mixer(
             continue;
         }
         let pinned = vs.pinned_apps.contains(&app.exe.to_lowercase());
+        let hit_start = vs.hits.len();
         draw_mixer_column(
             dc,
             br,
@@ -276,6 +283,14 @@ pub unsafe fn draw_mixer(
             Some(VorsHitId::MixerAppReset),
             i as i32,
         );
+        let mut kept = hit_start;
+        for idx in hit_start..vs.hits.len() {
+            if let Some(cr) = super::clip_hit(vs.hits[idx].r, apps_area) {
+                vs.hits[kept] = VorsHit { r: cr, ..vs.hits[idx] };
+                kept += 1;
+            }
+        }
+        vs.hits.truncate(kept);
     }
     dc.PopAxisAlignedClip();
 }
@@ -300,8 +315,8 @@ unsafe fn draw_mixer_column(
     arg: i32,
 ) {
     let cx = (col_r.left + col_r.right) * 0.5;
-    // Cabeçalho com nome + ponto verde tocando
-    let hdr_r = rf(col_r.left + 2.0, col_r.top + 4.0, col_r.right - 2.0, col_r.top + 24.0);
+    // Cabeçalho com nome + ponto verde tocando (com recuo para não sobrepor pin nem ponto)
+    let hdr_r = rf(col_r.left + if pinned { 16.0 } else { 4.0 }, col_r.top + 4.0, col_r.right - if playing { 14.0 } else { 4.0 }, col_r.top + 24.0);
     draw_text(dc, br, name, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, hdr_r, C_WHITE);
     if playing {
         br.SetColor(&C_GREEN);
@@ -336,7 +351,11 @@ unsafe fn draw_mixer_column(
     if let Some(rid) = reset_id {
         if (vol - 1.0).abs() > 0.04 || muted {
             let rr_ = box_around(mut_r.left - 16.0, (mut_r.top + mut_r.bottom) * 0.5, 20.0, 20.0);
-            draw_icon(dc, br, "arrow.counterclockwise", box_around((rr_.left + rr_.right) * 0.5, (rr_.top + rr_.bottom) * 0.5, 11.0, 11.0), C_TEXT2);
+            let r_hov = vs.hover_hit == rid && vs.hover_arg == arg;
+            if r_hov {
+                fill_squircle(dc, br, rr_, 6.0, C_WASH);
+            }
+            draw_icon(dc, br, "arrow.counterclockwise", box_around((rr_.left + rr_.right) * 0.5, (rr_.top + rr_.bottom) * 0.5, 11.0, 11.0), if r_hov { C_WHITE } else { C_TEXT2 });
             vs.hits.push(VorsHit { id: rid, r: rr_, arg });
         }
     }
@@ -423,10 +442,10 @@ pub unsafe fn draw_music(
     for (i, (id, sym, sz, col_ic, active_pill)) in slots.into_iter().enumerate() {
         let cx = page.left + (i as f32 + 0.5) * slot_w;
         let hit_r = box_around(cx, tr_cy, 42.0, 42.0);
+        let hovered = vs.hover_hit == id;
         if active_pill {
-            br.SetColor(&C_CTL_SEL);
-            dc.FillEllipse(&ell(pt(cx, tr_cy), 16.0, 16.0), br);
-        } else if vs.hover_hit == id {
+            fill_squircle(dc, br, box_around(cx, tr_cy, 36.0, 36.0), 11.0, if hovered { col(1.0, 1.0, 1.0, 0.17) } else { C_CTL_SEL });
+        } else if hovered {
             fill_squircle(dc, br, hit_r, 12.0, C_WASH);
         }
         draw_icon(dc, br, sym, box_around(cx, tr_cy, sz, sz), col_ic);
@@ -453,13 +472,14 @@ pub unsafe fn draw_music(
                     C_WHITE,
                 );
             }
+        } else if has {
+            let cy_q = (sub.top + sub.bottom) * 0.5;
+            draw_icon(dc, br, "list.bullet", box_around((sub.left + sub.right) * 0.5, cy_q - 44.0, 22.0, 22.0), C_TEXT2);
+            draw_text(dc, br, title, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(sub.left + 16.0, cy_q - 24.0, sub.right - 16.0, cy_q - 4.0), C_WHITE);
+            draw_text(dc, br, artist, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, rf(sub.left + 16.0, cy_q - 4.0, sub.right - 16.0, cy_q + 14.0), C_TEXT2);
+            draw_text_wrap(dc, br, &tr("O Windows Media Control não expõe a fila futura deste player."), 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, rf(sub.left + 20.0, cy_q + 20.0, sub.right - 20.0, sub.bottom - 10.0), C_TEXT3);
         } else {
-            let msg = if has {
-                format!("{title}\n{artist}\n\n{}", tr("O Windows Media Control não expõe a fila futura deste player."))
-            } else {
-                tr("Nada tocando")
-            };
-            draw_empty_state(dc, br, sub, "list.bullet", &msg);
+            draw_empty_state(dc, br, sub, "list.bullet", &tr("Nada tocando"));
         }
     }
 }

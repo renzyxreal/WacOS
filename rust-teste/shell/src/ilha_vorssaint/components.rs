@@ -50,6 +50,11 @@ pub fn with_alpha(c: Cor, a: f32) -> Cor {
     Cor { r: c.r, g: c.g, b: c.b, a }
 }
 
+/// Multiplica o canal alfa existente (seguro para cores translúcidas como `C_WASH` ou `C_TEXT2`).
+pub fn fade(c: Cor, k: f32) -> Cor {
+    Cor { r: c.r, g: c.g, b: c.b, a: (c.a * k).clamp(0.0, 1.0) }
+}
+
 pub fn agent_color(name: &str) -> Cor {
     let low = name.to_lowercase();
     if low.contains("claude") {
@@ -182,7 +187,7 @@ pub fn measure_text_w(s: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
     s.chars().count() as f32 * size * 0.55
 }
 
-/// Truncagem no meio ("documento_lo…final.pdf") para nomes de arquivos e dispositivos.
+/// Truncagem no meio ("documento_lo…final.pdf") via busca binária para nomes de arquivos e dispositivos.
 pub fn middle_truncate(s: &str, max_w: f32, size: f32, weight: DWRITE_FONT_WEIGHT) -> String {
     if measure_text_w(s, size, weight) <= max_w {
         return s.to_string();
@@ -191,17 +196,26 @@ pub fn middle_truncate(s: &str, max_w: f32, size: f32, weight: DWRITE_FONT_WEIGH
     if chars.len() <= 5 {
         return s.to_string();
     }
-    let mut keep = chars.len() - 1;
-    while keep > 3 {
+    let make = |keep: usize| -> String {
         let left = keep / 2;
         let right = keep - left;
-        let cand: String = chars[..left].iter().chain(std::iter::once(&'…')).chain(&chars[chars.len() - right..]).collect();
+        chars[..left].iter().chain(std::iter::once(&'…')).chain(&chars[chars.len() - right..]).collect()
+    };
+    let (mut lo, mut hi) = (3usize, chars.len() - 1);
+    let mut best = make(3);
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let cand = make(mid);
         if measure_text_w(&cand, size, weight) <= max_w {
-            return cand;
+            best = cand;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
         }
-        keep -= 1;
     }
-    format!("{}…{}", chars[0], chars[chars.len() - 1])
+    best
 }
 
 // ================= Primitivas visuais (Squircles, Glifos, Botões, Sliders, Barras)
@@ -266,7 +280,9 @@ pub unsafe fn draw_icon_btn(
     hovered: bool,
     accent: Option<Cor>,
 ) {
-    if selected {
+    if selected && hovered {
+        fill_squircle(dc, br, r, 9.0, col(1.0, 1.0, 1.0, 0.17));
+    } else if selected {
         fill_squircle(dc, br, r, 9.0, C_CTL_SEL);
     } else if hovered {
         fill_squircle(dc, br, r, 9.0, C_WASH);
@@ -305,7 +321,7 @@ pub unsafe fn draw_meter(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, r: 
     dc.FillRoundedRectangle(&rr(r, rad, rad), br);
     let fw = ((r.right - r.left) * frac.clamp(0.0, 1.0)).max(0.0);
     if fw > 0.5 {
-        br.SetColor(&with_alpha(tint, 0.92));
+        br.SetColor(&fade(tint, 0.92));
         dc.FillRoundedRectangle(&rr(rf(r.left, r.top, (r.left + fw).max(r.left + h.min(r.right - r.left)), r.bottom), rad, rad), br);
     }
 }
@@ -334,14 +350,16 @@ pub unsafe fn draw_vertical_fader(
     let f = if muted { 0.0 } else { frac.clamp(0.0, 1.0) };
     let fh = (r.bottom - r.top) * f;
     if fh > 1.0 {
-        dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let clip_r = rf(r.left, (r.bottom - fh).max(r.top), r.right, r.bottom);
+        dc.PushAxisAlignedClip(&clip_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         let fill_c = if muted {
             col(1.0, 1.0, 1.0, 0.25)
         } else {
             col(1.0, 1.0, 1.0, 0.90)
         };
         br.SetColor(&fill_c);
-        let fill_r = rf(r.left, (r.bottom - fh).min(r.bottom - w_.min(fh)), r.right, r.bottom);
+        // Garante altura mínima `w_` dentro do recorte para os cantos inferiores acompanharem o raio da cápsula
+        let fill_r = rf(r.left, (r.bottom - fh.max(w_)).max(r.top), r.right, r.bottom);
         dc.FillRoundedRectangle(&rr(fill_r, rad, rad), br);
         dc.PopAxisAlignedClip();
     }

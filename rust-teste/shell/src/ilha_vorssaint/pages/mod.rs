@@ -5,18 +5,27 @@ pub mod productivity;
 pub mod system_tools;
 pub mod time_comms;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use comum::windows::Win32::Graphics::Direct2D::*;
-use comum::{Cor, RectF};
+use comum::windows::Win32::System::SystemInformation::GetLocalTime;
+use comum::{rf, Cor, RectF};
 
 use super::model::*;
 
+/// Minutos civis locais (mesma convenção do `calendario.txt` do WacOS: `ymd_to_days * 1440 + h*60 + m`).
 pub fn now_unix_minutes() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_secs() / 60) as i64)
-        .unwrap_or(0)
+    let st = unsafe { GetLocalTime() };
+    ymd_to_days(st.wYear as i32, st.wMonth as u32, st.wDay as u32) * 1440
+        + st.wHour as i64 * 60
+        + st.wMinute as i64
+}
+
+/// Recorta um retângulo de hit à área visível de rolagem, impedindo cliques fora do clip.
+pub fn clip_hit(r: RectF, clip: RectF) -> Option<RectF> {
+    let l = r.left.max(clip.left);
+    let t = r.top.max(clip.top);
+    let ri = r.right.min(clip.right);
+    let b = r.bottom.min(clip.bottom);
+    if ri > l && b > t { Some(rf(l, t, ri, b)) } else { None }
 }
 
 #[allow(clippy::too_many_arguments)]

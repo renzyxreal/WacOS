@@ -720,16 +720,16 @@ pub fn ilha_dinamica() -> Page {
             rebuild();
         }));
         if modo_vors {
-            // Modo Vorssaint: silhueta cápsula/notch, tamanho espaçoso/compacto, círculos rápidos e repouso
-            ilha.push(popup("Silhueta", &["Cápsula", "Notch", "Só quando houver algo"], || match setting("ilha_estilo", "ilha").as_str() {
-                "notch" => 1,
+            // Modo Vorssaint: silhueta Notch (padrão) / Cápsula, tamanho espaçoso/compacto, círculos rápidos e repouso
+            ilha.push(popup("Silhueta", &["Notch", "Cápsula", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
+                "ilha" | "capsula" => 1,
                 "notificacao" => 2,
                 _ => 0,
             }, |i| {
                 set_setting("ilha_estilo", match i {
-                    1 => "notch",
+                    1 => "ilha",
                     2 => "notificacao",
-                    _ => "ilha",
+                    _ => "notch",
                 });
                 rebuild();
             }));

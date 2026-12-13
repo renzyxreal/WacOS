@@ -67,23 +67,35 @@ pub unsafe fn draw_timer(
     }
 
     // Banda em configuração: 3 abas com sublinhado laranja 2 pt + pílula Iniciar
+    let start_w = 66.0f32;
+    let start_r = rf(band.right - start_w, cy - 14.0, band.right, cy + 14.0);
+    let tabs_limit = start_r.left - 8.0;
     let tabs = [tr("Regressivo"), tr("Cronômetro"), "Pomodoro".into()];
+    let tight = tabs_limit - band.left < 244.0;
+    let tab_pt = if tight { 11.0 } else { 12.0 };
+    let tab_gap = if tight { 6.0 } else { 10.0 };
     let mut tx = band.left;
     for (i, lbl) in tabs.iter().enumerate() {
-        let w_ = measure_text_w(lbl, 12.0, DWRITE_FONT_WEIGHT_MEDIUM) + 8.0;
-        let r = rf(tx, band.top, tx + w_, band.bottom);
+        let w_ = measure_text_w(lbl, tab_pt, DWRITE_FONT_WEIGHT_MEDIUM) + 8.0;
+        let max_r = (tx + w_).min(tabs_limit);
+        if max_r <= tx + 16.0 {
+            break;
+        }
+        let r = rf(tx, band.top, max_r, band.bottom);
         let sel = vs.timer.mode as usize == i;
-        draw_text(dc, br, lbl, 12.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, r, if sel { C_WHITE } else { col(1.0, 1.0, 1.0, 0.5) });
+        let hov = vs.hover_hit == VorsHitId::TimerTab && vs.hover_arg == i as i32;
+        if hov && !sel {
+            fill_squircle(dc, br, rf(r.left, cy - 12.0, r.right, cy + 12.0), 7.0, C_WASH);
+        }
+        draw_text(dc, br, lbl, tab_pt, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, r, if sel { C_WHITE } else if hov { col(1.0, 1.0, 1.0, 0.85) } else { col(1.0, 1.0, 1.0, 0.5) });
         if sel {
             br.SetColor(&C_ORANGE);
             dc.FillRoundedRectangle(&rr(rf(r.left + 2.0, r.bottom - 4.0, r.right - 2.0, r.bottom - 2.0), 1.0, 1.0), br);
         }
         vs.hits.push(VorsHit { id: VorsHitId::TimerTab, r, arg: i as i32 });
-        tx += w_ + 10.0;
+        tx = max_r + tab_gap;
     }
 
-    let start_w = 66.0f32;
-    let start_r = rf(band.right - start_w, cy - 14.0, band.right, cy + 14.0);
     draw_pill_btn(dc, br, start_r, &tr("Iniciar"), with_alpha(C_ORANGE, 0.20), C_ORANGE, vs.hover_hit == VorsHitId::TimerStart);
     vs.hits.push(VorsHit { id: VorsHitId::TimerStart, r: start_r, arg: 0 });
 
@@ -251,6 +263,8 @@ pub unsafe fn draw_calendar(
     let palette = [C_BLUE, C_RED, C_ORANGE, C_GREEN, C_PURPLE, C_YELLOW, col(0.67, 0.56, 0.41, 1.0)];
     let card_h = 54.0f32;
     let gap = 8.0f32;
+    let max_cs = (day_events.len() as f32 * (card_h + gap) - gap - (agenda_r.bottom - agenda_r.top)).max(0.0);
+    vs.cal_scroll = vs.cal_scroll.clamp(0.0, max_cs);
     dc.PushAxisAlignedClip(&agenda_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     for (idx, (orig_i, ev)) in day_events.drain(..).enumerate() {
         let y = agenda_r.top + idx as f32 * (card_h + gap) - vs.cal_scroll;
@@ -280,7 +294,9 @@ pub unsafe fn draw_calendar(
         if ev.meeting_url.is_some() {
             let jr = rf(r.right - 60.0, r.top + 14.0, r.right - 8.0, r.bottom - 14.0);
             draw_pill_btn(dc, br, jr, &tr("Entrar"), with_alpha(C_MINT, 0.22), C_MINT, vs.hover_hit == VorsHitId::CalJoin && vs.hover_arg == orig_i as i32);
-            vs.hits.push(VorsHit { id: VorsHitId::CalJoin, r: jr, arg: orig_i as i32 });
+            if let Some(cr) = super::clip_hit(jr, agenda_r) {
+                vs.hits.push(VorsHit { id: VorsHitId::CalJoin, r: cr, arg: orig_i as i32 });
+            }
         }
     }
     dc.PopAxisAlignedClip();
@@ -358,6 +374,9 @@ pub unsafe fn draw_notifications(
     let ch = 92.0f32;
     let gap = 8.0f32;
     let list = vs.notifs.clone();
+    let total_rows = list.len().div_ceil(2);
+    let max_ns = (total_rows as f32 * (ch + gap) - gap - (page.bottom - page.top)).max(0.0);
+    vs.notifs_scroll = vs.notifs_scroll.clamp(0.0, max_ns);
     dc.PushAxisAlignedClip(&page, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     for (i, n) in list.iter().enumerate() {
         let c = i % 2;
@@ -368,7 +387,8 @@ pub unsafe fn draw_notifications(
             continue;
         }
         let r = rf(x, y, x + cw, y + ch);
-        fill_squircle(dc, br, r, 14.0, col(1.0, 1.0, 1.0, 0.06));
+        let n_hov = (vs.hover_hit == VorsHitId::NotifOpen || vs.hover_hit == VorsHitId::NotifDismiss) && vs.hover_arg == i as i32;
+        fill_squircle(dc, br, r, 14.0, if n_hov { C_CTL_SEL } else { col(1.0, 1.0, 1.0, 0.06) });
         draw_icon(dc, br, "bell", box_around(r.left + 18.0, r.top + 18.0, 13.0, 13.0), C_TEXT2);
         draw_text(dc, br, &n.app, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 30.0, r.top + 10.0, r.right - 56.0, r.top + 26.0), C_TEXT2);
 
@@ -380,9 +400,15 @@ pub unsafe fn draw_notifications(
         draw_text(dc, br, &n.title, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 12.0, r.top + 28.0, r.right - 12.0, r.top + 45.0), C_WHITE);
         draw_text_wrap(dc, br, &n.body, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(r.left + 12.0, r.top + 46.0, r.right - 12.0, r.bottom - 8.0), col(1.0, 1.0, 1.0, 0.78));
 
-        vs.hits.push(VorsHit { id: VorsHitId::NotifOpen, r: rf(r.left, r.top + 28.0, r.right, r.bottom), arg: i as i32 });
-        vs.hits.push(VorsHit { id: VorsHitId::NotifOpen, r: opn_r, arg: i as i32 });
-        vs.hits.push(VorsHit { id: VorsHitId::NotifDismiss, r: dis_r, arg: i as i32 });
+        if let Some(cr) = super::clip_hit(rf(r.left, r.top + 28.0, r.right, r.bottom), page) {
+            vs.hits.push(VorsHit { id: VorsHitId::NotifOpen, r: cr, arg: i as i32 });
+        }
+        if let Some(cr) = super::clip_hit(opn_r, page) {
+            vs.hits.push(VorsHit { id: VorsHitId::NotifOpen, r: cr, arg: i as i32 });
+        }
+        if let Some(cr) = super::clip_hit(dis_r, page) {
+            vs.hits.push(VorsHit { id: VorsHitId::NotifDismiss, r: cr, arg: i as i32 });
+        }
     }
     dc.PopAxisAlignedClip();
 }

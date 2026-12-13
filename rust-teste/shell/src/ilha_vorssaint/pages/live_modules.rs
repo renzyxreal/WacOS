@@ -175,7 +175,7 @@ pub unsafe fn draw_agents(
 
     draw_text(dc, br, &tr("Gasto estimado"), 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c2.left + 12.0, c2.top + 9.0, c2.right - 76.0, c2.top + 25.0), C_TEXT2);
     draw_text(dc, br, src_tag, 9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, rf(c2.right - 92.0, c2.top + 10.0, c2.right - 10.0, c2.top + 24.0), with_alpha(C_AG_CODEX, 0.90));
-    draw_mono(dc, br, &format!("${shown_usd:.2}"), 24.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c2.left + 12.0, c2.top + 25.0, c2.right - 12.0, c2.top + 54.0), C_WHITE);
+    draw_mono(dc, br, &format!("${shown_usd:.2}"), 24.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c2.left + 12.0, c2.top + 23.0, c2.right - 12.0, c2.top + 57.0), C_WHITE);
     if saved_usd > 0.05 {
         draw_mono(
             dc,
@@ -184,7 +184,7 @@ pub unsafe fn draw_agents(
             9.5,
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            rf(c2.left + 12.0, c2.top + 56.0, c2.right - 12.0, c2.top + 72.0),
+            rf(c2.left + 12.0, c2.top + 58.0, c2.right - 12.0, c2.top + 74.0),
             C_GREEN,
         );
     }
@@ -208,7 +208,8 @@ pub unsafe fn draw_agents(
     // Cartão 3 (Base esquerda): Sessões ativas (clicar abre/foca o T3 Code quando disponível)
     let bot_top = c1.bottom + gap;
     let c3 = rf(page.left, bot_top, page.left + half_w, page.bottom);
-    fill_squircle(dc, br, c3, 18.0, C_CTL);
+    let c3_hov = t3_inst && vs.hover_hit == VorsHitId::AgentOpenT3 && vs.hover_arg == 1;
+    fill_squircle(dc, br, c3, 18.0, if c3_hov { C_CTL_SEL } else { C_CTL });
     draw_text(dc, br, &tr("Sessões ativas"), 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c3.left + 12.0, c3.top + 7.0, c3.right - 12.0, c3.top + 22.0), C_TEXT2);
     let alpha = breathing_alpha(now_ms, anim::reduce_motion());
     for (i, sess) in res.sessoes.iter().take(3).enumerate() {
@@ -220,21 +221,28 @@ pub unsafe fn draw_agents(
         draw_mono(dc, br, &ia_uso::compacto(sess.tok30 as f64), 9.8, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, rf(c3.right - 50.0, sy, c3.right - 10.0, sy + 17.0), C_TEXT2);
     }
     if t3_inst {
-        vs.hits.push(VorsHit { id: VorsHitId::AgentOpenT3, r: c3, arg: 0 });
+        vs.hits.push(VorsHit { id: VorsHitId::AgentOpenT3, r: c3, arg: 1 });
     }
 
     // Cartão 4 (Base direita): Heatmap real de 91 dias (13 x 7) vindo do T3 Code (ou fallback 24h)
     let c4 = rf(c1.right + gap, bot_top, page.right, page.bottom);
     fill_squircle(dc, br, c4, 18.0, C_CTL);
-    draw_text(dc, br, &tr("Atividade (13 sem.)"), 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c4.left + 12.0, c4.top + 7.0, c4.right - 12.0, c4.top + 22.0), C_TEXT2);
-    let hm_r = rf(c4.left + 12.0, c4.top + 26.0, c4.right - 12.0, c4.bottom - 9.0);
-    let (cols, rows, g) = (13usize, 7usize, 2.5f32);
-    let cell = ((hm_r.right - hm_r.left - (cols - 1) as f32 * g) / cols as f32)
-        .min((hm_r.bottom - hm_r.top - (rows - 1) as f32 * g) / rows as f32)
-        .max(3.0);
-    let primary_c = agent_color(provs[0].titulo());
     let mut daily = *res.t3_code.diario_91;
     let has_real_91 = daily.iter().any(|&v| v > 0);
+    let hm_title = if has_real_91 { tr("Atividade (13 sem.)") } else { tr("Atividade (24h)") };
+    draw_text(dc, br, &hm_title, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(c4.left + 12.0, c4.top + 7.0, c4.right - 12.0, c4.top + 22.0), C_TEXT2);
+    let hm_r = rf(c4.left + 12.0, c4.top + 26.0, c4.right - 12.0, c4.bottom - 9.0);
+    let (cols, rows, g) = (13usize, 7usize, 2.5f32);
+    let hm_w = (hm_r.right - hm_r.left).max(1.0);
+    let hm_h = (hm_r.bottom - hm_r.top).max(1.0);
+    let cell = ((hm_w - (cols - 1) as f32 * g) / cols as f32)
+        .min((hm_h - (rows - 1) as f32 * g) / rows as f32)
+        .max(3.0);
+    let grid_w = cols as f32 * cell + (cols - 1) as f32 * g;
+    let grid_h = rows as f32 * cell + (rows - 1) as f32 * g;
+    let x0 = hm_r.left + ((hm_w - grid_w) * 0.5).max(0.0);
+    let y0 = hm_r.top + ((hm_h - grid_h) * 0.5).max(0.0);
+    let primary_c = agent_color(provs[0].titulo());
     if !has_real_91 {
         let mut hourly = [0u64; 24];
         for p in &provs {
@@ -252,8 +260,8 @@ pub unsafe fn draw_agents(
             let idx = (col_i * 7 + row_i).min(90);
             let level = (daily[idx] as f32 / peak).clamp(0.0, 1.0);
             let op = if level <= 0.01 { 0.07 } else if level < 0.25 { 0.28 } else if level < 0.55 { 0.50 } else if level < 0.8 { 0.72 } else { 0.94 };
-            let x = hm_r.left + col_i as f32 * (cell + g);
-            let y = hm_r.top + row_i as f32 * (cell + g);
+            let x = x0 + col_i as f32 * (cell + g);
+            let y = y0 + row_i as f32 * (cell + g);
             br.SetColor(&with_alpha(primary_c, op));
             dc.FillRoundedRectangle(&rr(rf(x, y, x + cell, y + cell), 2.0, 2.0), br);
         }
@@ -388,11 +396,12 @@ unsafe fn draw_agents_codexbar_view(
         } else if cb_fase == 2 {
             (tr("Conferindo…"), tr("Cancelar"))
         } else {
-            (tr("Complemento opcional · cotas 5h/semanais, reset e 60+ provedores"), tr("Instalar CodexBar"))
+            (tr("Cotas 5h/semanais, reset e 60+ provedores"), tr("Instalar CodexBar"))
         };
-        draw_text(dc, br, "CodexBar v0.87.0", 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(foot.left + 12.0, foot.top + 5.0, foot.right - 122.0, foot.top + 20.0), C_WHITE);
-        draw_text(dc, br, &title, 9.2, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(foot.left + 12.0, foot.top + 21.0, foot.right - 122.0, foot.bottom - 4.0), C_TEXT2);
-        let btn = rf(foot.right - 114.0, foot.top + 9.0, foot.right - 8.0, foot.bottom - 9.0);
+        let bw = (measure_text_w(&btn_lbl, 11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 28.0).clamp(96.0, 168.0);
+        let btn = rf(foot.right - 8.0 - bw, foot.top + 9.0, foot.right - 8.0, foot.bottom - 9.0);
+        draw_text(dc, br, "CodexBar v0.87.0", 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(foot.left + 12.0, foot.top + 5.0, btn.left - 8.0, foot.top + 20.0), C_WHITE);
+        draw_text(dc, br, &title, 9.2, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(foot.left + 12.0, foot.top + 21.0, btn.left - 8.0, foot.bottom - 4.0), C_TEXT2);
         draw_pill_btn(dc, br, btn, &btn_lbl, with_alpha(C_AG_CODEX, 0.26), C_WHITE, vs.hover_hit == VorsHitId::AgentCodexBarAction);
         vs.hits.push(VorsHit { id: VorsHitId::AgentCodexBarAction, r: btn, arg: 0 });
     } else {
@@ -464,7 +473,11 @@ pub unsafe fn draw_camera(
         return;
     }
 
-    // Desligada: placa 56x56 + texto + pílula "Iniciar câmera"
+    // Desligada: limpa textura antiga e desenha placa 56x56 + texto + pílula "Iniciar câmera"
+    if vs.cam_bmp.is_some() {
+        vs.cam_bmp = None;
+        vs.cam_bmp_gen = 0;
+    }
     let cx = (page.left + page.right) * 0.5;
     let cy_p = (page.top + page.bottom) * 0.5 - 24.0;
     let plate = box_around(cx, cy_p, 56.0, 56.0);

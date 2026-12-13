@@ -7,8 +7,8 @@ use crate::shell;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Silhueta {
     #[default]
-    Capsula,
     Notch,
+    Capsula,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -49,7 +49,7 @@ impl Default for VorsConfig {
     fn default() -> Self {
         Self {
             ativo: false,
-            silhueta: Silhueta::Capsula,
+            silhueta: Silhueta::Notch,
             esconder_ociosa: false,
             tamanho: TamanhoAberto::Espacoso,
             circulos: true,
@@ -83,10 +83,10 @@ pub fn alto_contraste_windows() -> bool {
 
 pub fn ler() -> VorsConfig {
     let ativo = modo_ativo();
-    let estilo = shell::setting("ilha_estilo", "ilha");
+    let estilo = shell::setting("ilha_estilo", "notch");
     let silhueta = match estilo.as_str() {
-        "notch" => Silhueta::Notch,
-        _ => Silhueta::Capsula,
+        "ilha" | "capsula" => Silhueta::Capsula,
+        _ => Silhueta::Notch,
     };
     let esconder_ociosa = estilo == "notificacao";
     let tamanho = match shell::setting("ilha_vorssaint_tam", "espacoso").as_str() {
