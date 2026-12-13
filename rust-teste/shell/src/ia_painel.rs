@@ -282,16 +282,35 @@ impl Pintor<'_> {
 
         // um cartão por provedor
         let mut algum = false;
-        if let Some(p) = &s.claude {
-            y = self.provedor(y, p, CLAUDE, agora) + 8.0;
-            algum = true;
+        let cor_extra = |nome: &str| -> Rgb {
+            let l = nome.to_ascii_lowercase();
+            if l.contains("cursor") {
+                (0x6B, 0x7A, 0xC7)
+            } else if l.contains("copilot") {
+                (0x4D, 0xC7, 0xAD)
+            } else if l.contains("gemini") {
+                (0x5B, 0x9B, 0xF5)
+            } else if l.contains("grok") {
+                (0xE0, 0xE0, 0xE8)
+            } else {
+                (0xA6, 0x7E, 0xF5)
+            }
+        };
+        for (opt, tom) in [
+            (&s.claude, CLAUDE),
+            (&s.codex, CODEX),
+            (&s.antigravity, ANTIGRAVITY),
+            (&s.cursor, (0x6B, 0x7A, 0xC7)),
+            (&s.copilot, (0x4D, 0xC7, 0xAD)),
+            (&s.opencode, (0x10, 0xB9, 0x81)),
+        ] {
+            if let Some(p) = opt {
+                y = self.provedor(y, p, tom, agora) + 8.0;
+                algum = true;
+            }
         }
-        if let Some(p) = &s.codex {
-            y = self.provedor(y, p, CODEX, agora) + 8.0;
-            algum = true;
-        }
-        if let Some(p) = &s.antigravity {
-            y = self.provedor(y, p, ANTIGRAVITY, agora) + 8.0;
+        for p in &s.extras {
+            y = self.provedor(y, p, cor_extra(p.titulo()), agora) + 8.0;
             algum = true;
         }
         if !algum {
@@ -327,7 +346,7 @@ impl Pintor<'_> {
 
         // linha do título
         self.circle(x0 + 4.0, cy + titulo_h / 2.0, 4.0, a(tom, 255));
-        let tw = self.text(x0 + 14.0, cy, p.nome, 13.0, 600, self.tinta(0xF2), 0.0);
+        let tw = self.text(x0 + 14.0, cy, p.titulo(), 13.0, 600, self.tinta(0xF2), 0.0);
         if let Some(plano) = &p.plano {
             let mut chars = plano.chars();
             let plano_cap = match chars.next() {
