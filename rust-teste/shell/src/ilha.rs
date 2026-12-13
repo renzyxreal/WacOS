@@ -59,6 +59,8 @@ const WM_IL_PALAVRA: u32 = WM_APP + 9;
 const WM_IL_VOZ: u32 = WM_APP + 10;
 const WM_IL_IARESP: u32 = WM_APP + 11;
 const WM_IL_LETRA: u32 = WM_APP + 32;
+const WM_IL_VORS: u32 = WM_APP + 80;
+const TM_VORS: usize = 151;
 const TM_IA: usize = 15;
 const TM_IAFIM: usize = 16;
 const TM_IAMUSICA: usize = 17;
@@ -219,9 +221,15 @@ fn panel_h() -> f32 {
 }
 /// a janela: o maior tamanho (aberta) com folga para a mola e a sombra; com a ilha média/grande (ilha_tamanho), cresce para o painel
 fn wmax() -> f32 {
+    if vorssaint::active() {
+        return vorssaint::wmax();
+    }
     if ia().grande { WMAX0.max(panel_w() + 38.0 + 40.0) } else { WMAX0 }
 }
 fn hmax() -> f32 {
+    if vorssaint::active() {
+        return vorssaint::hmax();
+    }
     if ia().grande { HMAX0.max(s().bar_pt + 40.0 + panel_h() + 30.0) } else { HMAX0 }
 }
 const PILL_H: f32 = 22.0;
@@ -1552,6 +1560,10 @@ fn drag_enter_ilha() {
     unsafe {
         let _ = KillTimer(st.wnd, TM_LEAVE);
     }
+    if vorssaint::active() {
+        vorssaint::on_drag_enter();
+        return;
+    }
     if st.tab != TAB_SHELF {
         st.tab_dir = if TAB_SHELF > st.tab { 1.0 } else { -1.0 };
         st.tab = TAB_SHELF;
@@ -1944,6 +1956,10 @@ static STATS_ARMADO: AtomicBool = AtomicBool::new(false);
 /// o período armado do TM_IA (0 = desligado)
 static RITMO_IA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn update_timers() {
+    if vorssaint::active() {
+        vorssaint::update_timers();
+        return;
+    }
     let st = s();
     if st.foto.is_some() {
         return;
@@ -2086,6 +2102,10 @@ fn fora_vigia() {
     }
 }
 fn update() {
+    if vorssaint::active() && ia().fase == IaFase::Nada {
+        vorssaint::sync_targets(false);
+        return;
+    }
     let st = s();
     if st.wnd.0.is_null() && st.foto.is_none() {
         return;
@@ -6938,6 +6958,10 @@ fn rgn_alvo() -> RECT {
     r
 }
 fn set_region() {
+    if vorssaint::active() && ia().fase == IaFase::Nada {
+        vorssaint::set_region();
+        return;
+    }
     let st = s();
     if st.foto.is_some() {
         return;
@@ -6982,6 +7006,10 @@ fn paint() {
     vidro_pinta();
 }
 unsafe fn paint_on(dc: &ID2D1DeviceContext) {
+    if vorssaint::active() && ia().fase == IaFase::Nada {
+        vorssaint::paint_on(dc);
+        return;
+    }
     LUZ.store(false, std::sync::atomic::Ordering::Relaxed);
     let st = s();
     let Ok(br) = dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) else { return };
@@ -7163,6 +7191,16 @@ fn frame() {
     let now = anim::now();
     let dt = (now - st.frame_at).clamp(1.0, 50.0) as f32;
     st.frame_at = now;
+    if vorssaint::active() && ia().fase == IaFase::Nada {
+        let moving = vorssaint::step_frame(dt);
+        paint();
+        if !moving {
+            st.running = false;
+            ui::frame_clock(st.wnd, WM_IL_FRAME, false);
+            vorssaint::update_timers();
+        }
+        return;
+    }
     // abrindo: a mola com um pulinho; fechando: sem quicar; troca de atividade fechada: firme
     // (01/12/2026: "mais bouncy, com molas") abrir quica mais; fechar dá um tiquinho de quique; o resto, leve
     let (mut resp, mut damp) = match st.spring_kind {
@@ -7246,6 +7284,10 @@ pub fn activate(aumid: &str) -> bool {
 /// com o Chat sem fechar por saída, a ilha aberta de passagem ficava aberta)
 static DE_PASSAGEM: AtomicBool = AtomicBool::new(false);
 fn close() {
+    if vorssaint::active() {
+        vorssaint::close();
+        return;
+    }
     escrita_fim();
     let st = s();
     st.open_on = false;
@@ -7535,6 +7577,11 @@ fn ola() {
 }
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
+    if vorssaint::active() && ia().fase == IaFase::Nada {
+        if let Some(res) = vorssaint::proc_msg(h, m, wp, l) {
+            return res;
+        }
+    }
     match m {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -7628,6 +7675,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
         WM_IL_DOWN => {
             let full = *Box::from_raw(l.0 as *mut String);
             if st.on && !st.full {
+                if vorssaint::active() {
+                    vorssaint::on_download(&full);
+                    return LRESULT(0);
+                }
                 let f2 = full.clone();
                 show_peek(
                     Peek {
@@ -7814,6 +7865,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
         }
         WM_IL_BRI => {
             // o brilho da tela mudou; arrastando na Central não mostra
+            if vorssaint::active() && st.on && !st.full && !st.overview && !central::is_open() {
+                vorssaint::on_brightness(wp.0 as i32);
+                crate::som::esconde_osd_windows();
+                return LRESULT(0);
+            }
             if st.on && st.vol_on && !st.full && !st.overview && !st.peek_on && st.mode != Mode::Open && !central::is_open() {
                 st.bri = (wp.0 as i32).clamp(0, 100) as f32 / 100.0;
                 show_hud(Hud::Bri, 1500);
@@ -7836,6 +7892,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 }
                 // aviso rápido "Copiado"; rajadas do mesmo app contam uma vez só
                 let any = [13u32, CF_HDROP.0 as u32, 8, 2].iter().any(|f| IsClipboardFormatAvailable(*f).is_ok());
+                if vorssaint::active() && any && !st.full && GetTickCount().wrapping_sub(st.copy_at) > 700 {
+                    st.copy_at = GetTickCount();
+                    vorssaint::on_copied();
+                    return LRESULT(0);
+                }
                 if st.copy_on && any && !st.full && !st.peek_on && st.mode != Mode::Open && GetTickCount().wrapping_sub(st.copy_at) > 700 {
                     st.copy_at = GetTickCount();
                     st.copy_files = IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok();
@@ -7854,7 +7915,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     if ac != st.bat_ac || low {
                         st.bat_ac = ac;
                         st.bat_pct = pct;
-                        show_hud(Hud::Bat, 2500);
+                        if vorssaint::active() {
+                            vorssaint::on_battery(pct, ac);
+                        } else {
+                            show_hud(Hud::Bat, 2500);
+                        }
                     }
                     st.bat_pct = pct;
                 }
@@ -8142,7 +8207,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     let _ = KillTimer(h, TM_CAPS);
                     st.caps = GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0;
                     if st.on && !st.full {
-                        show_hud(Hud::Caps, 1300);
+                        if vorssaint::active() {
+                            vorssaint::on_caps(st.caps);
+                        } else {
+                            show_hud(Hud::Caps, 1300);
+                        }
                     }
                 }
                 TM_FLASH => {
@@ -8799,6 +8868,7 @@ pub fn reload() {
     PRIV_SEM_WACOS.store(shell::setting("privacidade_sem_wacos", "0") == "1", Ordering::Relaxed);
     st.claude_on = shell::setting("ilha_claude", "0") == "1";
     claude_liga();
+    vorssaint::reload();
     let th = theme_now();
     if th != st.theme || st.fonts.is_none() {
         st.theme = th;
@@ -8958,6 +9028,9 @@ fn apply_full(cheia: Option<HWND>) {
     update();
 }
 fn hide_now() {
+    if vorssaint::active() {
+        vorssaint::hide_now();
+    }
     let st = s();
     unsafe {
         let _ = KillTimer(st.wnd, TM_EQ);
@@ -9041,6 +9114,10 @@ pub fn notificacao(app: &str, titulo: &str, texto: &str, clique: Option<Box<dyn 
     if st.wnd.0.is_null() || !st.on || !st.notes_on || st.full {
         return false;
     }
+    if vorssaint::active() {
+        vorssaint::on_notification(app, titulo, texto);
+        return true;
+    }
     let title = if titulo.is_empty() { app.to_string() } else { titulo.to_string() };
     let sub = if !texto.is_empty() {
         texto.to_string()
@@ -9057,6 +9134,10 @@ pub fn volume(level: f32, mute: bool) -> bool {
     let st = s();
     if st.wnd.0.is_null() || !st.on || !st.vol_on || st.full || st.peek_on {
         return false;
+    }
+    if vorssaint::active() {
+        vorssaint::on_volume(level, mute);
+        return true;
     }
     st.vol = level;
     st.mute = mute;
@@ -9088,6 +9169,10 @@ pub fn captura(copiada: bool) {
     if st.wnd.0.is_null() || !st.on || st.full || st.peek_on || st.mode == Mode::Open {
         return;
     }
+    if vorssaint::active() {
+        vorssaint::on_capture(copiada);
+        return;
+    }
     st.shot_clip = copiada;
     st.copy_at = unsafe { GetTickCount() };
     show_hud(Hud::Shot, 1600);
@@ -9096,6 +9181,10 @@ pub fn captura(copiada: bool) {
 pub fn aviso(texto: &str) {
     let st = s();
     if st.wnd.0.is_null() || !st.on || st.full || st.peek_on || st.mode == Mode::Open {
+        return;
+    }
+    if vorssaint::active() {
+        vorssaint::on_info(texto);
         return;
     }
     st.aviso_txt = texto.to_string();
@@ -9311,6 +9400,7 @@ mod tests {
             WM_IL_CLAUDE,
             WM_IL_PCINFO,
             WM_IL_CC,
+            WM_IL_VORS,
         ];
         let unique_msgs: HashSet<u32> = msgs.into_iter().collect();
         assert_eq!(unique_msgs.len(), msgs.len(), "duplicate WM_IL_* message ID detected");
@@ -9347,6 +9437,7 @@ mod tests {
             TM_PRIVSEM,
             TM_SOME,
             TM_CLAUDE,
+            TM_VORS,
         ];
         let unique_timers: HashSet<usize> = timers.into_iter().collect();
         assert_eq!(unique_timers.len(), timers.len(), "duplicate TM_* timer ID detected");
