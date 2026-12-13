@@ -20,7 +20,9 @@ use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount64;
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Accessibility::*;
+use comum::windows::Win32::UI::Shell::{IShellLinkW, SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_PATHW, ShellLink};
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
+use comum::{pc, wz};
 
 use crate::{log, shell};
 
@@ -55,6 +57,90 @@ pub fn iniciar() {
         // a janela aparecendo também conta
         let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(na_frente), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
+    sync_start_menu_shortcut();
+}
+
+fn settings_shortcut_paths(appdata: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::path::Path::new(appdata)
+        .join("Microsoft\\Windows\\Start Menu\\Programs")
+        .join(comum::edicao::NOME);
+    let lnk = dir.join("System Settings.lnk");
+    (dir, lnk)
+}
+
+fn paths_match(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    !a.trim().is_empty() && norm(a) == norm(b)
+}
+
+fn read_shortcut_target(lnk: &std::path::Path) -> Option<String> {
+    unsafe {
+        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf: IPersistFile = sl.cast().ok()?;
+        let lw = wz(&lnk.to_string_lossy());
+        pf.Load(pc(&lw), STGM(0)).ok()?;
+        let mut buf = [0u16; 1024];
+        sl.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+fn write_shortcut(lnk: &std::path::Path, target: &std::path::Path, desc: &str) -> bool {
+    unsafe {
+        let Ok(sl) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
+        let t_str = target.to_string_lossy();
+        let d_str = target.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let (tz, dz, desc_z) = (wz(&t_str), wz(&d_str), wz(desc));
+        let _ = sl.SetPath(pc(&tz));
+        let _ = sl.SetWorkingDirectory(pc(&dz));
+        let _ = sl.SetIconLocation(pc(&tz), 0);
+        let _ = sl.SetDescription(pc(&desc_z));
+        let Ok(pf) = sl.cast::<IPersistFile>() else { return false };
+        let lw = wz(&lnk.to_string_lossy());
+        pf.Save(pc(&lw), TRUE).is_ok()
+    }
+}
+
+/// Garante o atalho "System Settings.lnk" no Menu Iniciar para que launchers externos (ex.: Raycast,
+/// Busca do Windows) encontrem o Ajustes do Sistema do WacOS apontando para o executável ativo.
+pub fn sync_start_menu_shortcut() {
+    if shell::foto() {
+        return;
+    }
+    let want = ligado() || crate::raycast::launchpad_ativo() || crate::raycast::spotlight_ativo();
+    if !want {
+        return;
+    }
+    let Ok(appdata) = std::env::var("APPDATA") else { return };
+    if appdata.trim().is_empty() {
+        return;
+    }
+    let target = std::path::PathBuf::from(shell::dir()).join(comum::nomes::EXE_SETTINGS);
+    if !target.exists() {
+        return;
+    }
+    let (menu_dir, lnk_path) = settings_shortcut_paths(&appdata);
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let target_s = target.to_string_lossy().into_owned();
+        let up_to_date = lnk_path
+            .exists()
+            .then(|| read_shortcut_target(&lnk_path))
+            .flatten()
+            .is_some_and(|cur| paths_match(&cur, &target_s));
+        if !up_to_date {
+            let _ = std::fs::create_dir_all(&menu_dir);
+            if write_shortcut(&lnk_path, &target, "WacOS System Settings") {
+                let dir_w = wz(&menu_dir.to_string_lossy());
+                SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, Some(dir_w.as_ptr() as *const _), None);
+                log!("configuracoes: atalho System Settings.lnk atualizado para {target_s}");
+            }
+        }
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    });
 }
 
 fn classe(h: HWND) -> String {
@@ -364,4 +450,18 @@ pub fn teste(out: &str) -> i32 {
     }
     let _ = std::fs::write(out, r);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_shortcut_path_lives_inside_start_menu_wacos_folder() {
+        let (dir, lnk) = settings_shortcut_paths(r"C:\Users\Alex\AppData\Roaming");
+        assert!(dir.ends_with(std::path::Path::new(r"Microsoft\Windows\Start Menu\Programs").join(comum::edicao::NOME)));
+        assert_eq!(lnk.file_name().and_then(|n| n.to_str()), Some("System Settings.lnk"));
+        assert!(paths_match(r"C:\WacOS\bin\WacOSSettings.exe", r"c:/wacos/bin/wacossettings.exe"));
+        assert!(!paths_match(r"C:\Old\WacOSSettings.exe", r"C:\New\WacOSSettings.exe"));
+    }
 }

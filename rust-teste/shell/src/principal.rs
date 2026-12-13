@@ -2189,6 +2189,7 @@ fn ajustes_mudaram() {
     crate::copiados::sync();
     crate::mouse_atalhos::reload();
     crate::raycast::invalidar_cache();
+    crate::configuracoes::sync_start_menu_shortcut();
     if !shell::so_dock() && !jogo::ativo() {
         revelar::start();
     }

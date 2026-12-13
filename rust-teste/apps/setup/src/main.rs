@@ -1113,7 +1113,17 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
         if shortcut(&format!("{progs}\\{}.lnk", comum::edicao::NOME), &exe, comum::edicao::NOME) {
             anota(&format!("atalho: {progs}\\{}.lnk", comum::edicao::NOME));
         }
-        let _ = std::fs::remove_dir(format!("{progs}\\{}", comum::edicao::NOME));
+        // Atalho no Menu Iniciar para que launchers externos (Raycast, Busca do Windows) encontrem System Settings
+        let settings_exe = format!("{dest}\\bin\\WacOSSettings.exe");
+        let menu = format!("{progs}\\{}", comum::edicao::NOME);
+        if exists(&settings_exe) {
+            mk_dirs(&menu);
+            if shortcut(&format!("{menu}\\System Settings.lnk"), &settings_exe, "WacOS System Settings") {
+                anota(&format!("atalho: {menu}\\System Settings.lnk"));
+            }
+        } else {
+            let _ = std::fs::remove_dir(&menu);
+        }
         if ch.autostart {
             if task_logon(comum::edicao::TAREFA, &exe, &format!("Starts {} at sign-in (WacOSSetup removes it)", comum::edicao::NOME)) {
                 anota(&format!("tarefa agendada: {} (ao entrar)", comum::edicao::TAREFA));

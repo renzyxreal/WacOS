@@ -129,6 +129,15 @@ pub fn personalizar_dock() -> Page {
             },
             "Abre o Raycast pelo ícone do Launchpad no Dock, pela tecla Windows e pelos atalhos do Launchpad.",
         ),
+        toggle(
+            "Abrir este Ajustes no lugar das Configurações do Windows",
+            || setting("ajustes_no_lugar_windows", "0") == "1",
+            |on| {
+                set_setting("ajustes_no_lugar_windows", if on { "1" } else { "0" });
+                rebuild();
+            },
+            "Adiciona o atalho System Settings no Menu Iniciar para o Raycast e redireciona as Configurações do Windows (e links ms-settings:) para o Ajustes do WacOS.",
+        ),
         link("Configurar o Raycast…", || crate::select_side_id("spotlight"), 0, 0),
         flag("Mostrar a divisória", "dock_separador", "1", ""),
         flag("Separar os apps abertos que não estão no Dock", "dock_separar_abertos", "1", ""),
@@ -2086,6 +2095,15 @@ fn grupo_raycast() -> Group {
             },
             "Abre o Raycast pelo ícone do Launchpad no Dock, pela tecla Windows e pelos atalhos do Launchpad.",
         ),
+        toggle(
+            "Abrir este Ajustes no lugar das Configurações do Windows",
+            || setting("ajustes_no_lugar_windows", "0") == "1",
+            |on| {
+                set_setting("ajustes_no_lugar_windows", if on { "1" } else { "0" });
+                rebuild();
+            },
+            "Adiciona o atalho System Settings no Menu Iniciar para o Raycast e redireciona as Configurações do Windows (e links ms-settings:) para o Ajustes do WacOS.",
+        ),
         status_row,
         button(
             "Caminho ou protocolo do Raycast",
@@ -2235,6 +2253,8 @@ mod testes_raycast {
             "Escolher Raycast.exe",
             "Seleciona o executável do Raycast no computador.",
             "Detecção automática do Raycast",
+            "Abrir este Ajustes no lugar das Configurações do Windows",
+            "Adiciona o atalho System Settings no Menu Iniciar para o Raycast e redireciona as Configurações do Windows (e links ms-settings:) para o Ajustes do WacOS.",
         ] {
             assert!(en.contains_key(pt), "missing EN translation for: {pt}");
         }
