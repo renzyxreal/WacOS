@@ -2787,7 +2787,7 @@ pub fn is_open() -> bool {
 /// antes da primeira abertura: o fundo desfocado (o papel de parede borrado, a parte cara do Launchpad)
 pub fn warm() {
     let st = s();
-    if usa_spotlight() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
+    if usa_spotlight() || crate::raycast::launchpad_ativo() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
         return;
     }
     let r = unsafe {
@@ -2799,6 +2799,18 @@ pub fn warm() {
 }
 pub fn toggle() {
     let _m = crate::desempenho::Abrir::new("launchpad");
+    let st = s();
+    if st.open && !st.closing {
+        log!("launchpad: Toggle (aberto=1 fechando=0)");
+        close();
+        return;
+    }
+    if crate::raycast::abrir_para_launchpad(toggle_nativo) {
+        return;
+    }
+    toggle_nativo();
+}
+fn toggle_nativo() {
     let st = s();
     // Tahoe: o Launchpad virou "Apps", o Spotlight no modo Aplicativos (exceto com o estilo Clássico, launchpad_estilo)
     if usa_spotlight() && !st.open {

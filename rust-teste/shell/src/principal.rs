@@ -2188,6 +2188,7 @@ fn ajustes_mudaram() {
     crate::cantos_tela::sync();
     crate::copiados::sync();
     crate::mouse_atalhos::reload();
+    crate::raycast::invalidar_cache();
     if !shell::so_dock() && !jogo::ativo() {
         revelar::start();
     }

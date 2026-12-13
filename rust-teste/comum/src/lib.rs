@@ -32,6 +32,7 @@ pub mod nomes;
 pub mod palavras; // atalhos de palavra-chave do Spotlight
 pub mod novoarq; // Novo Arquivo (issue #454)
 pub mod pressao;
+pub mod raycast; // detecção e resolução do Raycast para Windows (Launchpad/Spotlight opcionais)
 pub mod rede;
 pub mod semaforo;
 pub mod simbolo;

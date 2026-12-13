@@ -73,6 +73,7 @@ mod ponteiro;
 mod principal;
 mod progresso;
 mod quicklook;
+mod raycast; // Raycast para Windows no lugar do Launchpad e/ou Spotlight (opt-in)
 mod tray;
 mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod anim;
