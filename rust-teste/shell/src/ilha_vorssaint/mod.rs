@@ -43,12 +43,20 @@ pub fn active() -> bool {
     vs.cfg.ativo || vs.foto_mode.is_some()
 }
 
+pub fn set_monitor_bounds(mon_w_pt: f32, mon_h_pt: f32) {
+    let vs = state();
+    vs.mon_w_pt = mon_w_pt.max(360.0);
+    vs.mon_h_pt = mon_h_pt.max(260.0);
+}
+
 pub fn wmax() -> f32 {
-    layout::window_wmax(&state().cfg)
+    let vs = state();
+    layout::window_wmax(&vs.cfg, vs.mon_w_pt)
 }
 
 pub fn hmax() -> f32 {
-    layout::window_hmax(&state().cfg)
+    let vs = state();
+    layout::window_hmax(&vs.cfg, vs.mon_h_pt)
 }
 
 fn wake_ui() {
@@ -82,9 +90,15 @@ pub fn reload() {
     let vs = state();
     let st = super::s();
     let was = vs.cfg.ativo;
-    let old_dim = (layout::window_wmax(&vs.cfg), layout::window_hmax(&vs.cfg));
+    let old_cfg = vs.cfg.clone();
+    let old_dim = (layout::window_wmax(&vs.cfg, vs.mon_w_pt), layout::window_hmax(&vs.cfg, vs.mon_h_pt));
     vs.cfg = config::ler();
-    let new_dim = (layout::window_wmax(&vs.cfg), layout::window_hmax(&vs.cfg));
+    let new_dim = (layout::window_wmax(&vs.cfg, vs.mon_w_pt), layout::window_hmax(&vs.cfg, vs.mon_h_pt));
+    let vis_mods = vs.visible_modules();
+    if !vis_mods.contains(&vs.highlighted_section) {
+        vs.highlighted_section = vis_mods[0];
+        vs.section_row = 0;
+    }
     let master_on = st.on;
     ia_uso::ilha_subscreve(vs.cfg.ativo && master_on);
     if vs.cfg.ativo && !HOOKS_REG.swap(true, Ordering::SeqCst) {
@@ -122,7 +136,11 @@ pub fn reload() {
         }
     }
     if vs.cfg.ativo {
-        if was != vs.cfg.ativo || (old_dim.0 - new_dim.0).abs() > 0.5 || (old_dim.1 - new_dim.1).abs() > 0.5 {
+        let changed_layout = was != vs.cfg.ativo
+            || (old_dim.0 - new_dim.0).abs() > 0.5
+            || (old_dim.1 - new_dim.1).abs() > 0.5
+            || old_cfg != vs.cfg;
+        if changed_layout {
             vs.rgn_cache = None;
             st.rgn = comum::windows::Win32::Foundation::RECT::default();
             if st.foto.is_none() && !st.wnd.0.is_null() {
@@ -131,6 +149,9 @@ pub fn reload() {
         }
         sync_targets(false);
         set_region();
+        if changed_layout && st.shown && st.foto.is_none() && !st.running {
+            super::paint();
+        }
     }
 }
 
@@ -170,7 +191,7 @@ pub fn sync_targets(snap_now: bool) {
         activities::closed_target_size(vs, st.bar_pt, st.m.has, st.m.has && st.m.playing, st.priv_, now)
     };
     let ta = if visible { 1.0 } else { 0.0 };
-    let tc = if visible && vs.open && vs.cfg.circulos { 1.0 } else { 0.0 };
+    let tc = if visible && vs.open && vs.cfg.custom.any_circle_visible(vs.cfg.circulos) { 1.0 } else { 0.0 };
 
     if snap_now {
         vs.spr_w.set_immediate(tw);
@@ -278,29 +299,22 @@ pub fn step_frame(dt_ms: f32) -> bool {
         }
     }
 
-    let (w_dur, w_b) = if reduce {
-        (0.15, 0.0)
-    } else if vs.spr_w.t > vs.spr_w.x {
-        (0.42, 0.20)
-    } else {
-        (0.28, 0.04)
-    };
-    let (h_dur, h_b) = if reduce {
-        (0.15, 0.0)
-    } else if vs.spr_h.t > vs.spr_h.x {
-        (0.38, 0.18)
-    } else {
-        (0.26, 0.03)
-    };
+    let easing = vs.cfg.custom.easing;
+    let speed_pct = vs.cfg.custom.anim_speed_pct;
+    let (w_dur, w_b) = easing.spring_w(vs.spr_w.t > vs.spr_w.x, speed_pct, reduce);
+    let (h_dur, h_b) = easing.spring_h(vs.spr_h.t > vs.spr_h.x, speed_pct, reduce);
+    let (c_dur, c_b) = easing.spring_circles(vs.spr_circles.t > 0.5, speed_pct, reduce);
+    let a_dur = if reduce { 0.14 } else { (0.22 / (speed_pct as f32 / 100.0)).clamp(0.10, 0.44) };
 
     let mut moving = false;
     moving |= vs.spr_w.step(dt_ms, w_dur, w_b, 0.05);
     moving |= vs.spr_h.step(dt_ms, h_dur, h_b, 0.05);
-    moving |= vs.spr_a.step(dt_ms, 0.22, 0.0, 0.004);
-    moving |= vs.spr_circles.step(dt_ms, if vs.spr_circles.t > 0.5 { 0.36 } else { 0.18 }, if vs.spr_circles.t > 0.5 { 0.16 } else { 0.0 }, 0.004);
+    moving |= vs.spr_a.step(dt_ms, a_dur, 0.0, 0.004);
+    moving |= vs.spr_circles.step(dt_ms, c_dur, c_b, 0.004);
 
     // Easing exponencial independente da taxa de atualização (60/120/144/240 Hz) para hover e campo de busca
     let dt_s = (dt_ms / 1000.0).clamp(0.001, 0.05);
+    let hover_tau = easing.hover_tau(speed_pct);
     let ease_to = |cur: &mut f32, target: f32, tau: f32| -> bool {
         if reduce {
             let changed = (*cur - target).abs() > 0.001;
@@ -320,18 +334,20 @@ pub fn step_frame(dt_ms: f32) -> bool {
     };
     for i in 0..5 {
         let tgt = if vs.open && vs.hover_hit == VorsHitId::QuickCircle && vs.hover_arg == i as i32 { 1.0 } else { 0.0 };
-        moving |= ease_to(&mut vs.circle_hover[i], tgt, 0.065);
+        moving |= ease_to(&mut vs.circle_hover[i], tgt, hover_tau);
     }
     let search_exp = vs.showing_sections
         && (vs.section_search_focused
             || !vs.section_query.is_empty()
             || vs.hover_hit == VorsHitId::GallerySearch
             || vs.hover_hit == VorsHitId::GallerySearchClear);
-    moving |= ease_to(&mut vs.spr_search, if search_exp { 1.0 } else { 0.0 }, 0.075);
+    moving |= ease_to(&mut vs.spr_search, if search_exp { 1.0 } else { 0.0 }, (hover_tau * 1.15).clamp(0.025, 0.18));
     let tile_hov = vs.showing_sections && vs.hover_hit == VorsHitId::GalleryTile;
-    moving |= ease_to(&mut vs.hover_tile_ease, if tile_hov { 1.0 } else { 0.0 }, 0.055);
+    moving |= ease_to(&mut vs.hover_tile_ease, if tile_hov { 1.0 } else { 0.0 }, (hover_tau * 0.85).clamp(0.02, 0.14));
 
-    moving |= now - vs.open_at < 460.0 || now - vs.page_at < 260.0;
+    let open_ms = easing.open_reveal_ms(speed_pct, reduce) + 40.0;
+    let page_ms = easing.page_glide_ms(speed_pct, reduce) + 40.0;
+    moving |= (!reduce && now - vs.open_at < open_ms) || (!reduce && now - vs.page_at < page_ms);
 
     if !moving && !want_visible() && st.shown {
         unsafe {
@@ -420,7 +436,7 @@ pub fn set_region() {
     }
     let k = super::sc();
     let surf = render::surface_rect(vs, wmax());
-    let show_c = vs.open && vs.cfg.circulos && vs.spr_circles.x > 0.1;
+    let show_c = vs.open && vs.cfg.custom.any_circle_visible(vs.cfg.circulos) && vs.spr_circles.x > 0.1;
     let key = (
         (surf.left * k).round() as i32,
         (surf.top * k).round() as i32,
@@ -432,9 +448,9 @@ pub fn set_region() {
     if vs.rgn_cache == Some(key) {
         return;
     }
-    let circles = layout::quick_circles(surf, vs.cfg.silhueta, st.bar_pt, vs.showing_sections, vs.spr_circles.x);
+    let circles = layout::quick_circles(surf, &vs.cfg, st.bar_pt, vs.showing_sections, vs.spr_circles.x);
     unsafe {
-        let rgn = layout::build_window_region(surf, vs.cfg.silhueta, &circles, show_c, k);
+        let rgn = layout::build_window_region(surf, &vs.cfg, &circles, show_c, k);
         if !rgn.is_invalid() {
             if SetWindowRgn(st.wnd, rgn, false) != 0 {
                 vs.rgn_cache = Some(key);
@@ -804,17 +820,18 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
             if vs.menu_active || GetCapture() == h || vs.dragging_slider.is_some() || vs.timer.dragging_ruler || st.drag_in {
                 return Some(LRESULT(0));
             }
-            // Envelope de hover: evita fechar ao atravessar o corredor transparente de 16 pt até os círculos rápidos!
-            if vs.open && vs.open_by_hover && !vs.pinned && vs.cfg.circulos {
+            // Envelope de hover: evita fechar ao atravessar o corredor transparente de 16 pt até os círculos rápidos visíveis!
+            if vs.open && vs.open_by_hover && !vs.pinned && vs.cfg.custom.any_circle_visible(vs.cfg.circulos) {
                 let mut cp = POINT::default();
                 if GetCursorPos(&mut cp).is_ok() && comum::windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut cp).as_bool() {
                     let k = super::sc().max(0.5);
                     let px = cp.x as f32 / k;
                     let py = cp.y as f32 / k;
                     let surf = render::surface_rect(vs, wmax());
-                    let pad_x = layout::CIRCLE_GAP_X + layout::CIRCLE_D + 10.0;
-                    let pad_b = 14.0 + layout::CIRCLE_D + 10.0;
-                    if px >= surf.left - pad_x && px <= surf.right + pad_x && py >= 0.0 && py <= surf.bottom + pad_b {
+                    let pad_l = if vs.cfg.custom.has_left_circles(vs.cfg.circulos) { layout::CIRCLE_GAP_X + layout::CIRCLE_D + 10.0 } else { 8.0 };
+                    let pad_r = if vs.cfg.custom.has_right_circles(vs.cfg.circulos) { layout::CIRCLE_GAP_X + layout::CIRCLE_D + 10.0 } else { 8.0 };
+                    let pad_b = if vs.cfg.custom.has_bottom_circle(vs.cfg.circulos) { 14.0 + layout::CIRCLE_D + 10.0 } else { 8.0 };
+                    if px >= surf.left - pad_l && px <= surf.right + pad_r && py >= 0.0 && py <= surf.bottom + pad_b {
                         SetTimer(h, super::TM_LEAVE, 220, None);
                         return Some(LRESULT(0));
                     }

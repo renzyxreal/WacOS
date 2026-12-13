@@ -10,7 +10,7 @@ use comum::{col, ell, pt, rf, rr, tr, Cor, RectF};
 use crate::{anim, ia_uso, manter_acordado, vigia_tela};
 use super::components::*;
 use super::config::{Repouso, Silhueta};
-use super::layout::{capsule_gap, notch_shoulder_for, shoulder_of};
+use super::layout::{capsule_gap, notch_shoulder_for, shoulder_of_cfg};
 use super::model::*;
 
 /// Coleta todas as atividades compactas ativas no momento, já na ordem de prioridade do Vorssaint.
@@ -89,13 +89,14 @@ pub fn closed_target_size(vs: &VorsState, bar_pt: f32, has_media: bool, has_medi
     let priv_w = if priv_bits != 0 { 14.0 } else { 0.0 };
 
     let is_notch = vs.cfg.silhueta == Silhueta::Notch;
-    let notch_pad = |hh: f32| if is_notch { 2.0 * shoulder_of(hh) } else { 0.0 };
+    let notch_pad = |hh: f32| if is_notch { 2.0 * shoulder_of_cfg(hh, &vs.cfg) } else { 0.0 };
+    let clamp_w = |w: f32| vs.cfg.custom.clamp_closed_width(w, vs.mon_w_pt);
 
     // Aviso / HUD tem precedência quando ativo
     if let Some(n) = &vs.notice {
         if now_ms < n.expires_at || vs.foto_mode.is_some() {
             if n.expanded && n.kind == NoticeKind::Notification {
-                return (400.0 + notch_pad(146.0), 146.0);
+                return (clamp_w(400.0 + notch_pad(146.0)), 146.0);
             }
             let w = if n.kind.is_level() {
                 if is_notch { 268.0 } else { 196.0 }
@@ -109,7 +110,7 @@ pub fn closed_target_size(vs: &VorsState, bar_pt: f32, has_media: bool, has_medi
                 (tw + 62.0).clamp(150.0, 340.0)
             };
             let nh = if n.kind == NoticeKind::Notification { h.max(34.0) } else { h };
-            return (w + notch_pad(nh), nh);
+            return (clamp_w(w + notch_pad(nh)), nh);
         }
     }
 
@@ -154,11 +155,11 @@ pub fn closed_target_size(vs: &VorsState, bar_pt: f32, has_media: bool, has_medi
         let has_pairings = primary.is_some_and(|p| acts.iter().any(|&c| p.can_pair_with(c)));
         let picker_h = h + rows as f32 * 32.0 + (rows.saturating_sub(1)) as f32 * 6.0 + 26.0 + if has_pairings { 26.0 } else { 0.0 };
         let picker_w = (cols as f32 * 112.0 + (cols - 1) as f32 * 6.0 + 40.0).max(base_w + 36.0) + notch_pad(picker_h);
-        return (picker_w, picker_h);
+        return (clamp_w(picker_w), picker_h);
     }
 
     let final_h = h + hover_extra_h;
-    (base_w + notch_pad(final_h), final_h)
+    (clamp_w(base_w + notch_pad(final_h)), final_h)
 }
 
 /// Desenha o conteúdo do estado fechado dentro da superfície `surf`.
@@ -179,7 +180,7 @@ pub unsafe fn draw_closed(
 ) {
     let reduce = anim::reduce_motion();
     let gap = if vs.cfg.silhueta == Silhueta::Capsula { capsule_gap(bar_pt) } else { 0.0 };
-    let shoulder = notch_shoulder_for(surf, vs.cfg.silhueta);
+    let shoulder = notch_shoulder_for(surf, &vs.cfg);
     let pad_x = if vs.cfg.silhueta == Silhueta::Notch { shoulder + 10.0 } else { 12.0 };
     let body = rf(surf.left + pad_x, surf.top + gap, surf.right - pad_x, (surf.top + bar_pt.max(26.0) - gap).min(surf.bottom - gap));
     let cy = (body.top + body.bottom) * 0.5;
@@ -459,7 +460,7 @@ unsafe fn draw_activity_picker(
 ) {
     let cols = acts.len().min(3);
     let gap = 6.0f32;
-    let pad_x = 18.0f32 + notch_shoulder_for(surf, vs.cfg.silhueta);
+    let pad_x = 18.0f32 + notch_shoulder_for(surf, &vs.cfg);
     let cw = ((surf.right - surf.left - 2.0 * pad_x - (cols - 1) as f32 * gap) / cols as f32).max(80.0);
     let ch = 32.0f32;
     for (idx, &act) in acts.iter().enumerate() {
@@ -517,7 +518,7 @@ unsafe fn draw_notice(
     let cy = (body.top + body.bottom) * 0.5;
     if n.expanded && n.kind == NoticeKind::Notification {
         // Cartão expandido 400 pt ao descansar o ponteiro sobre um banner de notificação
-        let pad = 20.0f32 + notch_shoulder_for(surf, vs.cfg.silhueta);
+        let pad = 20.0f32 + notch_shoulder_for(surf, &vs.cfg);
         let inner = rf(surf.left + pad, surf.top + 14.0, surf.right - pad, surf.bottom - 14.0);
         draw_icon(dc, br, "bell", box_around(inner.left + 13.0, inner.top + 13.0, 20.0, 20.0), C_WHITE);
         draw_text(dc, br, &n.title, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(inner.left + 32.0, inner.top, inner.right - 30.0, inner.top + 24.0), col(1.0, 1.0, 1.0, 0.72));

@@ -5,6 +5,7 @@ use comum::windows::Win32::Foundation::RECT;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::Gdi::{CombineRgn, CreateEllipticRgn, CreateRectRgn, DeleteObject, HRGN, RGN_OR};
+use comum::vorssaint::{CircleAction, CIRCLE_SLOTS};
 use comum::{pt, rf, Ponto, RectF};
 
 use crate::ui;
@@ -29,12 +30,12 @@ pub fn band_top_pad(s: Silhueta) -> f32 {
     if s == Silhueta::Capsula { 12.0 } else { 4.0 }
 }
 
-/// Largura de um ombro côncavo do Notch para a superfície atual (0 na Cápsula).
-pub fn notch_shoulder_for(surf: RectF, s: Silhueta) -> f32 {
-    if s == Silhueta::Notch {
+/// Largura de um ombro côncavo do Notch para a superfície atual e configuração (0 na Cápsula).
+pub fn notch_shoulder_for(surf: RectF, cfg: &VorsConfig) -> f32 {
+    if cfg.silhueta == Silhueta::Notch {
         let w = (surf.right - surf.left).max(0.0);
         let h = (surf.bottom - surf.top).max(0.0);
-        shoulder_of(h).min(w * 0.24)
+        shoulder_of_cfg(h, cfg).min(w * 0.24)
     } else {
         0.0
     }
@@ -120,21 +121,30 @@ impl VorsSpring {
     }
 }
 
-/// Dimensões máximas da janela (pt) no modo Vorssaint, com folga para ombros Notch, círculos rápidos e mola.
-pub fn window_wmax(cfg: &VorsConfig) -> f32 {
+/// Dimensões máximas da janela (pt) no modo Vorssaint, com folga para ombros Notch, círculos rápidos,
+/// proporções personalizadas e limites seguros do monitor/DPI.
+pub fn window_wmax(cfg: &VorsConfig, mon_w_pt: f32) -> f32 {
     let base_w = match cfg.tamanho {
         TamanhoAberto::Espacoso => 560.0,
         TamanhoAberto::Compacto => 480.0,
     };
-    base_w + 2.0 * SHOULDER_MAX + 2.0 * OVERSHOOT_LIMIT + if cfg.circulos { 2.0 * CIRCLE_GUTTER } else { 24.0 }
+    let wf = cfg.custom.open_width_pct as f32 / 100.0;
+    let shoulder = cfg.custom.shoulder_width.clamp(6.0, 22.0);
+    let side_circles = cfg.custom.has_left_circles(cfg.circulos) || cfg.custom.has_right_circles(cfg.circulos);
+    let side_gutter = if side_circles { 2.0 * CIRCLE_GUTTER } else { 24.0 };
+    let desired = (base_w * wf) + 2.0 * shoulder + 2.0 * OVERSHOOT_LIMIT + side_gutter;
+    desired.min((mon_w_pt - 8.0).max(360.0))
 }
 
-pub fn window_hmax(cfg: &VorsConfig) -> f32 {
+pub fn window_hmax(cfg: &VorsConfig, mon_h_pt: f32) -> f32 {
     let base_h = match cfg.tamanho {
         TamanhoAberto::Espacoso => 448.0,
         TamanhoAberto::Compacto => 396.0,
     };
-    base_h + if cfg.circulos { 78.0 } else { 24.0 }
+    let hf = cfg.custom.open_height_pct as f32 / 100.0;
+    let bottom_gutter = if cfg.custom.has_bottom_circle(cfg.circulos) { 78.0 } else { 24.0 };
+    let desired = (base_h * hf) + bottom_gutter;
+    desired.min((mon_h_pt * 0.88).max(260.0))
 }
 
 /// Folga superior da cápsula dentro da barra de menus.
@@ -146,104 +156,121 @@ pub fn shoulder_of(h: f32) -> f32 {
     (0.19 * h).min(SHOULDER_MAX).max(0.0)
 }
 
+pub fn shoulder_of_cfg(h: f32, cfg: &VorsConfig) -> f32 {
+    let max_s = cfg.custom.shoulder_width.clamp(6.0, 22.0);
+    (0.19 * h).min(max_s).max(0.0)
+}
+
 pub fn bottom_radius_of(w: f32, h: f32, s: f32) -> f32 {
     (0.34 * h).min(BOTTOM_R_MAX).min(((w - 2.0 * s) * 0.5).max(0.0)).max(0.0)
 }
 
+pub fn bottom_radius_of_cfg(w: f32, h: f32, s: f32, cfg: &VorsConfig) -> f32 {
+    let max_r = cfg.custom.corner_radius.clamp(12.0, 36.0);
+    (0.34 * h).min(max_r).min(((w - 2.0 * s) * 0.5).max(0.0)).max(0.0)
+}
+
 /// Largura e altura alvo da superfície (pt) quando aberta.
-/// No modo Notch, acrescenta `2 * SHOULDER_MAX` na largura total para que o corpo visível e o recuo de 28 pt
-/// fiquem idênticos aos da Cápsula.
+/// No modo Notch, acrescenta `2 * shoulder_width` na largura total para que o corpo visível e o recuo de 28 pt
+/// fiquem idênticos aos da Cápsula, e aplica proporções personalizadas dentro dos limites seguros do monitor.
 pub fn open_target_size(vs: &VorsState) -> (f32, f32) {
     let spacious = vs.cfg.tamanho == TamanhoAberto::Espacoso;
     let preset_w = if spacious { 560.0 } else { 480.0 };
     let content_h: f32 = if spacious { 264.0 } else { 184.0 };
     let top_pad = band_top_pad(vs.cfg.silhueta);
-    let extra_w = if vs.cfg.silhueta == Silhueta::Notch { 2.0 * SHOULDER_MAX } else { 0.0 };
+    let shoulder = vs.cfg.custom.shoulder_width.clamp(6.0, 22.0);
+    let extra_w = if vs.cfg.silhueta == Silhueta::Notch { 2.0 * shoulder } else { 0.0 };
+    let has_side = vs.cfg.custom.has_left_circles(vs.cfg.circulos) || vs.cfg.custom.has_right_circles(vs.cfg.circulos);
+    let has_bottom = vs.cfg.custom.has_bottom_circle(vs.cfg.circulos);
 
-    if vs.showing_sections {
+    let (body_w, base_h) = if vs.showing_sections {
         let rows = GALLERY_ROWS as f32;
         let h = top_pad + HEADER_HEIGHT + SPACING + (rows * GALLERY_TILE_H + (rows - 1.0) * GALLERY_GAP) + BOTTOM_INSET;
-        return (preset_w + extra_w, h);
-    }
-
-    let (body_w, h) = match vs.active_module {
-        VorsModule::Controls => (420.0_f32.min(preset_w), top_pad + HEADER_HEIGHT + SPACING + 178.0 + BOTTOM_INSET),
-        VorsModule::Music => {
-            let extra = if vs.music_show_lyrics || vs.music_show_queue { 196.0 } else { 0.0 };
-            (400.0, 16.0 + 150.0 + extra + BOTTOM_INSET)
-        }
-        VorsModule::Timer => {
-            let body = if vs.timer.running || vs.timer.finished {
-                104.0
-            } else if vs.timer.mode == super::model::TimerMode::Pomodoro {
-                148.0
-            } else {
-                104.0
-            };
-            (400.0, top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
-        }
-        VorsModule::System => {
-            if vs.sys_detail.is_some() {
-                (preset_w, top_pad + HEADER_HEIGHT + SPACING + 216.0 + BOTTOM_INSET)
-            } else {
-                let body = if spacious { 200.0 } else { 190.0 };
-                (preset_w, 16.0 + body + BOTTOM_INSET)
+        (preset_w, h)
+    } else {
+        match vs.active_module {
+            VorsModule::Controls => (420.0_f32.min(preset_w), top_pad + HEADER_HEIGHT + SPACING + 178.0 + BOTTOM_INSET),
+            VorsModule::Music => {
+                let extra = if vs.music_show_lyrics || vs.music_show_queue { 196.0 } else { 0.0 };
+                (400.0, 16.0 + 150.0 + extra + BOTTOM_INSET)
             }
+            VorsModule::Timer => {
+                let body = if vs.timer.running || vs.timer.finished {
+                    104.0
+                } else if vs.timer.mode == super::model::TimerMode::Pomodoro {
+                    148.0
+                } else {
+                    104.0
+                };
+                (400.0, top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
+            }
+            VorsModule::System => {
+                if vs.sys_detail.is_some() {
+                    (preset_w, top_pad + HEADER_HEIGHT + SPACING + 216.0 + BOTTOM_INSET)
+                } else {
+                    let body = if spacious { 200.0 } else { 190.0 };
+                    (preset_w, 16.0 + body + BOTTOM_INSET)
+                }
+            }
+            VorsModule::Calendar => {
+                let body = if vs.cal_show_month_grid { 240.0 } else { content_h.max(216.0) };
+                (preset_w, top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
+            }
+            VorsModule::Camera => {
+                let body = if vs.foto_cam_state.as_ref().map(|c| c.rodando).unwrap_or_else(crate::camera_previa::rodando) {
+                    268.0
+                } else {
+                    188.0
+                };
+                (preset_w.min(480.0), top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
+            }
+            VorsModule::Tools => {
+                let body = if spacious { 154.0 } else { 198.0 };
+                (preset_w, top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
+            }
+            VorsModule::Notifications => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(204.0) + BOTTOM_INSET),
+            VorsModule::Agents => {
+                let h = if vs.agent_view_codexbar { content_h.max(236.0) } else { content_h.max(210.0) };
+                (preset_w, top_pad + HEADER_HEIGHT + SPACING + h + BOTTOM_INSET)
+            }
+            VorsModule::Watch => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(198.0) + BOTTOM_INSET),
+            _ => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h + BOTTOM_INSET),
         }
-        VorsModule::Calendar => {
-            let body = if vs.cal_show_month_grid { 240.0 } else { content_h.max(216.0) };
-            (preset_w, top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
-        }
-        VorsModule::Camera => {
-            let body = if vs.foto_cam_state.as_ref().map(|c| c.rodando).unwrap_or_else(crate::camera_previa::rodando) {
-                268.0
-            } else {
-                188.0
-            };
-            (preset_w.min(480.0), top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
-        }
-        VorsModule::Tools => {
-            let body = if spacious { 154.0 } else { 198.0 };
-            (preset_w, top_pad + HEADER_HEIGHT + SPACING + body + BOTTOM_INSET)
-        }
-        VorsModule::Notifications => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(204.0) + BOTTOM_INSET),
-        VorsModule::Agents => {
-            let h = if vs.agent_view_codexbar { content_h.max(236.0) } else { content_h.max(210.0) };
-            (preset_w, top_pad + HEADER_HEIGHT + SPACING + h + BOTTOM_INSET)
-        }
-        VorsModule::Watch => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(198.0) + BOTTOM_INSET),
-        _ => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h + BOTTOM_INSET),
     };
-    (body_w + extra_w, h)
+
+    vs.cfg
+        .custom
+        .clamp_open_size(body_w, base_h, extra_w, vs.mon_w_pt, vs.mon_h_pt, has_side, has_bottom)
 }
 
 /// Retângulo da banda superior (controles da página) dentro da superfície `surf`.
-pub fn band_rect(surf: RectF, silhueta: Silhueta) -> RectF {
-    let top = surf.top + band_top_pad(silhueta);
-    let ix = HORIZONTAL_INSET + notch_shoulder_for(surf, silhueta);
+pub fn band_rect(surf: RectF, cfg: &VorsConfig) -> RectF {
+    let top = surf.top + band_top_pad(cfg.silhueta);
+    let ix = HORIZONTAL_INSET + notch_shoulder_for(surf, cfg);
     rf(surf.left + ix, top, (surf.right - ix).max(surf.left + ix + 20.0), top + HEADER_HEIGHT)
 }
 
 /// Retângulo do conteúdo da página dentro da superfície `surf`.
-pub fn page_rect(surf: RectF, silhueta: Silhueta, has_band: bool) -> RectF {
+pub fn page_rect(surf: RectF, cfg: &VorsConfig, has_band: bool) -> RectF {
     let top = if has_band {
-        band_rect(surf, silhueta).bottom + SPACING
+        band_rect(surf, cfg).bottom + SPACING
     } else {
         surf.top + 16.0
     };
-    let ix = HORIZONTAL_INSET + notch_shoulder_for(surf, silhueta);
+    let ix = HORIZONTAL_INSET + notch_shoulder_for(surf, cfg);
     rf(surf.left + ix, top, (surf.right - ix).max(surf.left + ix + 20.0), (surf.bottom - BOTTOM_INSET).max(top + 20.0))
 }
 
 /// Geometria Direct2D exata da silhueta (Cápsula circular ou Notch pendurado com ombros cúbicos κ).
-pub fn build_silhouette(surf: RectF, silhueta: Silhueta, open: bool, bar_pt: f32, open_top_outline: bool) -> Option<ID2D1Geometry> {
+pub fn build_silhouette(surf: RectF, cfg: &VorsConfig, open: bool, bar_pt: f32, open_top_outline: bool) -> Option<ID2D1Geometry> {
     let w = (surf.right - surf.left).max(2.0);
     let h = (surf.bottom - surf.top).max(2.0);
+    let max_r = cfg.custom.corner_radius.clamp(12.0, 36.0);
     unsafe {
-        if silhueta == Silhueta::Capsula {
+        if cfg.silhueta == Silhueta::Capsula {
             let gap = capsule_inset_y(h, bar_pt);
             let t = ((h - bar_pt.max(24.0)) / 90.0).clamp(0.0, 1.0);
-            let inset_x = shoulder_of(h).min(5.0) * (1.0 - t);
+            let inset_x = shoulder_of_cfg(h, cfg).min(5.0) * (1.0 - t);
             let r_box = rf(
                 surf.left + inset_x,
                 surf.top + gap,
@@ -253,9 +280,9 @@ pub fn build_silhouette(surf: RectF, silhueta: Silhueta, open: bool, bar_pt: f32
             let bh = r_box.bottom - r_box.top;
             let bw = r_box.right - r_box.left;
             let rad = if open {
-                BOTTOM_R_MAX.min(bh * 0.5).min(bw * 0.5)
+                max_r.min(bh * 0.5).min(bw * 0.5)
             } else {
-                (bh * 0.5).min(BOTTOM_R_MAX).min(bw * 0.5)
+                (bh * 0.5).min(max_r).min(bw * 0.5)
             };
             return ui::d2d()
                 .CreateRoundedRectangleGeometry(&comum::rr(r_box, rad, rad))
@@ -264,8 +291,8 @@ pub fn build_silhouette(surf: RectF, silhueta: Silhueta, open: bool, bar_pt: f32
         }
 
         // Notch pendurado a partir de y = surf.top com ombros côncavos cúbicos κ
-        let s = shoulder_of(h).min(w * 0.24);
-        let rb = bottom_radius_of(w, h, s);
+        let s = shoulder_of_cfg(h, cfg).min(w * 0.24);
+        let rb = bottom_radius_of_cfg(w, h, s, cfg);
         let (l, r, t, b) = (surf.left, surf.right, surf.top, surf.bottom);
         let g = ui::d2d().CreatePathGeometry().ok()?;
         let sk = g.Open().ok()?;
@@ -304,18 +331,22 @@ pub fn build_silhouette(surf: RectF, silhueta: Silhueta, open: bool, bar_pt: f32
     }
 }
 
-/// Os 5 círculos rápidos flutuantes padrão do Vorssaint (Esquerda: Explore, Timer; Direita: Ajustes, Mixer; Base: Música).
+/// Os 5 círculos rápidos flutuantes do Vorssaint (ações e visibilidade configuráveis por slot).
 #[derive(Clone, Copy)]
 pub struct QuickCircleSpec {
     pub id: i32,
     pub rect: RectF,
+    pub action: CircleAction,
     pub symbol: &'static str,
 }
 
-pub fn quick_circles(surf: RectF, silhueta: Silhueta, bar_pt: f32, showing_sections: bool, progress: f32) -> [QuickCircleSpec; 5] {
+pub fn quick_circles(surf: RectF, cfg: &VorsConfig, bar_pt: f32, showing_sections: bool, progress: f32) -> Vec<QuickCircleSpec> {
+    if !cfg.circulos {
+        return Vec::new();
+    }
     let p = progress.clamp(0.0, 1.0);
-    let s = notch_shoulder_for(surf, silhueta);
-    let cap_gap = if silhueta == Silhueta::Capsula { capsule_inset_y(surf.bottom - surf.top, bar_pt) } else { 0.0 };
+    let s = notch_shoulder_for(surf, cfg);
+    let cap_gap = if cfg.silhueta == Silhueta::Capsula { capsule_inset_y(surf.bottom - surf.top, bar_pt) } else { 0.0 };
     let vis_l = surf.left + s;
     let vis_r = surf.right - s;
     let vis_b = surf.bottom - cap_gap;
@@ -326,17 +357,35 @@ pub fn quick_circles(surf: RectF, silhueta: Silhueta, bar_pt: f32, showing_secti
     let lx = vis_l - CIRCLE_GAP_X - r + (1.0 - p) * 28.0;
     let rx = vis_r + CIRCLE_GAP_X + r - (1.0 - p) * 28.0;
     let by = vis_b + 14.0 + r - (1.0 - p) * 24.0;
-
     let box_at = |x: f32, y: f32| rf(x - r, y - r, x + r, y + r);
-    let explore_sym = if showing_sections { "arrow.uturn.backward" } else { "square.grid.2x2" };
 
-    [
-        QuickCircleSpec { id: 0, rect: box_at(lx, cy - CIRCLE_STEP_Y * 0.5), symbol: explore_sym },
-        QuickCircleSpec { id: 1, rect: box_at(lx, cy + CIRCLE_STEP_Y * 0.5), symbol: "timer" },
-        QuickCircleSpec { id: 2, rect: box_at(rx, cy - CIRCLE_STEP_Y * 0.5), symbol: "gearshape" },
-        QuickCircleSpec { id: 3, rect: box_at(rx, cy + CIRCLE_STEP_Y * 0.5), symbol: "speaker.wave.2" },
-        QuickCircleSpec { id: 4, rect: box_at(cx, by), symbol: "music.note" },
-    ]
+    let vis = cfg.custom.circle_visible;
+    let left_both = vis[0] && vis[1];
+    let right_both = vis[2] && vis[3];
+
+    let centers = [
+        (lx, if left_both { cy - CIRCLE_STEP_Y * 0.5 } else { cy }),
+        (lx, if left_both { cy + CIRCLE_STEP_Y * 0.5 } else { cy }),
+        (rx, if right_both { cy - CIRCLE_STEP_Y * 0.5 } else { cy }),
+        (rx, if right_both { cy + CIRCLE_STEP_Y * 0.5 } else { cy }),
+        (cx, by),
+    ];
+
+    let mut out = Vec::with_capacity(CIRCLE_SLOTS);
+    for slot in 0..CIRCLE_SLOTS {
+        if !vis[slot] {
+            continue;
+        }
+        let action = cfg.custom.circle_actions[slot];
+        let (x, y) = centers[slot];
+        out.push(QuickCircleSpec {
+            id: slot as i32,
+            rect: box_at(x, y),
+            action,
+            symbol: action.symbol(showing_sections),
+        });
+    }
+    out
 }
 
 /// Testa se o ponto `(x, y)` cai dentro do disco inscrito em `r` (evita cliques nos cantos transparentes dos círculos).
@@ -351,22 +400,22 @@ pub fn point_in_circle(r: RectF, x: f32, y: f32) -> bool {
 
 /// Constrói a HRGN união (`CombineRgn`) da forma principal + elipses exatas dos círculos rápidos visíveis,
 /// para que cliques nos espaços vazios e cantos transparentes passem direto para o Windows abaixo.
-pub unsafe fn build_window_region(surf: RectF, silhueta: Silhueta, circles: &[QuickCircleSpec], show_circles: bool, k: f32) -> HRGN {
+pub unsafe fn build_window_region(surf: RectF, cfg: &VorsConfig, circles: &[QuickCircleSpec], show_circles: bool, k: f32) -> HRGN {
     let to_rect = |r: RectF, pad: f32| RECT {
         left: ((r.left - pad).max(0.0) * k).floor() as i32,
         top: ((r.top - pad).max(0.0) * k).floor() as i32,
         right: ((r.right + pad) * k).ceil() as i32,
         bottom: ((r.bottom + pad) * k).ceil() as i32,
     };
-    let s = notch_shoulder_for(surf, silhueta);
-    let body_r = if silhueta == Silhueta::Notch && s > 2.0 {
+    let s = notch_shoulder_for(surf, cfg);
+    let body_r = if cfg.silhueta == Silhueta::Notch && s > 2.0 {
         rf(surf.left + s, surf.top, surf.right - s, surf.bottom)
     } else {
         surf
     };
     let main_r = to_rect(body_r, 3.0);
     let rgn = CreateRectRgn(main_r.left, main_r.top, main_r.right, main_r.bottom);
-    if !rgn.is_invalid() && silhueta == Silhueta::Notch && s > 2.0 {
+    if !rgn.is_invalid() && cfg.silhueta == Silhueta::Notch && s > 2.0 {
         // Inclui a faixa superior dos ombros côncavos sem bloquear a barra de menus mais abaixo
         let top_strip = to_rect(rf(surf.left, surf.top, surf.right, surf.top + s + 1.0), 1.0);
         let sub = CreateRectRgn(top_strip.left, top_strip.top, top_strip.right, top_strip.bottom);
@@ -425,24 +474,58 @@ mod tests {
 
                 let (tw, th) = open_target_size(&vs);
                 let surf = rf(0.0, 0.0, tw, th);
-                let area = page_rect(surf, sil, true);
+                let area = page_rect(surf, &vs.cfg, true);
                 let visible_rows = (((area.bottom - area.top + GALLERY_GAP + 0.5) / (GALLERY_TILE_H + GALLERY_GAP)).floor() as usize).clamp(1, GALLERY_ROWS);
                 assert_eq!(visible_rows, 3, "gallery must show 3 rows for {sil:?}/{tam:?} (page_h={})", area.bottom - area.top);
 
                 // Verifica todos os 16 módulos + círculos rápidos cabem dentro de window_wmax/window_hmax com margem de overshoot
                 vs.showing_sections = false;
-                let wm = window_wmax(&vs.cfg);
-                let hm = window_hmax(&vs.cfg);
+                let wm = window_wmax(&vs.cfg, vs.mon_w_pt);
+                let hm = window_hmax(&vs.cfg, vs.mon_h_pt);
                 for m in VorsModule::ALL {
                     vs.active_module = m;
                     let (mw, mh) = open_target_size(&vs);
                     let msurf = rf((wm - mw) * 0.5, 0.0, (wm + mw) * 0.5, mh);
-                    let circles = quick_circles(msurf, sil, 26.0, false, 1.0);
+                    let circles = quick_circles(msurf, &vs.cfg, 26.0, false, 1.0);
+                    assert_eq!(circles.len(), 5);
                     assert!(circles[0].rect.left >= 0.0, "left circle clipped for {m:?} {sil:?}/{tam:?}");
                     assert!(circles[2].rect.right <= wm, "right circle clipped for {m:?} {sil:?}/{tam:?}");
                     assert!(circles[4].rect.bottom + OVERSHOOT_LIMIT <= hm + 2.0, "bottom circle clipped for {m:?} {sil:?}/{tam:?} ({} vs {hm})", circles[4].rect.bottom);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn custom_circles_proportions_and_small_dpi_monitor_stay_in_bounds() {
+        let mut vs = VorsState::default();
+        vs.cfg.silhueta = Silhueta::Notch;
+        vs.cfg.circulos = true;
+        vs.cfg.custom.open_width_pct = 125;
+        vs.cfg.custom.open_height_pct = 120;
+        vs.cfg.custom.corner_radius = 34.0;
+        vs.cfg.custom.shoulder_width = 22.0;
+        vs.cfg.custom.circle_visible = [true, false, true, true, false];
+        vs.cfg.custom.circle_actions[0] = CircleAction::Agents;
+        vs.mon_w_pt = 900.0;
+        vs.mon_h_pt = 540.0;
+        vs.open = true;
+        vs.showing_sections = true;
+
+        let wm = window_wmax(&vs.cfg, vs.mon_w_pt);
+        let hm = window_hmax(&vs.cfg, vs.mon_h_pt);
+        let (tw, th) = open_target_size(&vs);
+        assert!(tw <= wm);
+        assert!(th <= hm);
+        let surf = rf((wm - tw) * 0.5, 0.0, (wm + tw) * 0.5, th);
+        let circles = quick_circles(surf, &vs.cfg, 26.0, false, 1.0);
+        assert_eq!(circles.len(), 3);
+        assert_eq!(circles[0].id, 0);
+        assert_eq!(circles[0].action, CircleAction::Agents);
+        assert_eq!(circles[1].id, 2);
+        assert_eq!(circles[2].id, 3);
+        for c in &circles {
+            assert!(c.rect.left >= -0.5 && c.rect.right <= wm + 0.5, "circle {:?} out of width {wm}", c.rect);
         }
     }
 }

@@ -345,6 +345,32 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             vs.hover_hit = VorsHitId::QuickCircle;
             vs.hover_arg = 2;
         }
+        "secoes-custom" => {
+            use comum::vorssaint::CircleAction;
+            vs.open = true;
+            vs.showing_sections = true;
+            vs.keyboard_focus = true;
+            vs.cfg.custom.open_width_pct = 112;
+            vs.cfg.custom.corner_radius = 34.0;
+            vs.cfg.custom.shoulder_width = 20.0;
+            vs.cfg.custom.circle_actions = [
+                CircleAction::Agents,
+                CircleAction::Timer,
+                CircleAction::KeepAwake,
+                CircleAction::Tools,
+                CircleAction::Music,
+            ];
+            vs.cfg.custom.circle_visible = [true, false, true, true, true];
+            // Reordena colocando Agentes, Ferramentas, Música, Mixer no topo e oculta 4 módulos
+            vs.cfg.custom.module_order = [14, 7, 2, 1, 0, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15];
+            vs.cfg.custom.module_hidden[11] = true; // Camera
+            vs.cfg.custom.module_hidden[12] = true; // Downloads
+            vs.cfg.custom.module_hidden[13] = true; // Scratchpad
+            vs.cfg.custom.module_hidden[15] = true; // Watch
+            vs.highlighted_section = VorsModule::Agents;
+            vs.hover_hit = VorsHitId::QuickCircle;
+            vs.hover_arg = 2;
+        }
         "secoes-busca" => {
             vs.open = true;
             vs.showing_sections = true;

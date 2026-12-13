@@ -6,6 +6,7 @@
 //! - Despacho para os 16 módulos em `pages::draw_module`.
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
+use comum::vorssaint::CircleAction;
 use comum::{col, ell, mat, pt, rf, rr, tr, Cor, RectF};
 
 use crate::anim;
@@ -73,10 +74,11 @@ pub unsafe fn paint_vorssaint(
         return;
     }
 
-    // 1. Círculos rápidos flutuantes (com entrada escalonada suave e hover com easing tátil)
+    // 1. Círculos rápidos flutuantes (ações e visibilidade personalizadas por slot + easing tátil)
     let circles_p = vs.spr_circles.x.clamp(0.0, 1.0);
-    if vs.cfg.circulos && circles_p > 0.02 && vs.open {
-        let specs = quick_circles(surf, vs.cfg.silhueta, bar_pt, vs.showing_sections, circles_p);
+    if vs.cfg.custom.any_circle_visible(vs.cfg.circulos) && circles_p > 0.02 && vs.open {
+        let specs = quick_circles(surf, &vs.cfg, bar_pt, vs.showing_sections, circles_p);
+        let ka_on = vs.foto_keep_awake.as_ref().map(|k| k.ativo).unwrap_or_else(crate::manter_acordado::ativo);
         for c in specs {
             let cx = (c.rect.left + c.rect.right) * 0.5;
             let cy = (c.rect.top + c.rect.bottom) * 0.5;
@@ -93,12 +95,16 @@ pub unsafe fn paint_vorssaint(
             };
             let scale_hov = 1.0 + 0.065 * ease_out_cubic(hv);
             let rad = CIRCLE_D * 0.5 * (0.45 + 0.55 * cp) * scale_hov;
-            let selected = match c.id {
-                0 => vs.showing_sections,
-                1 => (!vs.showing_sections && vs.active_module == VorsModule::Timer) || vs.timer.active(),
-                3 => !vs.showing_sections && vs.active_module == VorsModule::Mixer,
-                4 => !vs.showing_sections && vs.active_module == VorsModule::Music,
-                _ => false,
+            let selected = match c.action {
+                CircleAction::Sections => vs.showing_sections,
+                CircleAction::Pin => vs.pinned,
+                CircleAction::KeepAwake => ka_on,
+                CircleAction::MicMute => vs.audio.mudo_mic,
+                CircleAction::Timer => (!vs.showing_sections && vs.active_module == VorsModule::Timer) || vs.timer.active(),
+                other => other
+                    .module_index()
+                    .and_then(VorsModule::from_index)
+                    .is_some_and(|m| !vs.showing_sections && vs.active_module == m),
             };
             br.SetColor(&fade(C_BG, alpha * cp));
             dc.FillEllipse(&ell(pt(cx, cy), rad, rad), &br);
@@ -114,16 +120,26 @@ pub unsafe fn paint_vorssaint(
             };
             br.SetColor(&col(1.0, 1.0, 1.0, stroke_a * alpha * cp));
             dc.DrawEllipse(&ell(pt(cx, cy), rad - 0.5, rad - 0.5), &br, 0.85, None);
-            let ic_tint = match c.id {
-                1 if vs.timer.active() => C_ORANGE,
-                4 if media_playing => C_PINK,
+            let sym = match c.action {
+                CircleAction::Pin if vs.pinned => "pin.fill",
+                CircleAction::MicMute if vs.audio.mudo_mic => "mic.slash.fill",
+                _ => c.symbol,
+            };
+            let ic_tint = match c.action {
+                CircleAction::Timer if vs.timer.active() => C_ORANGE,
+                CircleAction::Music if media_playing => C_PINK,
+                CircleAction::Calendar => C_RED,
+                CircleAction::Agents => C_AG_ANTIGRAVITY,
+                CircleAction::Watch => C_PURPLE,
+                CircleAction::KeepAwake if ka_on => C_YELLOW,
+                CircleAction::MicMute if vs.audio.mudo_mic => C_RED,
                 _ => C_WHITE,
             };
             let ic_sz = 17.0 * (0.45 + 0.55 * cp) * (1.0 + 0.045 * hv);
             draw_icon(
                 dc,
                 &br,
-                c.symbol,
+                sym,
                 box_around(cx, cy, ic_sz, ic_sz),
                 fade(ic_tint, alpha * cp),
             );
@@ -133,8 +149,8 @@ pub unsafe fn paint_vorssaint(
         }
     }
 
-    // 2. Corpo principal mascarado pela silhueta exata (Cápsula ou Notch cúbico κ)
-    let Some(geo) = build_silhouette(surf, vs.cfg.silhueta, vs.open, bar_pt, false) else { return };
+    // 2. Corpo principal mascarado pela silhueta exata (Cápsula ou Notch cúbico κ com proporções personalizadas)
+    let Some(geo) = build_silhouette(surf, &vs.cfg, vs.open, bar_pt, false) else { return };
     let lp = D2D1_LAYER_PARAMETERS1 {
         contentBounds: surf,
         geometricMask: std::mem::ManuallyDrop::new(Some(geo)),
@@ -160,16 +176,21 @@ pub unsafe fn paint_vorssaint(
     }
 
     if vs.open {
-        // Animação de revelação da página ao abrir (ease-out quart: escala 0.90 -> 1.0 + slide -6pt + fade)
+        // Animação de revelação da página ao abrir / trocar (curva e velocidade configuráveis, respeita Reduzir Movimento)
         let mut prev_xf = Default::default();
         dc.GetTransform(&mut prev_xf);
-        let dt_open = ((now_ms - vs.open_at) / 420.0).clamp(0.0, 1.0) as f32;
-        let dt_page = ((now_ms - vs.page_at) / 220.0).clamp(0.0, 1.0) as f32;
-        let animating_open = vs.foto_mode.is_none() && !anim::reduce_motion() && dt_open < 1.0;
-        let animating_page = vs.foto_mode.is_none() && !anim::reduce_motion() && !animating_open && dt_page < 1.0;
+        let reduce = anim::reduce_motion();
+        let easing = vs.cfg.custom.easing;
+        let speed_pct = vs.cfg.custom.anim_speed_pct;
+        let open_dur = easing.open_reveal_ms(speed_pct, reduce);
+        let page_dur = easing.page_glide_ms(speed_pct, reduce);
+        let dt_open = if open_dur > 0.0 { ((now_ms - vs.open_at) / open_dur).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        let dt_page = if page_dur > 0.0 { ((now_ms - vs.page_at) / page_dur).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        let animating_open = vs.foto_mode.is_none() && !reduce && dt_open < 1.0;
+        let animating_page = vs.foto_mode.is_none() && !reduce && !animating_open && dt_page < 1.0;
         let mut pushed_fade = false;
         if animating_open {
-            let ease = ease_out_quart(dt_open);
+            let ease = easing.curve(dt_open);
             let sc = 0.90 + 0.10 * ease;
             let dy = -6.0 * (1.0 - ease);
             let cx = (surf.left + surf.right) * 0.5;
@@ -190,7 +211,7 @@ pub unsafe fn paint_vorssaint(
                 pushed_fade = true;
             }
         } else if animating_page {
-            let ease = ease_out_cubic(dt_page);
+            let ease = easing.curve(dt_page);
             let sc = 0.975 + 0.025 * ease;
             let dy = 7.0 * (1.0 - ease);
             let cx = (surf.left + surf.right) * 0.5;
@@ -262,7 +283,7 @@ pub unsafe fn paint_vorssaint(
     // Contorno claro opcional (2 pt recortado por dentro -> 1 pt visível)
     if vs.cfg.contorno || vs.cfg.alto_contraste {
         let open_top = vs.cfg.silhueta == Silhueta::Notch;
-        if let Some(og) = build_silhouette(surf, vs.cfg.silhueta, vs.open, bar_pt, open_top) {
+        if let Some(og) = build_silhouette(surf, &vs.cfg, vs.open, bar_pt, open_top) {
             br.SetColor(&col(1.0, 1.0, 1.0, if vs.cfg.alto_contraste { 0.72 } else { 0.42 }));
             dc.DrawGeometry(&og, &br, 2.0, None);
         }
@@ -299,15 +320,16 @@ unsafe fn draw_open(
     net_hist: &[f32],
 ) {
     let has_band = vs.showing_sections || vs.active_module.has_top_band() || vs.sys_detail.is_some();
-    let band = band_rect(surf, vs.cfg.silhueta);
-    let page = page_rect(surf, vs.cfg.silhueta, has_band);
+    let band = band_rect(surf, &vs.cfg);
+    let page = page_rect(surf, &vs.cfg, has_band);
 
     // Reserva espaço na banda para o botão Voltar/Seções à esquerda e Pin à direita
     let mut band_left = band.left;
     let mut band_right = band.right;
+    let has_sections_circle = vs.cfg.custom.has_sections_circle(vs.cfg.circulos);
 
     if has_band {
-        let show_leading = vs.showing_sections || vs.sys_detail.is_some() || !vs.cfg.circulos;
+        let show_leading = vs.showing_sections || vs.sys_detail.is_some() || !has_sections_circle;
         if show_leading {
             let btn_r = rf(band.left, band.top + 4.0, band.left + 28.0, band.top + 32.0);
             let sym = if vs.showing_sections || vs.sys_detail.is_some() {
@@ -384,8 +406,8 @@ unsafe fn draw_open(
         }
     }
 
-    // Sem banda no Sistema (quando círculos rápidos estão desligados), garante saída para Seções no canto superior direito
-    if !vs.showing_sections && vs.active_module == VorsModule::System && vs.sys_detail.is_none() && !vs.cfg.circulos {
+    // Sem banda no Sistema (quando nenhum círculo rápido abre Seções), garante saída para Seções no canto superior direito
+    if !vs.showing_sections && vs.active_module == VorsModule::System && vs.sys_detail.is_none() && !has_sections_circle {
         let sr = rf(page.right - 26.0, page.top - 10.0, page.right, page.top + 16.0);
         draw_icon_btn(dc, br, sr, "square.grid.2x2", false, vs.hover_hit == VorsHitId::BackOrSections, None);
         vs.hits.push(VorsHit { id: VorsHitId::BackOrSections, r: sr, arg: 0 });
@@ -443,7 +465,7 @@ unsafe fn draw_sections_gallery(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBru
 
     // Usa a altura alvo estabilizada para evitar que os pontos de paginação pisquem 4->3->2 durante a mola
     let (tw_s, th_s) = open_target_size(vs);
-    let settled_page = page_rect(rf(0.0, 0.0, tw_s, th_s), vs.cfg.silhueta, true);
+    let settled_page = page_rect(rf(0.0, 0.0, tw_s, th_s), &vs.cfg, true);
     let total_rows = sections.len().div_ceil(cols);
     let visible_rows = (((settled_page.bottom - settled_page.top + gap + 0.5) / (tile_h + gap)).floor() as usize).clamp(1, GALLERY_ROWS);
     vs.gallery_cols = cols;

@@ -27,7 +27,7 @@ pub enum Repouso {
     Nada,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct VorsConfig {
     pub ativo: bool,
     pub silhueta: Silhueta,
@@ -43,6 +43,7 @@ pub struct VorsConfig {
     pub mostrar_volume: bool,
     pub mostrar_copiado: bool,
     pub sons: bool,
+    pub custom: comum::vorssaint::CustomSpec,
 }
 
 impl Default for VorsConfig {
@@ -62,6 +63,7 @@ impl Default for VorsConfig {
             mostrar_volume: true,
             mostrar_copiado: true,
             sons: true,
+            custom: comum::vorssaint::CustomSpec::default(),
         }
     }
 }
@@ -114,5 +116,6 @@ pub fn ler() -> VorsConfig {
         mostrar_volume: shell::setting("ilha_volume", "1") != "0",
         mostrar_copiado: shell::setting("ilha_copiado", "1") != "0",
         sons: shell::setting("ilha_sons", "1") != "0",
+        custom: comum::vorssaint::CustomSpec::from_getter(shell::setting),
     }
 }

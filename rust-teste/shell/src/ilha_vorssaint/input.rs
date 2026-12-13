@@ -224,19 +224,21 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
         return true;
     }
 
-    // Ctrl+Tab / Ctrl+Shift+Tab -> próximo / anterior módulo
+    // Ctrl+Tab / Ctrl+Shift+Tab -> próximo / anterior módulo visível na ordem customizada
     if ctrl && !lalt && !ralt && vk == VK_TAB.0 as u32 {
-        let next = if shift { vs.active_module.prev() } else { vs.active_module.next() };
+        let next = vs.cycle_visible_module(vs.active_module, shift);
         set_module(vs, next);
         return true;
     }
 
-    // Ctrl+Alt+letra (APENAS Alt esquerdo, nunca AltGr!) -> ir direto ao módulo
+    // Ctrl+Alt+letra (APENAS Alt esquerdo, nunca AltGr!) -> ir direto ao módulo visível
     if ctrl && lalt && !ralt && (b'A' as u32..=b'Z' as u32).contains(&vk) {
         let ch = (vk as u8) as char;
         if let Some(m) = VorsModule::from_key(ch) {
-            set_module(vs, m);
-            return true;
+            if vs.is_module_visible(m) {
+                set_module(vs, m);
+                return true;
+            }
         }
     }
 
@@ -260,7 +262,8 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
             set_module(vs, pick);
             return true;
         }
-        if let Some(pos) = list.iter().position(|&m| m == vs.highlighted_section) {
+        if !list.is_empty() {
+            let pos = list.iter().position(|&m| m == vs.highlighted_section).unwrap_or(0);
             let cols = vs.gallery_cols.max(1);
             let vis_rows = vs.gallery_visible_rows.max(1);
             let next_pos = match vk {
@@ -270,7 +273,7 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
                 x if x == VK_UP.0 as u32 => pos.saturating_sub(cols),
                 _ => pos,
             };
-            if next_pos != pos {
+            if next_pos != pos || !list.contains(&vs.highlighted_section) {
                 vs.highlighted_section = list[next_pos];
                 let row = next_pos / cols;
                 if row < vs.section_row {
@@ -617,24 +620,45 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
         VorsHitId::PinButton => {
             vs.pinned = !vs.pinned;
         }
-        VorsHitId::QuickCircle => match h.arg {
-            0 => {
-                vs.showing_sections = !vs.showing_sections;
-                vs.section_query.clear();
-                vs.page_at = now;
-                if vs.showing_sections {
-                    super::stop_live_capture();
+        VorsHitId::QuickCircle => {
+            let slot = h.arg as usize;
+            if slot < comum::vorssaint::CIRCLE_SLOTS && vs.cfg.custom.circle_visible[slot] {
+                use comum::vorssaint::CircleAction;
+                match vs.cfg.custom.circle_actions[slot] {
+                    CircleAction::Sections => {
+                        vs.showing_sections = !vs.showing_sections;
+                        vs.section_query.clear();
+                        vs.page_at = now;
+                        if vs.showing_sections {
+                            super::stop_live_capture();
+                        }
+                    }
+                    CircleAction::Settings => {
+                        collapse_island(vs, hwnd);
+                        shell::open_settings("ilha");
+                    }
+                    CircleAction::Pin => {
+                        vs.pinned = !vs.pinned;
+                    }
+                    CircleAction::KeepAwake => {
+                        manter_acordado::alternar();
+                    }
+                    CircleAction::MicMute => {
+                        let m = audio_sessoes::alternar_mudo_mic();
+                        vs.audio.mudo_mic = m;
+                    }
+                    CircleAction::ScreenshotArea => {
+                        collapse_island(vs, hwnd);
+                        services::trigger_screenshot(4);
+                    }
+                    other => {
+                        if let Some(m) = other.module_index().and_then(VorsModule::from_index) {
+                            set_module(vs, m);
+                        }
+                    }
                 }
             }
-            1 => set_module(vs, VorsModule::Timer),
-            2 => {
-                collapse_island(vs, hwnd);
-                shell::open_settings("ilha");
-            }
-            3 => set_module(vs, VorsModule::Mixer),
-            4 => set_module(vs, VorsModule::Music),
-            _ => {}
-        },
+        }
         VorsHitId::GalleryTile => {
             if let Some(m) = VorsModule::from_index(h.arg as usize) {
                 set_module(vs, m);

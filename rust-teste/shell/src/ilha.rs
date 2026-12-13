@@ -2040,6 +2040,9 @@ fn place() {
         // continua exatamente da altura da barra de menus
         let k = k0 * escala_ilha();
         st.bar_pt = (menubar::height_on(mon) as f32 / k).max(18.0);
+        let mon_w_pt = ((mi.rcMonitor.right - mi.rcMonitor.left) as f32 / k).max(360.0);
+        let mon_h_pt = ((mi.rcMonitor.bottom - mi.rcMonitor.top) as f32 / k).max(260.0);
+        vorssaint::set_monitor_bounds(mon_w_pt, mon_h_pt);
         let (w, h) = ((wmax() * k).round() as i32, (hmax() * k).round() as i32);
         let x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2;
         // Discord (Grizzly, 04/12/2026): a ilha ficava atrás da barra do monitor dele; ilha_desvio_y desce a ilha (em pt;
