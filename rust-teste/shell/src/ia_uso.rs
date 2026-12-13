@@ -108,12 +108,21 @@ pub struct Resumo {
     pub claude: Option<Provedor>,
     pub codex: Option<Provedor>,
     pub antigravity: Option<Provedor>,
+    pub cursor: Option<Provedor>,
+    pub copilot: Option<Provedor>,
+    pub opencode: Option<Provedor>,
     /// sessões com tokens nos últimos 30 minutos, a mais nova primeiro
     pub sessoes: Vec<Sessao>,
 }
 impl Resumo {
     pub fn provedores(&self) -> impl Iterator<Item = &Provedor> {
-        self.claude.iter().chain(self.codex.iter()).chain(self.antigravity.iter())
+        self.claude
+            .iter()
+            .chain(self.codex.iter())
+            .chain(self.antigravity.iter())
+            .chain(self.cursor.iter())
+            .chain(self.copilot.iter())
+            .chain(self.opencode.iter())
     }
     pub fn taxa5(&self) -> f64 {
         self.provedores().map(|p| p.taxa5()).sum()
@@ -143,9 +152,28 @@ pub const ROT_SEMANA: &str = "Limite semanal";
 static RESUMO: Mutex<Option<Arc<Resumo>>> = Mutex::new(None);
 static GERACAO: AtomicU64 = AtomicU64::new(0);
 static VIVA: AtomicBool = AtomicBool::new(false);
+static ILHA_SUBS: AtomicBool = AtomicBool::new(false);
 
 pub fn ligado() -> bool {
     shell::setting("barra_ia", "0") == "1"
+}
+fn algum_assinante() -> bool {
+    ligado() || ILHA_SUBS.load(Ordering::Relaxed)
+}
+/// Permite que a Ilha Dinâmica (modo Vorssaint) leia o resumo sem ligar o ícone da barra de menus.
+pub fn ilha_subscreve(on: bool) {
+    ILHA_SUBS.store(on, Ordering::SeqCst);
+    if on {
+        start();
+    }
+}
+/// o último resumo para a Ilha Dinâmica (independe de `barra_ia`)
+pub fn resumo_ilha() -> Option<Arc<Resumo>> {
+    if !algum_assinante() {
+        return None;
+    }
+    start();
+    RESUMO.lock().unwrap().clone()
 }
 /// o último resumo (None antes da primeira leitura ou com o ajuste desligado)
 pub fn resumo() -> Option<Arc<Resumo>> {
@@ -168,7 +196,7 @@ pub fn start() {
         let mut e: Option<Estado> = None;
         let mut ultima = None;
         loop {
-            if !ligado() {
+            if !algum_assinante() {
                 // desligado: nada é lido, a memória dos eventos é solta e a thread termina (a barra a sobe de novo
                 // quando o ajuste voltar a ser ligado)
                 *RESUMO.lock().unwrap() = None;
@@ -181,7 +209,9 @@ pub fn start() {
                 GERACAO.fetch_add(1, Ordering::Relaxed);
                 if Some(k) != ultima {
                     ultima = Some(k);
-                    crate::menubar::update_async();
+                    if ligado() {
+                        crate::menubar::update_async();
+                    }
                 }
             }
             // na bateria, lê menos vezes
@@ -272,11 +302,13 @@ enum Fonte {
     Claude,
     Codex,
     Antigravity,
+    Cursor,
+    Copilot,
 }
 
 struct Estado {
     casa: PathBuf,
-    /// chave "c:<sessionId>" (Claude) / "x:<id da conversa>" (Codex) / "a:<id da conversa>" (Antigravity)
+    /// chave "c:<sessionId>" (Claude) / "x:<id>" (Codex) / "a:<id>" (Antigravity) / "u:<id>" (Cursor) / "p:<id>" (Copilot)
     sessoes: HashMap<String, EstSessao>,
     /// arquivo do Codex -> o id da conversa (da linha session_meta)
     codex_ids: HashMap<PathBuf, String>,
@@ -288,6 +320,8 @@ struct Estado {
     /// o último total de cada arquivo do Codex, para não contar a mesma linha repetida
     codex_total: HashMap<PathBuf, u64>,
     antigravity: Vec<(i64, u64)>,
+    cursor: Vec<(i64, u64)>,
+    copilot: Vec<(i64, u64)>,
     rl: Vec<Amostra>,
     codex_plano: Option<String>,
     /// passadas desde a última varredura completa
@@ -308,6 +342,8 @@ impl Estado {
             codex: Vec::new(),
             codex_total: HashMap::new(),
             antigravity: Vec::new(),
+            cursor: Vec::new(),
+            copilot: Vec::new(),
             rl: Vec::new(),
             codex_plano: None,
             desde_varrer: u32::MAX,
@@ -320,7 +356,15 @@ impl Estado {
         let dir_claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".claude")).join("projects");
         let dir_codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".codex")).join("sessions");
         let dir_agy = self.casa.join(".gemini").join("antigravity").join("brain");
-        let (tem_claude, tem_codex, tem_agy) = (dir_claude.is_dir(), dir_codex.is_dir(), dir_agy.is_dir());
+        let dir_cursor = self.casa.join(".cursor").join("projects");
+        let dir_copilot = self.casa.join(".copilot").join("session-state");
+        let (tem_claude, tem_codex, tem_agy, tem_cursor, tem_copilot) = (
+            dir_claude.is_dir(),
+            dir_codex.is_dir(),
+            dir_agy.is_dir(),
+            dir_cursor.is_dir(),
+            dir_copilot.is_dir(),
+        );
         // varrer as pastas (centenas de projetos, quase todos só com memory/) custa caro: a varredura completa, que
         // acha os logs novos, roda a cada VARRER_A_CADA passadas; entre elas só os logs escritos há pouco são relidos
         self.desde_varrer = self.desde_varrer.saturating_add(1);
@@ -330,7 +374,15 @@ impl Estado {
             self.quentes.clear();
             let recente = SystemTime::now() - Duration::from_secs(3600);
             let mut vivos: HashSet<PathBuf> = HashSet::new();
-            for (dir, fonte) in [(&dir_claude, Fonte::Claude), (&dir_codex, Fonte::Codex)] {
+            for (dir, fonte) in [
+                (&dir_claude, Fonte::Claude),
+                (&dir_codex, Fonte::Codex),
+                (&dir_cursor, Fonte::Cursor),
+                (&dir_copilot, Fonte::Copilot),
+            ] {
+                if !dir.is_dir() {
+                    continue;
+                }
                 let mut v = Vec::new();
                 andar(dir, desde, &mut v);
                 for (p, t) in v {
@@ -369,6 +421,8 @@ impl Estado {
         self.claude.retain(|e| e.0 >= corte);
         self.codex.retain(|e| e.0 >= corte);
         self.antigravity.retain(|e| e.0 >= corte);
+        self.cursor.retain(|e| e.0 >= corte);
+        self.copilot.retain(|e| e.0 >= corte);
         self.rl.retain(|e| e.ts >= corte);
         if self.claude_ids.len() > 200_000 {
             self.claude_ids.clear(); // os ids velhos só serviriam para linhas relidas, e as posições já evitam isso
@@ -376,6 +430,8 @@ impl Estado {
         self.claude.sort_unstable_by_key(|e| e.0);
         self.codex.sort_unstable_by_key(|e| e.0);
         self.antigravity.sort_unstable_by_key(|e| e.0);
+        self.cursor.sort_unstable_by_key(|e| e.0);
+        self.copilot.sort_unstable_by_key(|e| e.0);
         self.rl.sort_unstable_by_key(|e| e.ts);
 
         let off = fuso();
@@ -391,6 +447,10 @@ impl Estado {
                 ("Codex", self.codex_titulos.get(id).cloned())
             } else if chave.starts_with("a:") {
                 ("Antigravity", st.titulo.clone())
+            } else if chave.starts_with("u:") {
+                ("Cursor", st.titulo.clone())
+            } else if chave.starts_with("p:") {
+                ("Copilot", st.titulo.clone())
             } else {
                 ("Claude Code", st.titulo.clone())
             };
@@ -424,6 +484,16 @@ impl Estado {
             p.bloco = bloco_atual(&self.antigravity, agora);
             r.antigravity = Some(p);
         }
+        if tem_cursor && !self.cursor.is_empty() {
+            let mut p = provedor("Cursor", &self.cursor, agora, off);
+            p.bloco = bloco_atual(&self.cursor, agora);
+            r.cursor = Some(p);
+        }
+        if tem_copilot && !self.copilot.is_empty() {
+            let mut p = provedor("Copilot", &self.copilot, agora, off);
+            p.bloco = bloco_atual(&self.copilot, agora);
+            r.copilot = Some(p);
+        }
         r
     }
     fn ler(&mut self, p: &Path, fonte: Fonte) {
@@ -452,6 +522,8 @@ impl Estado {
                             Fonte::Claude => self.linha_claude(s),
                             Fonte::Codex => self.linha_codex(s, p),
                             Fonte::Antigravity => self.linha_antigravity(s, p),
+                            Fonte::Cursor => self.linha_cursor(s, p),
+                            Fonte::Copilot => self.linha_copilot(s, p),
                         }
                     }
                 }
@@ -608,6 +680,58 @@ impl Estado {
             if let Some(md) = v["model"].as_str().filter(|m| !m.is_empty()) {
                 st.modelo = Some(md.to_string());
             }
+        }
+    }
+    /// ~/.cursor/projects/*/agent-transcripts/**/*.jsonl
+    fn linha_cursor(&mut self, s: &str, p: &Path) {
+        if !s.contains("tokens") && !s.contains("usage") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(s) else { return };
+        let ts = v["timestamp"].as_str().and_then(iso)
+            .or_else(|| v["createdAt"].as_str().and_then(iso))
+            .unwrap_or_else(agora);
+        let u = if v["usage"].is_object() { &v["usage"] } else { &v };
+        let g = |k: &str| u[k].as_u64().unwrap_or(0);
+        let tok = g("input_tokens") + g("output_tokens") + g("prompt_tokens") + g("completion_tokens");
+        if tok == 0 {
+            return;
+        }
+        self.cursor.push((ts, tok));
+        let sid = p.file_stem().and_then(|x| x.to_str()).unwrap_or("cursor");
+        let st = self.sessoes.entry(format!("u:{sid}")).or_default();
+        st.soma(ts, tok);
+        if let Some(m) = v["model"].as_str().filter(|m| !m.is_empty()) {
+            st.modelo = Some(m.to_string());
+        }
+    }
+    /// ~/.copilot/session-state/*/events.jsonl
+    fn linha_copilot(&mut self, s: &str, p: &Path) {
+        if !s.contains("tokens") && !s.contains("usage") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(s) else { return };
+        let ts = v["timestamp"].as_str().and_then(iso)
+            .or_else(|| v["created_at"].as_str().and_then(iso))
+            .unwrap_or_else(agora);
+        let u = if v["usage"].is_object() {
+            &v["usage"]
+        } else if v["data"]["usage"].is_object() {
+            &v["data"]["usage"]
+        } else {
+            &v
+        };
+        let g = |k: &str| u[k].as_u64().unwrap_or(0);
+        let tok = g("input_tokens") + g("output_tokens") + g("promptTokens") + g("completionTokens");
+        if tok == 0 {
+            return;
+        }
+        self.copilot.push((ts, tok));
+        let sid = p.parent().and_then(|d| d.file_name()).and_then(|x| x.to_str()).unwrap_or("copilot");
+        let st = self.sessoes.entry(format!("p:{sid}")).or_default();
+        st.soma(ts, tok);
+        if let Some(m) = v["model"].as_str().or_else(|| v["data"]["model"].as_str()).filter(|m| !m.is_empty()) {
+            st.modelo = Some(m.to_string());
         }
     }
     /// ~/.codex/session_index.jsonl: {"id", "thread_name", "updated_at"} por linha, acrescentada a cada nome novo
