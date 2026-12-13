@@ -685,10 +685,7 @@ pub mod rg {
         if !e.pieces.is_empty() {
             hh = e.pieces.iter().map(|p| (p.r.right - p.r.left).min(p.r.bottom - p.r.top)).fold(0.0, f32::max);
         }
-        let s = current();
-        let k = s.refraction.clamp(0.0, 1.0);
-        let dmax = (hh * 0.8).min(60.0 * px) * (0.4 + k);
-        let sigma = (0.6 + 11.0 * s.tint_k).max(e.piece_frost) * px;
+        let (_, dmax, sigma) = lente(current(), e.dock_inferior, hh, px, e.piece_frost);
         ((3.0 * sigma + dmax + 4.0).ceil() as i32).clamp(8, COMPOSE_MARGIN)
     }
     const COMPOSE_MARGIN: i32 = 64;
@@ -1655,30 +1652,81 @@ pub mod rg {
             }
         }
     }
-    /// Desenha uma peça: a tela atrás de [sx, sy, sx + w, sy + h] (px da tela capturada) em (ox, oy) do dc
-    unsafe fn draw_piece(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, tint: Cor, with_tint: bool, min_frost: f32, piso: f32) {
-        let s = current();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Material {
+        Vidro,
+        Peca,
+        Dock,
+        Icone,
+    }
+
+    const DISPERSAO_DOCK: f32 = 0.035;
+    const SATURACAO_DOCK: f32 = 1.30;
+
+    /// Faixa da lente, desvio máximo e sigma em pixels. A montagem precisa reservar
+    /// a mesma margem que o desenho vai ler, inclusive com a refração desligada.
+    fn lente(s: Style, dock: bool, h: f32, px: f32, min_frost: f32) -> (f32, f32, f32) {
         let k = s.refraction.clamp(0.0, 1.0);
-        // Filtro glassBackground do macOS 26 (guia, seção 29): faixa da borda 0,25 × H (teto 20 px); quanto puxa 0,8 × H
-        // (teto 60 px); refração 0,6 = o medido, 0 = 40 %, 1 = 140 %
-        let hh = w.min(h);
-        let bezel = (hh * 0.25).clamp(4.0 * px, 20.0 * px);
-        let dmax = (hh * 0.8).min(60.0 * px) * (0.4 + k);
+        if dock {
+            // O Dock é raso: puxar quase a altura toda invertia as letras das janelas até o
+            // centro e abria franjas RGB de vários pixels. Mesmo perfil no D2D e no shader.
+            ((h * 0.21).min(16.0 * px), (h * 0.46).min(34.0 * px) * k, (3.0 + 9.0 * s.tint_k) * px)
+        } else {
+            // glassBackground (guia, seção 29): refração 0,6 = o medido, 0 = 40 %, 1 = 140 %
+            ((h * 0.25).clamp(4.0 * px, 20.0 * px), (h * 0.8).min(60.0 * px) * (0.4 + k), (0.6 + 11.0 * s.tint_k).max(min_frost) * px)
+        }
+    }
+
+    #[test]
+    fn lente_do_dock_respeita_escala_e_nao_atravessa_o_centro() {
+        for h in [21.0, 48.0, 64.0, 167.0] {
+            for k in [0.0, 0.6, 1.0] {
+                let s = Style { refraction: k, ..Style::default() };
+                let (faixa, desvio, sigma) = lente(s, true, h, 1.0, 0.0);
+                assert_eq!(lente(s, true, h * 2.0, 2.0, 0.0), (faixa * 2.0, desvio * 2.0, sigma * 2.0));
+                assert_eq!(desvio == 0.0, k == 0.0);
+                assert!(desvio * (1.0 + DISPERSAO_DOCK) < h * 0.5);
+                assert_eq!(snell_at(h * 0.5 / faixa), 0.0);
+            }
+        }
+    }
+
+    // --foto usa um alvo WIC. A fonte da lente é o papel já dimensionado, sem iniciar a captura.
+    pub(super) fn foto_fundo(dc: &ID2D1DeviceContext, papel: &ID2D1Bitmap) {
+        let r = rg();
+        r.util = Some(dc.clone());
+        r.screen = papel.cast().ok();
+    }
+    pub(super) unsafe fn foto_dock(dc: &ID2D1DeviceContext, area: RectF, rad: f32) -> bool {
+        if rg().screen.is_none() {
+            return false;
+        }
+        let (x, y) = (area.left, area.top);
+        draw_piece(dc, x, y, x, y, area.right - x, area.bottom - y, rad, ui::foto_scale(), Cor::default(), Material::Dock, 0.0, 0.0);
+        true
+    }
+
+    /// Desenha uma peça: a tela atrás de [sx, sy, sx + w, sy + h] (px da tela capturada) em (ox, oy) do dc
+    unsafe fn draw_piece(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, tint: Cor, material: Material, min_frost: f32, piso: f32) {
+        let s = current();
+        let dock = material == Material::Dock;
+        let with_tint = material == Material::Peca;
+        let (bezel, dmax, sigma) = lente(s, dock, w.min(h), px, min_frost);
         let scale = 2.0 * dmax + 2.0;
-        let sigma = (0.6 + 11.0 * s.tint_k).max(min_frost) * px;
         let m = 3.0 * sigma + dmax + 2.0;
         let r = rg();
         // o mapa só depende da distância até a borda: num painel crescendo, um mapa por degrau de 32 px esticado
         const STEP: i32 = 32;
         let (mw, mh) = (w.ceil() as i32, h.ceil() as i32);
         let qw = if mw > 2 * STEP { (mw + STEP - 1) / STEP * STEP } else { mw };
-        let qh = if mh > 2 * STEP { (mh + STEP - 1) / STEP * STEP } else { mh };
+        let qh = if !dock && mh > 2 * STEP { (mh + STEP - 1) / STEP * STEP } else { mh };
         if r.cromatico < 0 {
             r.cromatico = (shell::setting("vidro_cromatico", "1") != "0") as i32;
         }
         // vidro_gpu=1: o shader do Direct3D 11 (backdrop_gpu.rs) faz o fundo, a lente, a dispersão e o brilho da borda
         // numa passada; se não der, segue pela cadeia do D2D abaixo
-        let pela_gpu = gpu::desenhar(dc, ox, oy, sx, sy, w, h, rad, px, sigma, bezel, dmax, !with_tint, r.cromatico == 1);
+        let cromatico = r.cromatico == 1 && dmax > 0.0;
+        let pela_gpu = gpu::desenhar(dc, ox, oy, sx, sy, w, h, rad, px, sigma, bezel, dmax, material, cromatico);
         let map = if pela_gpu { None } else { map_for(qw, qh, rad, bezel, dmax, scale) };
         let (crop, blur, sat, disp, map_t) = if pela_gpu {
             (None, None, None, None, None)
@@ -1693,7 +1741,7 @@ pub mod rg {
             set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma.max(0.01));
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32);
             input(&sat, 0, &blur);
-            set_f32(&sat, D2D1_SATURATION_PROP_SATURATION.0 as u32, 1.8); // "saturate(180%)"
+            set_f32(&sat, D2D1_SATURATION_PROP_SATURATION.0 as u32, if dock { SATURACAO_DOCK } else { 1.8 });
             map_t.SetInput(0, &map.cast::<ID2D1Image>().unwrap(), true);
             let (ksx, ksy) = (mw as f32 / qw as f32, mh as f32 / qh as f32);
             set_floats(&map_t, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_3X2, &[ksx, 0.0, 0.0, ksy, sx, sy]);
@@ -1706,15 +1754,15 @@ pub mod rg {
             // fraco); três deslocamentos, cada um só com o seu canal, somados. vidro_cromatico=0 desliga
             let pt0 = pt(ox, oy);
             let src = rf(sx, sy, sx + w, sy + h);
-            let extra = if r.cromatico == 1 {
+            let extra = if cromatico {
                 (fx(dc, 5, &CLSID_D2D1DisplacementMap), fx(dc, 6, &CLSID_D2D1DisplacementMap), fx(dc, 7, &CLSID_D2D1ColorMatrix), fx(dc, 8, &CLSID_D2D1ColorMatrix), fx(dc, 9, &CLSID_D2D1ColorMatrix))
             } else {
                 (None, None, None, None, None)
             };
             if let (Some(d2), Some(d3), Some(m1), Some(m2), Some(m3)) = extra {
-                const KK: f32 = 0.10; // quanto o vermelho e o azul se afastam do verde
+                let kk = if dock { DISPERSAO_DOCK } else { 0.10 };
                 let ds = [disp.clone(), d2, d3];
-                let sc3 = [scale * (1.0 + KK), scale, scale * (1.0 - KK)];
+                let sc3 = [scale * (1.0 + kk), scale, scale * (1.0 - kk)];
                 let ms_ = [m1, m2, m3];
                 for k3 in 0..3 {
                     if k3 > 0 {
@@ -1739,6 +1787,9 @@ pub mod rg {
             } else if let Ok(o) = disp.GetOutput() {
                 dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             }
+        }
+        if dock {
+            return; // tinta na Composição, luz no Dock; sem o véu e o ruído dos painéis
         }
         let fill = |c: Cor| {
             if let Ok(b) = dc.CreateSolidColorBrush(&c, None) {
@@ -1820,16 +1871,16 @@ pub mod rg {
             let (wx, wy) = ((wr.left - r.mon.left) as f32, (wr.top - r.mon.top) as f32);
             let (ox, oy) = (off.x as f32, off.y as f32);
             if e.pieces.is_empty() {
-                draw_piece(&dc, ox, oy, wx, wy, e.w, e.h, e.radius, px, e.tint_in, false, 0.0, 0.0);
+                let material = if e.dock_inferior { Material::Dock } else { Material::Vidro };
+                draw_piece(&dc, ox, oy, wx, wy, e.w, e.h, e.radius, px, e.tint_in, material, 0.0, 0.0);
                 // ícones de vidro (Dock, estilo Transparente/Tingido): uma lente do shader atrás de cada um, lendo a
                 // mesma tela de fundo, com a borda mais grossa que a do Dock (peça pequena e funda, como no macOS 26)
                 if !e.lentes.is_empty() && gpu::ligado() {
                     let s = current();
                     let k = s.refraction.clamp(0.0, 1.0);
                     let sigma = (0.6 + 11.0 * s.tint_k).max(4.0) * px;
-                    // a lente tem a forma do ícone (superelipse do macOS, gpu::ICONE) e fica meio px por dentro, embaixo do
+                    // a lente tem a forma do ícone (superelipse do macOS) e fica meio px por dentro, embaixo do
                     // fio do próprio ícone: com o retângulo arredondado ela aparecia como um quadrado/segundo contorno
-                    gpu::ICONE.store(true, Ordering::Relaxed);
                     for (l, lr) in &e.lentes {
                         let d = 0.5 * px;
                         let l = rf(l.left + d, l.top + d, l.right - d, l.bottom - d);
@@ -1839,9 +1890,8 @@ pub mod rg {
                         }
                         let hh = lw.min(lh);
                         let rad = (*lr).min(hh / 2.0);
-                        gpu::desenhar(&dc, ox + l.left, oy + l.top, wx + l.left, wy + l.top, lw, lh, rad, px, sigma, hh * 0.50, hh * 1.30 * (0.4 + k), false, r.cromatico == 1);
+                        gpu::desenhar(&dc, ox + l.left, oy + l.top, wx + l.left, wy + l.top, lw, lh, rad, px, sigma, hh * 0.50, hh * 1.30 * (0.4 + k), Material::Icone, r.cromatico == 1);
                     }
-                    gpu::ICONE.store(false, Ordering::Relaxed);
                 }
             } else if let Ok(f) = dc.GetFactory() {
                 for p in &e.pieces {
@@ -1865,7 +1915,7 @@ pub mod rg {
                     };
                     dc.PushLayer(&lp, None);
                     std::mem::ManuallyDrop::into_inner(lp.geometricMask);
-                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, true, e.piece_frost, p.piso);
+                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, Material::Peca, e.piece_frost, p.piso);
                     dc.PopLayer();
                 }
             }

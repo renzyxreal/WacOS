@@ -24,9 +24,6 @@ pub(super) mod gpu {
     /// medidas para o log de 10 s do vidro real: peças desenhadas e o tempo de CPU somado (µs)
     pub(super) static N: AtomicI32 = AtomicI32::new(0);
     pub(super) static US: AtomicU64 = AtomicU64::new(0);
-    /// a peça é a lente de um ícone de vidro (Dock, Transparente/Tingido): o material do Dock um tom acima,
-    /// como o corpo dos ícones do Clear do macOS 26
-    pub(super) static ICONE: AtomicBool = AtomicBool::new(false);
     /// quanto da tinta da peça fica por cima do vidro pela GPU no claro (diag_vidro_claro, 6º número, troca na hora)
     pub fn tinta_claro() -> f32 {
         let d: Vec<f32> = crate::shell::setting("diag_vidro_claro", "").split(',').filter_map(|v| v.trim().parse().ok()).collect();
@@ -330,7 +327,7 @@ float4 ps_vidro(V i) : SV_Target {
     /// Desenha o vidro de uma peça em (ox, oy) do dc: o fundo da tela em [sx, sy, sx + w, sy + h]. false = não deu
     /// (quem chamou segue pela cadeia do D2D)
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn desenhar(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, sigma: f32, bezel: f32, dmax: f32, brilho: bool, cromatico: bool) -> bool {
+    pub(super) unsafe fn desenhar(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, sigma: f32, bezel: f32, dmax: f32, material: Material, cromatico: bool) -> bool {
         if !ligado() {
             return false;
         }
@@ -352,12 +349,12 @@ float4 ps_vidro(V i) : SV_Target {
             let s = current();
             let k = s.refraction.clamp(0.0, 1.0);
             let (wc, hc) = (w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32);
-            let kk = if cromatico { 0.06f32 } else { 0.0 };
-            // comparado com o Dock da Apple a lente do D2D dobrava demais: metade do desvio, faixa 30 % mais estreita
-            let (dmax, bezel) = (dmax * 0.45, bezel * 0.7);
+            let dock = material == Material::Dock;
+            let kk = if !cromatico { 0.0 } else if dock { DISPERSAO_DOCK } else { 0.06 };
+            let (dmax, bezel) = if dock { (dmax, bezel) } else { (dmax * 0.45, bezel * 0.7) };
             // a lupa do miolo: lê um pouco para o centro (aumenta), no máximo 5 % do lado menor
-            let lupa = 0.010 * (0.4 + k);
-            let lupa_teto = 0.05 * w.min(h);
+            let lupa = if dock { 0.0 } else { 0.010 * (0.4 + k) };
+            let lupa_teto = if dock { 0.0 } else { 0.05 * w.min(h) };
             // o recorte da tela atrás da peça, com folga para o desfoque e para o desvio da lente
             let m = (3.0 * sigma + dmax * (1.0 + kk) + lupa_teto + 2.0).ceil();
             let (x0, y0) = ((sx - m).floor(), (sy - m).floor());
@@ -392,7 +389,7 @@ float4 ps_vidro(V i) : SV_Target {
             passada(&ctx, g.blur.as_ref().unwrap(), &a1.srv, a0, bw, bh, &[[0.0, 1.0, sd, pares], inv, z, z, z, z, z]);
             let fio = comum::vidro::contorno();
             let escuro = ui::dark();
-            let ganho = if brilho { (if escuro { 0.75 } else { 0.85 }) * fio } else { 0.0 };
+            let ganho = if material == Material::Vidro { (if escuro { 0.75 } else { 0.85 }) * fio } else { 0.0 };
             let faixa = 3.0 * px;
             // dockLight: saturação 1,8, +0,08, luma 0,30..0,77; dockDark: saturação 1,6, luma 0,08..0,65
             // claro medido contra um print do macOS 26 (MacStories, tema claro) no mesmo papel de parede: sobre um azul-marinho
@@ -400,10 +397,13 @@ float4 ps_vidro(V i) : SV_Target {
             let (sat, clarear, lmin, lmax) = if escuro { (1.6f32, 0.0f32, 0.08f32, 0.65f32) } else { (1.3, 0.01, 0.23, 0.78) };
             // ícone: o mesmo material do Dock, um pouco mais claro (no Clear do macOS 26 o corpo do ícone é quase tão
             // transparente quanto o Dock; escurecer deixava os ícones pesados)
-            let icone = ICONE.load(Ordering::Relaxed);
+            let icone = material == Material::Icone;
             // diag_vidro_claro=sat,clarear,lmin,lmax,curva: troca o material do claro na hora (para medir contra prints do Mac)
-            let diag: Vec<f32> = if escuro { Vec::new() } else { crate::shell::setting("diag_vidro_claro", "").split(',').filter_map(|v| v.trim().parse().ok()).collect() };
-            let (sat, clarear, lmin, lmax, curva) = if !icone && diag.len() >= 5 {
+            let diag: Vec<f32> = if escuro || dock { Vec::new() } else { crate::shell::setting("diag_vidro_claro", "").split(',').filter_map(|v| v.trim().parse().ok()).collect() };
+            let (sat, clarear, lmin, lmax, curva) = if dock {
+                // A tinta e o reflexo vêm depois da lente, como no D2D. Não comprimir a luz duas vezes.
+                (SATURACAO_DOCK, 0.0, 0.0, 1.0, 0.0)
+            } else if !icone && diag.len() >= 5 {
                 (diag[0], diag[1], diag[2], diag[3], diag[4])
             } else if !icone {
                 (sat, clarear, lmin, lmax, 0.5f32)
@@ -415,7 +415,7 @@ float4 ps_vidro(V i) : SV_Target {
             // o slider de transparência (vidro_tinta) também vale aqui: o material do Dock da Apple puxa a luz do fundo para
             // 0,30..0,77 no claro, e num papel de parede escuro isso virava um véu leitoso por cima mesmo com o slider no
             // máximo. 50 % (o padrão) é o material inteiro; 0 deixa um quarto dele (como o véu branco do vidro comum)
-            let mk = (2.0 * crate::backdrop::current().tint_k).clamp(0.25, 1.0);
+            let mk = if dock { 1.0 } else { (2.0 * s.tint_k).clamp(0.25, 1.0) };
             let (sat, clarear, lmin, lmax) = (1.0 + (sat - 1.0) * mk, clarear * mk, lmin * mk, 1.0 + (lmax - 1.0) * mk);
             passada(
                 &ctx,

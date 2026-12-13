@@ -277,6 +277,7 @@ struct D {
     raio_pct: f32,
     vidro_opac: f32,
     vidro_cor: i32,
+    luz: Option<LuzDock>,
     mostra_sep: bool,
     separa_abertos: bool,
     mostra_launchpad: bool,
@@ -441,6 +442,7 @@ fn new_d() -> D {
         raio_pct: -1.0,
         vidro_opac: -1.0,
         vidro_cor: 0,
+        luz: None,
         mostra_sep: true,
         separa_abertos: true,
         mostra_launchpad: true,
@@ -1906,8 +1908,9 @@ fn label(it: &It) -> String {
 fn glass_tint() -> Cor {
     let dark = ui::dark();
     let mut tint = if dark { col(0.13, 0.14, 0.15, 0.50) } else { col(0.98, 0.98, 0.99, 0.38) };
-    // Tahoe: medido no guia (seções 52 e 60): 39 % de um cinza 0,28 (escuro) / 0,56 (claro) por cima do desfoque
-    if tahoe() {
+    if pos() == 0 && backdrop::liquid() {
+        tint = if dark { col(0.11, 0.12, 0.15, 0.20) } else { col(0.96, 0.98, 1.0, 0.20) };
+    } else if tahoe() {
         tint = if dark { col(0.28, 0.28, 0.29, 0.39) } else { col(0.56, 0.56, 0.57, 0.39) };
     }
     match d().vidro_cor {
@@ -1921,6 +1924,9 @@ fn glass_tint() -> Cor {
     }
     if d().vidro_opac >= 0.0 {
         tint.a = d().vidro_opac;
+    }
+    if pos() == 0 && tahoe() && backdrop::current().reduce {
+        tint.a = 1.0; // mesmo com dock_opacidade=0 (adjust_alpha preserva o zero das janelas vazias)
     }
     tint
 }
@@ -1943,7 +1949,7 @@ fn paint_back() {
         let rad = dock_radius();
         if st.glass {
             let _ = SetWindowPos(st.back, if st.thumb_wnd.0.is_null() { st.icons } else { st.thumb_wnd }, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            backdrop::set(st.back, w as f32, h as f32, rad * k, glass_tint());
+            backdrop::set_backdrop(st.back, w as f32, h as f32, rad * k, glass_tint(), pos() == 0);
             return;
         }
         // sem a Composição: acrílico com o canto de 8 do DWM, encolhido para caber dentro da curva
@@ -1967,6 +1973,9 @@ fn paint_back() {
         }
         if st.vidro_opac >= 0.0 {
             fill.a = st.vidro_opac;
+        }
+        if pos() == 0 && tahoe() && backdrop::current().reduce {
+            fill.a = 1.0;
         }
         if let Ok(br) = rt.CreateSolidColorBrush(&fill, None) {
             rt.FillRectangle(&rf(0.0, 0.0, w as f32 / k, h as f32 / k), &br);
@@ -2375,6 +2384,69 @@ unsafe fn gradient(rt: &ID2D1RenderTarget, a: Ponto, b: Ponto, stops: &[(f32, Co
     let sc_ = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
     rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: a, endPoint: b }, None, &sc_).ok()
 }
+// Os pincéis pertencem ao alvo dos ícones. Durante a ampliação só os extremos mudam.
+struct LuzDock {
+    alvo: ID2D1RenderTarget,
+    corpo: ID2D1LinearGradientBrush,
+    reflexo: ID2D1LinearGradientBrush,
+}
+impl LuzDock {
+    unsafe fn nova(rt: &ID2D1RenderTarget) -> Option<Self> {
+        let vertical = |cores: &[(f32, Cor)]| gradient(rt, pt(0.0, 0.0), pt(0.0, 1.0), cores);
+        let corpo = vertical(&[
+            (0.0, col(0.91, 0.96, 1.0, 0.19)),
+            (0.09, col(0.91, 0.96, 1.0, 0.09)),
+            (0.44, col(0.65, 0.68, 0.75, 0.080)),
+            (0.74, col(0.26, 0.28, 0.35, 0.125)),
+            (0.90, col(0.22, 0.24, 0.32, 0.165)),
+            (1.0, col(0.84, 0.92, 1.0, 0.18)),
+        ])?;
+        let reflexo = vertical(&[
+            (0.0, col(1.0, 1.0, 1.0, 1.0)),
+            (0.24, col(0.91, 0.96, 1.0, 0.43)),
+            (0.55, col(0.86, 0.92, 1.0, 0.19)),
+            (0.80, col(0.91, 0.96, 1.0, 0.34)),
+            (1.0, col(0.95, 0.98, 1.0, 0.86)),
+        ])?;
+        Some(Self { alvo: rt.clone(), corpo, reflexo })
+    }
+
+    unsafe fn desenha(&self, br: &ID2D1SolidColorBrush, bg: RectF, rad: f32, px: f32, dark: bool) {
+        // Mesmos pixels inteiros que to_screen_rect: a luz não oscila entre dois pixels ao ampliar.
+        let snap = |x: f32| (x / px).round() * px;
+        let r = rf(snap(bg.left), snap(bg.top), snap(bg.right), snap(bg.bottom));
+        let faixa = |d: f32| {
+            let raio = (rad - d).max(0.0);
+            comum::rr(rf(r.left + d, r.top + d, r.right - d, r.bottom - d), raio, raio)
+        };
+        for b in [&self.corpo, &self.reflexo] {
+            b.SetStartPoint(pt(0.0, r.top));
+            b.SetEndPoint(pt(0.0, r.bottom));
+        }
+        self.corpo.SetOpacity(if dark { 1.0 } else { 0.83 });
+        self.alvo.FillRoundedRectangle(&faixa(0.0), &self.corpo);
+        let fio = comum::vidro::contorno();
+        if fio <= 0.0 {
+            return;
+        }
+        // A sombra recorta o fio mesmo sobre uma janela branca.
+        br.SetColor(&col(0.02, 0.03, 0.08, 0.16 * fio));
+        self.alvo.DrawRoundedRectangle(&faixa(-0.5 * px), br, px, None);
+        br.SetColor(&col(0.02, 0.03, 0.08, 0.13 * fio));
+        self.alvo.DrawRoundedRectangle(&faixa(1.5 * px), br, px, None);
+        // Fresnel de Schlick (n=1,5), amostrado na curva da borda. A luz rasante fica
+        // concentrada no primeiro pixel e cai rapidamente para dentro do vidro.
+        for (i, cos) in [0.19_f32, 0.47, 0.72].into_iter().enumerate() {
+            let f = 0.04 + 0.96 * (1.0 - cos).powi(5);
+            self.reflexo.SetOpacity((f * fio * if dark { 1.0 } else { 1.25 }).min(1.0));
+            self.alvo.DrawRoundedRectangle(&faixa((i as f32 + 0.5) * px), &self.reflexo, px, None);
+            if crate::leve::ativo() {
+                break;
+            }
+        }
+    }
+}
+
 unsafe fn path(pts: &[Ponto], filled: bool) -> Option<ID2D1PathGeometry> {
     let g = ui::d2d().CreatePathGeometry().ok()?;
     let sk = g.Open().ok()?;
@@ -2478,7 +2550,7 @@ fn paint_v() {
             let r = to_screen_rect(st.bg);
             unsafe {
                 f.dc.SetTransform(&mat::ident());
-                backdrop::foto_vidro(&f.dc, rf(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32), dock_radius() * k, glass_tint());
+                backdrop::foto_backdrop(&f.dc, rf(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32), dock_radius() * k, glass_tint(), pos() == 0);
             }
         }
     }
@@ -2613,7 +2685,15 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
         rt.PushLayer(&lp, None);
         drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
     }
-    if !leo && !(st.glass && backdrop::liquid()) {
+    let vidro = pos() == 0 && backdrop::liquid() && (st.glass || st.foto.is_some());
+    if vidro {
+        if st.luz.as_ref().is_none_or(|l| l.alvo != *rt) {
+            st.luz = LuzDock::nova(rt);
+        }
+        if let Some(luz) = &st.luz {
+            luz.desenha(&br, bg, rad, px, dark);
+        }
+    } else if !leo && !(st.glass && backdrop::liquid()) {
         // bordas do vidro (como no Sequoia): 1 px escuro por fora, 1 px claro logo por dentro
         br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.40) } else { col(0.0, 0.0, 0.0, 0.10) });
         rt.DrawRoundedRectangle(&comum::rr(rf(bg.left + px / 2.0, bg.top + px / 2.0, bg.right - px / 2.0, bg.bottom - px / 2.0), rad - px / 2.0, rad - px / 2.0), &br, px, None);
@@ -2659,6 +2739,17 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             continue;
         }
         if it.kind == Kind::Sep {
+            if vidro {
+                // Um pixel de sombra e a luz refletida ao lado. Mesmo contraste nos dois
+                // extremos do papel de parede, sem engrossar a linha em DPI fracionário.
+                let x = (it.cx * k).floor() * px;
+                let (y0, y1) = (bg.top + tile * 0.22, bg.bottom - tile * 0.22);
+                br.SetColor(&col(0.02, 0.03, 0.07, if dark { 0.26 } else { 0.32 }));
+                rt.FillRectangle(&rf(x, y0, x + px, y1), &br);
+                br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.26 } else { 0.36 }));
+                rt.FillRectangle(&rf(x + px, y0, x + 2.0 * px, y1), &br);
+                continue;
+            }
             br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.18) });
             let (h, cy) = (tile * 0.93, (bg.top + bg.bottom) / 2.0);
             // sem suavização: o centro de cada divisória cai numa fração de pixel diferente, e com a suavização uma
@@ -2832,7 +2923,7 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                 }
             } else {
                 let th = tahoe();
-                br.SetColor(&if th {
+                let cor = if th {
                     if dark {
                         col(1.0, 1.0, 1.0, 0.85)
                     } else {
@@ -2842,17 +2933,26 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                     col(1.0, 1.0, 1.0, 0.55)
                 } else {
                     col(0.0, 0.0, 0.0, 0.50)
-                });
+                };
                 // issue #444: "Grande" (dock_indicador_tamanho) para quem não enxerga o ponto do Mac
                 let grande = if st.indicador_grande { 1.7 } else { 1.0 };
                 let dr = (tile * if th { 0.028 } else { 0.034 }).max(1.25) * grande;
                 let dyy = bg.bottom - tile * if th { 0.088 } else { 0.068 };
-                if st.indicador == 1 {
-                    let hw = tile * 0.16;
-                    rt.FillRoundedRectangle(&comum::rr(rf(it.cx - hw, dyy - dr * 0.8, it.cx + hw, dyy + dr * 0.8), dr * 0.8, dr * 0.8), &br);
-                } else {
-                    rt.FillEllipse(&ell(pt(it.cx, dyy), dr, dr), &br);
+                let indicador = |extra: f32, c: Cor| {
+                    br.SetColor(&c);
+                    if st.indicador == 1 {
+                        let (hw, rh) = (tile * 0.16 + extra, dr * 0.8 + extra);
+                        rt.FillRoundedRectangle(&comum::rr(rf(it.cx - hw, dyy - rh, it.cx + hw, dyy + rh), rh, rh), &br);
+                    } else {
+                        rt.FillEllipse(&ell(pt(it.cx, dyy), dr + extra, dr + extra), &br);
+                    }
+                };
+                if vidro {
+                    let halo = if dark { 0.0 } else { 1.0 };
+                    indicador(1.55, col(halo, halo, halo, 0.10));
+                    indicador(0.75, col(halo, halo, halo, 0.28));
                 }
+                indicador(0.0, cor);
             }
         }
     }
@@ -2903,10 +3003,20 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                 sk.Close().ok()?;
                 Some(g)
             })();
+            if let Some(g) = bolha.as_ref().filter(|_| vidro) {
+                br.SetColor(&col(0.0, 0.0, 0.0, 0.075));
+                rt.DrawGeometry(g, &br, 3.0, None);
+            }
             br.SetColor(&if dark { col(0.17, 0.17, 0.18, 0.92) } else { col(0.94, 0.94, 0.95, 0.95) });
             match &bolha {
                 Some(g) => rt.FillGeometry(g, &br, None),
                 None => rt.FillRoundedRectangle(&comum::rr(r, 6.0, 6.0), &br),
+            }
+            if let (true, Some(g), Some(luz)) = (vidro, &bolha, &st.luz) {
+                luz.corpo.SetStartPoint(pt(0.0, r.top));
+                luz.corpo.SetEndPoint(pt(0.0, r.bottom + 7.0));
+                luz.corpo.SetOpacity(0.65);
+                rt.FillGeometry(g, &luz.corpo, None);
             }
             br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.10) });
             match &bolha {

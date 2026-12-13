@@ -183,6 +183,7 @@ struct Entry {
     h: f32,
     radius: f32,
     tint_in: Cor,
+    dock_inferior: bool,
     has_set: bool,
     pieces: Vec<Piece>,
     pecas_fosco: Vec<SpriteVisual>,
@@ -320,11 +321,13 @@ fn set_liquid_visible(e: &Entry, on: bool) -> Result<()> {
     if !e.liquid_built {
         return Ok(());
     }
+    // O Dock inferior desenha a luz na camada dos ícones, inclusive no fosco e na foto.
+    let luz = on && !e.dock_inferior && e.pieces.is_empty();
     if let Some(s) = &e.sheen {
-        s.SetIsVisible(on)?;
+        s.SetIsVisible(luz)?;
     }
     if let Some(r) = &e.rim {
-        r.SetIsVisible(on)?;
+        r.SetIsVisible(luz)?;
     }
     e.blur.SetClip(None::<&CompositionClip>)?;
     if let (Some(b), Some(h)) = (&e.base_brush, &e.host_brush) {
@@ -394,7 +397,7 @@ fn apply(e: &mut Entry) -> Result<()> {
     let mut t = adjust_tint(e.tint_in);
     // vidro pela GPU no claro (Nítido): o material do shader já é o do Dock da Apple; a tinta cinza por cima virava um
     // véu leitoso (medido contra um print do macOS 26 no mesmo papel). Fica só um resto dela
-    if s.gpu && s.real && !dark && !s.tinted && rg::active() {
+    if !e.dock_inferior && s.gpu && s.real && !dark && !s.tinted && rg::active() {
         t.a *= rg::gpu::tinta_claro();
     }
     e.tint_brush.SetColor(ucol(t.r, t.g, t.b, t.a))?;
@@ -414,15 +417,12 @@ fn apply(e: &mut Entry) -> Result<()> {
     set_liquid_visible(e, true)?;
     // vidro real (captura + refração) quando ligado; senão fica o fosco do make_frost
     rg::use_(e, s.real);
+    if e.dock_inferior {
+        return Ok(());
+    }
     if !e.pieces.is_empty() {
         // várias peças: a tinta e o contorno são de cada peça (desenhados por quem pediu)
         e.tint_brush.SetColor(ucol(0.0, 0.0, 0.0, 0.0))?;
-        if let Some(x) = &e.sheen {
-            x.SetIsVisible(false)?;
-        }
-        if let Some(x) = &e.rim {
-            x.SetIsVisible(false)?;
-        }
         e.geo.SetCornerRadius(v2(0.0, 0.0))?;
         // uma peça só do tamanho da janela (alertas, progresso): o fosco ganha os cantos e a tinta da peça
         if !e.real && e.pieces.len() == 1 && !e.pieces[0].goo {
@@ -707,6 +707,7 @@ pub fn attach(h: HWND) -> bool {
             h: 0.0,
             radius: 0.0,
             tint_in: col(0.0, 0.0, 0.0, 0.0),
+            dock_inferior: false,
             has_set: false,
             pieces: Vec::new(),
             pecas_fosco: Vec::new(),
@@ -869,8 +870,11 @@ pub fn fade_out_anim(h: HWND, ms_: i32) {
 }
 /// px
 pub fn set(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor) {
+    set_backdrop(h, w, hgt, radius, tint, false);
+}
+pub fn set_backdrop(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor, dock_inferior: bool) {
     let Some(e) = entry(h) else { return };
-    let same_tint = e.tint_in.r == tint.r && e.tint_in.g == tint.g && e.tint_in.b == tint.b && e.tint_in.a == tint.a;
+    let same_tint = e.dock_inferior == dock_inferior && e.tint_in.r == tint.r && e.tint_in.g == tint.g && e.tint_in.b == tint.b && e.tint_in.a == tint.a;
     if e.has_set && e.w == w && e.h == hgt && e.radius == radius && same_tint {
         // vidro real: redesenha sempre com o fundo atual (o seletor do Alt+Tab reabre no mesmo lugar)
         if e.real {
@@ -884,6 +888,7 @@ pub fn set(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor) {
     e.h = hgt;
     e.radius = radius;
     e.tint_in = tint;
+    e.dock_inferior = dock_inferior;
     e.has_set = true;
     if size_only && !liquid() {
         let _ = e.geo.SetSize(v2(w, hgt)); // caminho rápido (Dock ampliando, Spotlight animando)
@@ -959,6 +964,7 @@ pub fn capture_visible(_show: bool) {}
 static FOTO_FUNDO: Global<Option<ID2D1Image>> = Global::new(None);
 /// o papel de parede da foto (desfocado e saturado como o fosco do vidro), na escala da tela da foto
 pub fn foto_fundo(dc: &ID2D1DeviceContext, papel: &ID2D1Bitmap) {
+    rg::foto_fundo(dc, papel);
     unsafe {
         let r = (|| -> Result<ID2D1Image> {
             let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
@@ -975,6 +981,9 @@ pub fn foto_fundo(dc: &ID2D1DeviceContext, papel: &ID2D1Bitmap) {
 }
 /// desenha o vidro de uma peça (coordenadas DIP da janela, com a transformação já posta pelo ui::gpu_begin)
 pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor) {
+    foto_backdrop(dc, r, radius, tint, false);
+}
+pub unsafe fn foto_backdrop(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor, dock_inferior: bool) {
     let Some(img) = FOTO_FUNDO.get().clone() else {
         fill_tint(dc, r, radius, tint);
         return;
@@ -984,8 +993,11 @@ pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: C
     if let Ok(g) = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(r, radius, radius)) {
         let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(g.into())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
         dc.PushLayer(&lp, None);
+        drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
         dc.SetTransform(&mat::ident()); // o fundo está em px da tela da foto
-        dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        if !(dock_inferior && current().real && rg::foto_dock(dc, r, radius)) {
+            dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        }
         dc.SetTransform(&t);
         dc.PopLayer();
     }
