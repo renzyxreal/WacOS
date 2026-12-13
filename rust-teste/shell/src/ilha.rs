@@ -9284,6 +9284,8 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 // ---- o painel: chat, memória, timer, copiados, Meu PC, Início, edição do campo e molas
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
+#[path = "ilha_vorssaint/mod.rs"]
+mod vorssaint;
 
 #[cfg(test)]
 mod tests {
