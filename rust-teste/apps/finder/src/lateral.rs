@@ -41,6 +41,20 @@ const DEFS: [(&GUID, &str, u16); 8] = [
     (&FOLDERID_Music, "Músicas", 0xE8D6),
     (&FOLDERID_Videos, "Vídeos", 0xE714),
 ];
+/// Pastas comuns de desenvolvimento no perfil do usuário (ganham ícone `</>` nos Favoritos e em Ctrl+,).
+pub fn dev_folders() -> Vec<(String, u16)> {
+    let home = known_folder(&FOLDERID_Profile);
+    if home.is_empty() {
+        return Vec::new();
+    }
+    ["Projects", "Developer", "Code", "repos"]
+        .iter()
+        .map(|name| format!("{home}\\{name}"))
+        .filter(|p| is_dir(p))
+        .map(|p| (p, 0xE943u16))
+        .collect()
+}
+
 pub fn load_favorites() {
     if s().favs_loaded {
         return;
@@ -65,6 +79,12 @@ pub fn load_favorites() {
     let home = known_folder(&FOLDERID_Profile);
     if !home.is_empty() {
         s().favs.push(Fav { label: file_name(&home), path: home, glyph: 0xE80F });
+    }
+    // Pastas de código existentes (ex.: ~/Projects) entram logo abaixo da pasta do usuário
+    for (p, glyph) in dev_folders() {
+        if !s().favs.iter().any(|v| same_path(&v.path, &p)) {
+            s().favs.push(Fav { label: file_name(&p), path: p, glyph });
+        }
     }
 }
 fn side(label: &str, path: &str, glyph: u16, header: bool) -> SideEntry {
@@ -207,6 +227,9 @@ pub fn build_sidebar() {
             s().emblems.push((p, g));
         }
     }
+    for (p, g) in dev_folders() {
+        s().emblems.push((p, g));
+    }
     let favs = |out: &mut Vec<SideEntry>| {
         out.push(side(&tr("Favoritos"), "", 0, true));
         for (i, f) in s().favs.iter().enumerate() {
@@ -323,7 +346,15 @@ pub fn move_favorite(from: i32, mut to: i32) {
     save_favorites();
     build_sidebar();
 }
-/// Ajustes do Finder (Ctrl+,; issue #60): o que aparece na barra lateral, e as duas opções globais de visualização
+pub fn is_favorite(path: &str) -> bool {
+    s().favs.iter().any(|f| same_path(&f.path, path))
+}
+pub fn remove_favorite_path(path: &str) {
+    if let Some(i) = s().favs.iter().position(|f| same_path(&f.path, path)) {
+        remove_favorite(i as i32);
+    }
+}
+/// Ajustes do Finder (Ctrl+,; issue #60): o que aparece na barra lateral, fundo escuro e opções de visualização
 pub fn finder_settings() {
     let mut defs: Vec<(&GUID, Option<&str>, u16)> = DEFS.iter().map(|(g, l, i)| (*g, Some(*l), *i)).collect();
     defs.push((&FOLDERID_Profile, None, 0xE80F));
@@ -339,6 +370,16 @@ pub fn finder_settings() {
         let on = s().favs.iter().any(|f| f.path.eq_ignore_ascii_case(&paths[i]));
         items.push(Item::new(label, 1 + i as i32).icon(defs[i].2).checked(on));
     }
+    let devs = dev_folders();
+    for (i, (dp, dg)) in devs.iter().enumerate() {
+        let on = is_favorite(dp);
+        items.push(Item::new(file_name(dp), 20 + i as i32).icon(*dg).checked(on));
+    }
+    let cur_folder = s().folder.clone();
+    if !cur_folder.is_empty() && is_dir(&cur_folder) && !is_favorite(&cur_folder) {
+        items.push(Item::sep());
+        items.push(Item::new(tr("Adicionar Pasta Atual aos Favoritos"), 35).icon(0xE734));
+    }
     items.push(Item::sep());
     let cl = known_folder(&FOLDERID_SkyDrive);
     if !cl.is_empty() && std::path::Path::new(&cl).exists() {
@@ -346,6 +387,13 @@ pub fn finder_settings() {
     }
     items.push(Item::new(tr("Locais"), 41).checked(s().side_drives).icon(0xEDA2));
     items.push(Item::new(tr("Etiquetas"), 42).checked(s().side_tags).icon(0xE8EC));
+    items.push(Item::sep());
+    let cur_ds = crate::dark_surface();
+    let mut ds_sub = Item::new(tr("Fundo escuro do Finder"), 0).icon(0xE790);
+    for (idx, lbl) in ["Padrão", "Escuro Profundo", "Meia-noite", "Preto Puro (OLED)"].iter().enumerate() {
+        ds_sub.sub.push(Item::new(tr(lbl), 60 + idx as i32).checked(cur_ds == idx as u8));
+    }
+    items.push(ds_sub);
     items.push(Item::sep());
     items.push(Item::new(tr("Mostrar Arquivos Ocultos"), 50).checked(s().show_hidden).shortcut("Ctrl+Shift+."));
     items.push(Item::new(tr("Mostrar Barra de Caminho"), 51).checked(s().path_bar).shortcut("Ctrl+Alt+P"));
@@ -377,6 +425,15 @@ pub fn finder_settings() {
         }
         save_favorites();
         build_sidebar();
+    } else if id >= 20 && ((id - 20) as usize) < devs.len() {
+        let (ref dp, _) = devs[(id - 20) as usize];
+        if is_favorite(dp) {
+            remove_favorite_path(dp);
+        } else {
+            add_favorite(dp, s().favs.len() as i32);
+        }
+    } else if id == 35 {
+        add_favorite(&cur_folder, s().favs.len() as i32);
     } else if (40..=42).contains(&id) {
         let v = match id {
             40 => &mut s().side_cloud,
@@ -386,6 +443,20 @@ pub fn finder_settings() {
         *v = !*v;
         crate::opcoes::save_options();
         build_sidebar();
+    } else if (60..=63).contains(&id) {
+        let val = match id - 60 {
+            1 => "escuro",
+            2 => "meianoite",
+            3 => "oled",
+            _ => "padrao",
+        };
+        if let Some(cfg_path) = comum::ajustes::caminho_padrao() {
+            let _ = comum::ajustes::atualizar(&cfg_path, |m| {
+                m.insert("finder_escuro".into(), val.into());
+            });
+            crate::reload_tema();
+            comum::tema::avisar();
+        }
     } else if id == 50 {
         toggle_show_hidden(true);
     } else if id == 51 {
