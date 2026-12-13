@@ -341,6 +341,14 @@ pub fn make_body_formats() {
 }
 // ---------------------------------------------------------------------------
 // tema da janela
+fn sync_tahoe_sidebar_tint(h: HWND) {
+    let reduce = reduzir_transparencia();
+    comum::tahoe::size(h, s().dark, reduce);
+    if let Some(tint) = tahoe_sidebar_glass_tint(s().dark, dark_surface(), reduce) {
+        comum::tahoe::set_tint(h, tint);
+    }
+}
+
 fn apply_window_theme() {
     let tahoe = s().tahoe;
     if s().tahoe_lay != tahoe {
@@ -385,7 +393,7 @@ fn apply_window_theme() {
         if tahoe && com_gfx {
             // Tahoe: cantos de 26 pt com o vidro da Composição e sombra arredondada
             comum::tahoe::frame(h, true);
-            comum::tahoe::size(h, s().dark, reduzir_transparencia());
+            sync_tahoe_sidebar_tint(h);
             if let Some(sh) = SOMBRA.get().as_mut() {
                 sh.set_radius(comum::tahoe::window_r(golden()));
             }
@@ -472,7 +480,7 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) {
     if golden() {
         pal.bar = pal.content;
         comum::tahoe::set_panel(hw, rf(0.0, 0.0, 0.0, 0.0), 0.0);
-        b.SetColor(&if dark { rgb(43, 41, 40, 1.0) } else { rgb(237, 237, 236, 1.0) });
+        b.SetColor(&golden_sidebar_color(dark, dark_surface()));
         rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
         b.SetColor(&pal.content);
         rt.FillRectangle(&rf(sw, 0.0, w_, h), &b);
@@ -494,9 +502,9 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) {
         }
         let side_tint = if dark {
             match dark_surface() {
-                1 => col(0.03, 0.03, 0.04, 0.44),
-                2 => col(0.02, 0.03, 0.06, 0.48),
-                3 => col(0.008, 0.008, 0.012, 0.56),
+                1 => col(0.02, 0.02, 0.03, 0.22),
+                2 => col(0.015, 0.025, 0.055, 0.26),
+                3 => col(0.006, 0.006, 0.010, 0.34),
                 _ => col(0.0, 0.0, 0.0, 0.10),
             }
         } else {
@@ -510,7 +518,7 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) {
         if w10 {
             // Windows 10: sem o quadro do DWM não há acrílico atrás da lateral translúcida; o fundo chapado do desenho
             // sem a Composição por baixo
-            b.SetColor(&if dark { col(0.16, 0.16, 0.17, 1.0) } else { app2d::tinted(col(0.925, 0.925, 0.93, 1.0)) });
+            b.SetColor(&sequoia_sidebar_base(dark, dark_surface()));
             rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
         }
         b.SetColor(&pal.side);
@@ -544,6 +552,10 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) {
         b.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.6) } else { col(0.55, 0.58, 0.62, 1.0) });
         rt.DrawLine(pt(sw + 0.5, s().lay.toolbar_h), pt(sw + 0.5, h), &b, 1.0, None);
     } else if golden() {
+        if dark && dark_surface() > 0 {
+            b.SetColor(&pal.line);
+            rt.DrawLine(pt(sw + 0.5, 0.0), pt(sw + 0.5, h), &b, 1.0, None);
+        }
     } else if tahoe {
         comum::tahoe::panel(&rt, &b, side_panel_rect(), side_panel_r(), dark);
     } else {
@@ -632,7 +644,7 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
     rt.Clear(Some(&pal.content));
     if golden() {
         pal.bar = pal.content;
-        b.SetColor(&if dark { rgb(43, 41, 40, 1.0) } else { rgb(237, 237, 236, 1.0) });
+        b.SetColor(&golden_sidebar_color(dark, dark_surface()));
         rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
     } else if s().tahoe {
         // Tahoe: a janela na cor do conteúdo, com a barra lateral num painel flutuante (vidro sem desfoque aqui)
@@ -641,9 +653,9 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
         let a = if dark { 0.74 } else { 0.71 };
         let side_fill = if dark {
             match dark_surface() {
-                1 => col(0.092, 0.094, 0.106, 0.88),
-                2 => col(0.068, 0.080, 0.116, 0.88),
-                3 => col(0.038, 0.038, 0.045, 0.92),
+                1 => col(0.088, 0.088, 0.098, 0.92),
+                2 => col(0.062, 0.072, 0.106, 0.92),
+                3 => col(0.032, 0.032, 0.038, 0.95),
                 _ => col(0.176, 0.176, 0.185, a),
             }
         } else {
@@ -652,7 +664,7 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
         fill_rr(rt, &b, panel, side_panel_r(), side_fill);
         fill_rr(rt, &b, panel, side_panel_r(), if dark { col(0.0, 0.0, 0.0, 0.10) } else { col(1.0, 1.0, 1.0, 0.18) });
     } else {
-        b.SetColor(&if leo { pal.side } else if dark { col(0.16, 0.16, 0.17, 1.0) } else { app2d::tinted(col(0.925, 0.925, 0.93, 1.0)) });
+        b.SetColor(&if leo { pal.side } else { sequoia_sidebar_base(dark, dark_surface()) });
         rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
         if !leo {
             b.SetColor(&pal.side);
@@ -681,6 +693,10 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
         b.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.6) } else { col(0.55, 0.58, 0.62, 1.0) });
         rt.DrawLine(pt(sw + 0.5, s().lay.toolbar_h), pt(sw + 0.5, h), &b, 1.0, None);
     } else if golden() {
+        if dark && dark_surface() > 0 {
+            b.SetColor(&pal.line);
+            rt.DrawLine(pt(sw + 0.5, 0.0), pt(sw + 0.5, h), &b, 1.0, None);
+        }
     } else if s().tahoe {
         stroke_rr(rt, &b, inflate(side_panel_rect(), -0.5), side_panel_r() - 0.5, if dark { col(1.0, 1.0, 1.0, 0.12) } else { col(1.0, 1.0, 1.0, 0.7) }, 1.0);
     } else {
@@ -1346,7 +1362,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 if let Some(g) = GFX.get().as_mut() {
                     g.resize(loword(l.0 as usize), hiword(l.0 as usize));
                     if s().tahoe {
-                        comum::tahoe::size(h, s().dark, reduzir_transparencia());
+                        sync_tahoe_sidebar_tint(h);
                     }
                 }
                 if let Some(rt) = &s().rt {

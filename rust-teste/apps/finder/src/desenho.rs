@@ -39,7 +39,7 @@ fn colors_base() -> Palette {
         return match crate::dark_surface() {
             // Deep Dark (grafite profundo para power users)
             1 => Palette {
-                side: c(0.0, 0.0, 0.0, 0.42),
+                side: c(0.03, 0.03, 0.04, 0.62),
                 content: c(0.068, 0.068, 0.078, 1.0),
                 text: c(0.96, 0.96, 0.98, 1.0),
                 text2: c(1.0, 1.0, 1.0, 0.54),
@@ -53,7 +53,7 @@ fn colors_base() -> Palette {
             },
             // Midnight (ardósia escura azulada estilo editor dev)
             2 => Palette {
-                side: c(0.02, 0.03, 0.06, 0.48),
+                side: c(0.02, 0.03, 0.06, 0.68),
                 content: c(0.047, 0.055, 0.082, 1.0),
                 text: c(0.95, 0.96, 0.99, 1.0),
                 text2: c(0.76, 0.82, 0.94, 0.56),
@@ -67,7 +67,7 @@ fn colors_base() -> Palette {
             },
             // Pitch Black (OLED)
             3 => Palette {
-                side: c(0.0, 0.0, 0.0, 0.56),
+                side: c(0.006, 0.006, 0.008, 0.84),
                 content: c(0.016, 0.016, 0.020, 1.0),
                 text: c(0.97, 0.97, 0.98, 1.0),
                 text2: c(1.0, 1.0, 1.0, 0.58),
@@ -99,6 +99,42 @@ pub fn colors() -> Palette {
         p.side = leopard::sidebar(s().win_active, s().dark); // Leopard: barra lateral azul-acinzentada, opaca
     }
     p
+}
+/// Cor da barra lateral no modo Golden Gate acompanhando o preset de superfície escura do Finder.
+pub fn golden_sidebar_color(dark: bool, ds: u8) -> Cor {
+    if !dark {
+        return rgb(237, 237, 236, 1.0);
+    }
+    match ds {
+        1 => col(0.088, 0.088, 0.098, 1.0), // Escuro Profundo
+        2 => col(0.062, 0.072, 0.106, 1.0), // Meia-noite
+        3 => col(0.032, 0.032, 0.038, 1.0), // Preto Puro (OLED)
+        _ => rgb(43, 41, 40, 1.0),          // Padrão Golden Gate
+    }
+}
+/// Tinta do vidro acrílico da barra lateral no modo Tahoe quando há superfície escura personalizada.
+pub fn tahoe_sidebar_glass_tint(dark: bool, ds: u8, reduce: bool) -> Option<Cor> {
+    if !dark || ds == 0 {
+        return None;
+    }
+    let a = if reduce { 0.97 } else { 0.84 };
+    Some(match ds {
+        1 => col(0.072, 0.074, 0.086, a),
+        2 => col(0.048, 0.058, 0.092, a),
+        _ => col(0.018, 0.018, 0.024, if reduce { 0.98 } else { 0.90 }),
+    })
+}
+/// Base opaca da barra lateral no Sequoia (fallback / Windows 10) para superfícies escuras.
+pub fn sequoia_sidebar_base(dark: bool, ds: u8) -> Cor {
+    if !dark {
+        return app2d::tinted(col(0.925, 0.925, 0.93, 1.0));
+    }
+    match ds {
+        1 => col(0.088, 0.088, 0.098, 1.0),
+        2 => col(0.062, 0.072, 0.106, 1.0),
+        3 => col(0.032, 0.032, 0.038, 1.0),
+        _ => col(0.16, 0.16, 0.17, 1.0),
+    }
 }
 pub fn round_stroke() -> Option<ID2D1StrokeStyle> {
     static R: Global<Option<ID2D1StrokeStyle>> = Global::new(None);
@@ -1512,5 +1548,19 @@ mod testes_nome {
     fn espaco_minusculo_nao_quebra() {
         assert_eq!(middle_trim("abcdefghij.txt", 3.0, w), "\u{2026}");
         assert!(w(&middle_trim("abcdefghij.txt", 30.0, w)) <= 30.0);
+    }
+
+    #[test]
+    fn dark_surface_presets_darken_sidebar_across_themes() {
+        let def_g = super::golden_sidebar_color(true, 0);
+        let deep_g = super::golden_sidebar_color(true, 1);
+        let mid_g = super::golden_sidebar_color(true, 2);
+        let oled_g = super::golden_sidebar_color(true, 3);
+        assert!(oled_g.r < deep_g.r && deep_g.r < def_g.r);
+        assert!(mid_g.b > mid_g.r);
+
+        assert!(super::tahoe_sidebar_glass_tint(true, 0, false).is_none());
+        let oled_t = super::tahoe_sidebar_glass_tint(true, 3, false).expect("oled tint");
+        assert!(oled_t.r < 0.03 && oled_t.a >= 0.88);
     }
 }

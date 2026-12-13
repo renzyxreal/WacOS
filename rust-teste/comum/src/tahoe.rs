@@ -422,6 +422,11 @@ pub fn size(h: HWND, dark: bool, reduce: bool) {
     };
     let _ = w.tint.SetColor(ucol(if dark { col(0.176, 0.176, 0.185, a) } else { col(0.95, 0.95, 0.955, a) }));
 }
+/// Permite sobrescrever a cor de tinta do vidro da barra lateral (ex.: superfícies escuras do Finder).
+pub fn set_tint(h: HWND, cor: Cor) {
+    let Some(w) = est().wins.get(&(h.0 as isize)) else { return };
+    let _ = w.tint.SetColor(ucol(cor));
+}
 /// Recorte do vidro = o painel flutuante da barra lateral (DIPs). Fora dele a janela é só o desenho D2D.
 pub fn set_panel(h: HWND, r: RectF, radius: f32) {
     let Some(w) = est().wins.get(&(h.0 as isize)) else { return };
