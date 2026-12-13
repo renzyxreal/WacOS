@@ -279,26 +279,59 @@ pub fn step_frame(dt_ms: f32) -> bool {
     }
 
     let (w_dur, w_b) = if reduce {
-        (0.16, 0.0)
+        (0.15, 0.0)
     } else if vs.spr_w.t > vs.spr_w.x {
-        (0.44, 0.25)
+        (0.42, 0.20)
     } else {
-        (0.30, 0.0)
+        (0.28, 0.04)
     };
     let (h_dur, h_b) = if reduce {
-        (0.16, 0.0)
+        (0.15, 0.0)
     } else if vs.spr_h.t > vs.spr_h.x {
-        (0.38, 0.22)
+        (0.38, 0.18)
     } else {
-        (0.26, 0.0)
+        (0.26, 0.03)
     };
 
     let mut moving = false;
     moving |= vs.spr_w.step(dt_ms, w_dur, w_b, 0.05);
     moving |= vs.spr_h.step(dt_ms, h_dur, h_b, 0.05);
     moving |= vs.spr_a.step(dt_ms, 0.22, 0.0, 0.004);
-    moving |= vs.spr_circles.step(dt_ms, if vs.spr_circles.t > 0.5 { 0.38 } else { 0.16 }, if vs.spr_circles.t > 0.5 { 0.12 } else { 0.0 }, 0.004);
-    moving |= now - vs.open_at < 460.0;
+    moving |= vs.spr_circles.step(dt_ms, if vs.spr_circles.t > 0.5 { 0.36 } else { 0.18 }, if vs.spr_circles.t > 0.5 { 0.16 } else { 0.0 }, 0.004);
+
+    // Easing exponencial independente da taxa de atualização (60/120/144/240 Hz) para hover e campo de busca
+    let dt_s = (dt_ms / 1000.0).clamp(0.001, 0.05);
+    let ease_to = |cur: &mut f32, target: f32, tau: f32| -> bool {
+        if reduce {
+            let changed = (*cur - target).abs() > 0.001;
+            *cur = target;
+            return changed;
+        }
+        let k = 1.0 - (-dt_s / tau).exp();
+        let next = *cur + (target - *cur) * k;
+        if (target - next).abs() < 0.003 {
+            let changed = (*cur - target).abs() > 0.001;
+            *cur = target;
+            changed
+        } else {
+            *cur = next;
+            true
+        }
+    };
+    for i in 0..5 {
+        let tgt = if vs.open && vs.hover_hit == VorsHitId::QuickCircle && vs.hover_arg == i as i32 { 1.0 } else { 0.0 };
+        moving |= ease_to(&mut vs.circle_hover[i], tgt, 0.065);
+    }
+    let search_exp = vs.showing_sections
+        && (vs.section_search_focused
+            || !vs.section_query.is_empty()
+            || vs.hover_hit == VorsHitId::GallerySearch
+            || vs.hover_hit == VorsHitId::GallerySearchClear);
+    moving |= ease_to(&mut vs.spr_search, if search_exp { 1.0 } else { 0.0 }, 0.075);
+    let tile_hov = vs.showing_sections && vs.hover_hit == VorsHitId::GalleryTile;
+    moving |= ease_to(&mut vs.hover_tile_ease, if tile_hov { 1.0 } else { 0.0 }, 0.055);
+
+    moving |= now - vs.open_at < 460.0 || now - vs.page_at < 260.0;
 
     if !moving && !want_visible() && st.shown {
         unsafe {
@@ -877,9 +910,22 @@ pub unsafe fn proc_msg(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> Option<LRESULT
             let ht = input::hit_at(vs, p);
             let (id, arg) = ht.map(|x| (x.id, x.arg)).unwrap_or((VorsHitId::None, -1));
             if id != vs.hover_hit || arg != vs.hover_arg {
+                let anim_hover = matches!(
+                    (vs.hover_hit, id),
+                    (VorsHitId::QuickCircle, _)
+                        | (_, VorsHitId::QuickCircle)
+                        | (VorsHitId::GalleryTile, _)
+                        | (_, VorsHitId::GalleryTile)
+                        | (VorsHitId::GallerySearch, _)
+                        | (_, VorsHitId::GallerySearch)
+                        | (VorsHitId::GallerySearchClear, _)
+                        | (_, VorsHitId::GallerySearchClear)
+                );
                 vs.hover_hit = id;
                 vs.hover_arg = arg;
-                if !st.running {
+                if anim_hover {
+                    super::start_frames();
+                } else if !st.running {
                     super::paint();
                 }
             }

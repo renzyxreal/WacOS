@@ -135,6 +135,7 @@ pub fn show_context_menu(vs: &mut VorsState, hwnd: HWND, screen_pt: POINT) -> bo
         1 => {
             vs.showing_sections = !vs.showing_sections;
             vs.section_query.clear();
+            vs.page_at = anim::now();
             if vs.showing_sections {
                 super::stop_live_capture();
             }
@@ -209,6 +210,7 @@ pub fn handle_keydown(vs: &mut VorsState, hwnd: HWND, vk: u32, clips: &[String])
         vs.section_query.clear();
         vs.section_row = 0;
         vs.keyboard_focus = true;
+        vs.page_at = anim::now();
         if vs.showing_sections {
             super::stop_live_capture();
         }
@@ -607,6 +609,7 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             vs.showing_sections = !vs.showing_sections;
             vs.section_query.clear();
             vs.section_row = 0;
+            vs.page_at = now;
             if vs.showing_sections {
                 super::stop_live_capture();
             }
@@ -618,6 +621,7 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             0 => {
                 vs.showing_sections = !vs.showing_sections;
                 vs.section_query.clear();
+                vs.page_at = now;
                 if vs.showing_sections {
                     super::stop_live_capture();
                 }
@@ -839,8 +843,14 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
             super::super::shelf_save();
         }
         // Sistema
-        VorsHitId::SysCard => vs.sys_detail = Some(h.arg as usize),
-        VorsHitId::SysBack => vs.sys_detail = None,
+        VorsHitId::SysCard => {
+            vs.sys_detail = Some(h.arg as usize);
+            vs.page_at = now;
+        }
+        VorsHitId::SysBack => {
+            vs.sys_detail = None;
+            vs.page_at = now;
+        }
         // Ferramentas
         VorsHitId::ToolTile => run_tool_action(vs, hwnd, h.arg),
         VorsHitId::ToolConfirmTrash => {
@@ -1011,6 +1021,7 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
         VorsHitId::AgentViewToggle => {
             vs.agent_view_codexbar = h.arg != 0;
             vs.agent_cb_scroll = 0.0;
+            vs.page_at = now;
             super::sync_targets(false);
         }
         VorsHitId::AgentOpenT3 => {

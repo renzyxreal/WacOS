@@ -16,6 +16,19 @@ use super::layout::*;
 use super::model::*;
 use super::pages;
 
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+#[inline]
+fn ease_out_quart(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    let u2 = u * u;
+    1.0 - u2 * u2
+}
+
 /// Retângulo atual da superfície animada centrado em `wmax`.
 pub fn surface_rect(vs: &VorsState, wmax_pt: f32) -> RectF {
     let w = vs.spr_w.x.max(20.0);
@@ -60,15 +73,26 @@ pub unsafe fn paint_vorssaint(
         return;
     }
 
-    // 1. Círculos rápidos flutuantes (desenhados fora da máscara principal)
+    // 1. Círculos rápidos flutuantes (com entrada escalonada suave e hover com easing tátil)
     let circles_p = vs.spr_circles.x.clamp(0.0, 1.0);
     if vs.cfg.circulos && circles_p > 0.02 && vs.open {
         let specs = quick_circles(surf, vs.cfg.silhueta, bar_pt, vs.showing_sections, circles_p);
         for c in specs {
             let cx = (c.rect.left + c.rect.right) * 0.5;
             let cy = (c.rect.top + c.rect.bottom) * 0.5;
-            let rad = CIRCLE_D * 0.5 * (0.4 + 0.6 * circles_p);
+            let cp = if vs.foto_mode.is_some() {
+                circles_p
+            } else {
+                ease_out_cubic(((circles_p * 1.18) - c.id as f32 * 0.04).clamp(0.0, 1.0))
+            };
             let hovered = vs.hover_hit == VorsHitId::QuickCircle && vs.hover_arg == c.id;
+            let hv = if vs.foto_mode.is_some() {
+                if hovered { 1.0 } else { 0.0 }
+            } else {
+                vs.circle_hover.get(c.id as usize).copied().unwrap_or(0.0)
+            };
+            let scale_hov = 1.0 + 0.065 * ease_out_cubic(hv);
+            let rad = CIRCLE_D * 0.5 * (0.45 + 0.55 * cp) * scale_hov;
             let selected = match c.id {
                 0 => vs.showing_sections,
                 1 => (!vs.showing_sections && vs.active_module == VorsModule::Timer) || vs.timer.active(),
@@ -76,33 +100,32 @@ pub unsafe fn paint_vorssaint(
                 4 => !vs.showing_sections && vs.active_module == VorsModule::Music,
                 _ => false,
             };
-            br.SetColor(&fade(C_BG, alpha * circles_p));
+            br.SetColor(&fade(C_BG, alpha * cp));
             dc.FillEllipse(&ell(pt(cx, cy), rad, rad), &br);
-            if hovered {
+            if hv > 0.005 {
                 // Multiplica o alfa (fade) em vez de substituir — evita o círculo ficar branco opaco no hover!
-                br.SetColor(&fade(col(1.0, 1.0, 1.0, 0.14), alpha * circles_p));
+                br.SetColor(&fade(col(1.0, 1.0, 1.0, 0.14 * hv), alpha * cp));
                 dc.FillEllipse(&ell(pt(cx, cy), rad, rad), &br);
             }
             let stroke_a = if selected || vs.cfg.alto_contraste {
                 0.60
-            } else if hovered {
-                0.34
             } else {
-                0.16
+                0.16 + 0.20 * hv
             };
-            br.SetColor(&col(1.0, 1.0, 1.0, stroke_a * alpha * circles_p));
+            br.SetColor(&col(1.0, 1.0, 1.0, stroke_a * alpha * cp));
             dc.DrawEllipse(&ell(pt(cx, cy), rad - 0.5, rad - 0.5), &br, 0.85, None);
             let ic_tint = match c.id {
                 1 if vs.timer.active() => C_ORANGE,
                 4 if media_playing => C_PINK,
                 _ => C_WHITE,
             };
+            let ic_sz = 17.0 * (0.45 + 0.55 * cp) * (1.0 + 0.045 * hv);
             draw_icon(
                 dc,
                 &br,
                 c.symbol,
-                box_around(cx, cy, 17.0 * (0.4 + 0.6 * circles_p), 17.0 * (0.4 + 0.6 * circles_p)),
-                fade(ic_tint, alpha * circles_p),
+                box_around(cx, cy, ic_sz, ic_sz),
+                fade(ic_tint, alpha * cp),
             );
             if circles_p > 0.70 {
                 vs.hits.push(VorsHit { id: VorsHitId::QuickCircle, r: c.rect, arg: c.id });
@@ -137,15 +160,55 @@ pub unsafe fn paint_vorssaint(
     }
 
     if vs.open {
-        // Animação de revelação da página ao abrir (escala 0.86 -> 1.0 a partir do topo central)
+        // Animação de revelação da página ao abrir (ease-out quart: escala 0.90 -> 1.0 + slide -6pt + fade)
         let mut prev_xf = Default::default();
         dc.GetTransform(&mut prev_xf);
-        let dt_open = ((now_ms - vs.open_at) / 450.0).clamp(0.0, 1.0) as f32;
-        if vs.foto_mode.is_none() && !anim::reduce_motion() && dt_open < 1.0 {
-            let ease = 1.0 - (1.0 - dt_open).powi(3);
-            let sc = 0.88 + 0.12 * ease;
+        let dt_open = ((now_ms - vs.open_at) / 420.0).clamp(0.0, 1.0) as f32;
+        let dt_page = ((now_ms - vs.page_at) / 220.0).clamp(0.0, 1.0) as f32;
+        let animating_open = vs.foto_mode.is_none() && !anim::reduce_motion() && dt_open < 1.0;
+        let animating_page = vs.foto_mode.is_none() && !anim::reduce_motion() && !animating_open && dt_page < 1.0;
+        let mut pushed_fade = false;
+        if animating_open {
+            let ease = ease_out_quart(dt_open);
+            let sc = 0.90 + 0.10 * ease;
+            let dy = -6.0 * (1.0 - ease);
             let cx = (surf.left + surf.right) * 0.5;
-            dc.SetTransform(&mat::mul(&mat::scale(sc, sc, cx, surf.top), &prev_xf));
+            let xf = mat::mul(&mat::scale(sc, sc, cx, surf.top), &mat::trans(0.0, dy));
+            dc.SetTransform(&mat::mul(&xf, &prev_xf));
+            let fade_a = ease_out_cubic((dt_open * 2.2).clamp(0.0, 1.0));
+            if fade_a < 0.995 {
+                let flp = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: surf,
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: mat::ident(),
+                    opacity: fade_a,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                dc.PushLayer(&flp, None);
+                pushed_fade = true;
+            }
+        } else if animating_page {
+            let ease = ease_out_cubic(dt_page);
+            let sc = 0.975 + 0.025 * ease;
+            let dy = 7.0 * (1.0 - ease);
+            let cx = (surf.left + surf.right) * 0.5;
+            let cy = (surf.top + surf.bottom) * 0.5;
+            let xf = mat::mul(&mat::scale(sc, sc, cx, cy), &mat::trans(0.0, dy));
+            dc.SetTransform(&mat::mul(&xf, &prev_xf));
+            let fade_a = 0.25 + 0.75 * ease;
+            let flp = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: surf,
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: mat::ident(),
+                opacity: fade_a,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&flp, None);
+            pushed_fade = true;
         }
 
         draw_open(
@@ -174,6 +237,9 @@ pub unsafe fn paint_vorssaint(
             net_hist,
         );
 
+        if pushed_fade {
+            dc.PopLayer();
+        }
         dc.SetTransform(&prev_xf);
     } else {
         activities::draw_closed(
@@ -326,27 +392,34 @@ unsafe fn draw_open(
     }
 }
 
-/// Busca desdobrável na banda superior da Galeria de Seções.
+/// Busca desdobrável na banda superior da Galeria de Seções (com easing suave na abertura).
 unsafe fn draw_sections_band(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, vs: &mut VorsState, band: RectF) {
     let expanded = vs.section_search_focused || !vs.section_query.is_empty() || vs.hover_hit == VorsHitId::GallerySearch || vs.hover_hit == VorsHitId::GallerySearchClear;
-    let w_field = if expanded { (band.right - band.left).min(176.0) } else { 28.0 };
+    let exp_p = if vs.foto_mode.is_some() {
+        if expanded { 1.0 } else { 0.0 }
+    } else {
+        ease_out_cubic(vs.spr_search)
+    };
+    let target_w = (band.right - band.left).min(176.0);
+    let w_field = 28.0 + (target_w - 28.0) * exp_p;
     let sr = rf(band.left, band.top + 4.0, band.left + w_field, band.top + 32.0);
-    if expanded {
-        fill_squircle(dc, br, sr, 9.0, col(1.0, 1.0, 1.0, 0.07));
+    if exp_p > 0.02 {
+        fill_squircle(dc, br, sr, 9.0, col(1.0, 1.0, 1.0, 0.07 * exp_p));
     }
     let cy = (sr.top + sr.bottom) * 0.5;
     draw_icon(dc, br, "magnifyingglass", box_around(sr.left + 13.0, cy, 12.5, 12.5), if expanded { C_WHITE } else { C_ICON_DIM });
     // Registra o pai (GallerySearch) ANTES do filho (GallerySearchClear) para o botão X receber o clique!
     vs.hits.push(VorsHit { id: VorsHitId::GallerySearch, r: sr, arg: 0 });
-    if expanded {
+    if exp_p > 0.35 {
         let clear_room = if vs.section_query.is_empty() { 8.0 } else { 24.0 };
         let txt_r = rf(sr.left + 26.0, sr.top, sr.right - clear_room, sr.bottom);
+        let txt_a = ((exp_p - 0.35) / 0.65).clamp(0.0, 1.0);
         if vs.section_query.is_empty() {
-            draw_text(dc, br, &tr("Buscar seções"), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, txt_r, C_TEXT3);
+            draw_text(dc, br, &tr("Buscar seções"), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, txt_r, fade(C_TEXT3, txt_a));
         } else {
-            draw_text(dc, br, &vs.section_query, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, txt_r, C_WHITE);
+            draw_text(dc, br, &vs.section_query, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, txt_r, fade(C_WHITE, txt_a));
             let clr_r = rf(sr.right - 22.0, sr.top + 4.0, sr.right - 2.0, sr.bottom - 4.0);
-            draw_icon(dc, br, "xmark.circle.fill", box_around((clr_r.left + clr_r.right) * 0.5, cy, 12.0, 12.0), if vs.hover_hit == VorsHitId::GallerySearchClear { C_WHITE } else { C_TEXT2 });
+            draw_icon(dc, br, "xmark.circle.fill", box_around((clr_r.left + clr_r.right) * 0.5, cy, 12.0, 12.0), fade(if vs.hover_hit == VorsHitId::GallerySearchClear { C_WHITE } else { C_TEXT2 }, txt_a));
             vs.hits.push(VorsHit { id: VorsHitId::GallerySearchClear, r: clr_r, arg: 0 });
         }
     }
@@ -388,13 +461,20 @@ unsafe fn draw_sections_gallery(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBru
             let x = area.left + c as f32 * (tile_w + gap);
             let r = rf(x, y, x + tile_w, y + tile_h);
             let hovered = vs.hover_hit == VorsHitId::GalleryTile && vs.hover_arg == module as i32;
+            let hv = if hovered {
+                if vs.foto_mode.is_some() { 1.0 } else { ease_out_cubic(vs.hover_tile_ease) }
+            } else {
+                0.0
+            };
             let highlighted = vs.keyboard_focus && vs.highlighted_section == module;
             let current = vs.active_module == module;
+            let hit_r = r;
+            let r = rf(r.left, r.top - 1.5 * hv, r.right, r.bottom - 1.5 * hv);
 
             let fill = if highlighted {
                 C_TILE_HI
-            } else if hovered {
-                col(1.0, 1.0, 1.0, 0.095)
+            } else if hv > 0.01 {
+                col(1.0, 1.0, 1.0, 0.055 + 0.045 * hv)
             } else {
                 C_TILE
             };
@@ -402,6 +482,8 @@ unsafe fn draw_sections_gallery(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBru
                 C_TILE_STROKE_HI
             } else if vs.cfg.alto_contraste {
                 col(1.0, 1.0, 1.0, 0.40)
+            } else if hv > 0.01 {
+                col(1.0, 1.0, 1.0, 0.08 + 0.14 * hv)
             } else {
                 C_TILE_STROKE
             };
@@ -436,7 +518,7 @@ unsafe fn draw_sections_gallery(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBru
                 rf(r.left + 4.0, r.top + 63.0, r.right - 4.0, r.bottom - 6.0),
                 col(1.0, 1.0, 1.0, 0.55),
             );
-            vs.hits.push(VorsHit { id: VorsHitId::GalleryTile, r, arg: module as i32 });
+            vs.hits.push(VorsHit { id: VorsHitId::GalleryTile, r: hit_r, arg: module as i32 });
         }
     }
 
