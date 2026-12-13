@@ -5016,7 +5016,15 @@ pub fn toggle() {
     if unsafe { GetTickCount() }.wrapping_sub(st.closed_at) < 300 {
         return;
     }
-    open_with(-1);
+    if crate::raycast::abrir_para_spotlight(abrir_nativo) {
+        return;
+    }
+    abrir_nativo();
+}
+fn abrir_nativo() {
+    if !s().open {
+        open_with(-1);
+    }
 }
 pub fn open_mode(mode: i32) {
     let st = s();
