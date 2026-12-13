@@ -779,8 +779,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             if leo_side {
                 // Leopard: "DISPOSITIVOS", "LOCAIS" em maiúsculas, negrito azul-acinzentado, e o triângulo
                 b.SetColor(&rgb(96, 110, 128, 1.0));
-                text(rt, &e.label.to_uppercase(), &hdr_f, rf(21.0 + dx, y + 8.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k)), &bb);
-                let (tcx, tcy) = (13.0 + dx, y + 14.0 + side_header_gap(k));
+                text(rt, &e.label.to_uppercase(), &hdr_f, rf(21.0 + dx, y + 4.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k) + 2.0), &bb);
+                let (tcx, tcy) = (13.0 + dx, y + 13.0 + side_header_gap(k));
                 b.SetColor(&col(0.42, 0.45, 0.5, 1.0));
                 if e.collapsed {
                     fill_poly(rt, &bb, &[pt(tcx - 2.0, tcy - 4.0), pt(tcx + 3.0, tcy), pt(tcx - 2.0, tcy + 4.0)]);
@@ -789,10 +789,10 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 }
                 continue;
             }
-            text(rt, &e.label, &hdr_f, rf(16.0 + dx, y + 8.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k)), &bb);
+            text(rt, &e.label, &hdr_f, rf(16.0 + dx, y + 4.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k) + 2.0), &bb);
             if k as i32 == s().hover_side {
                 // seta para recolher/expandir, só ao passar o mouse
-                let (cx, cy) = (sw - 20.0, y + 14.0 + side_header_gap(k));
+                let (cx, cy) = (sw - 20.0, y + 13.0 + side_header_gap(k));
                 if e.collapsed {
                     polyline(rt, &bb, &[pt(cx - 1.5, cy - 3.5), pt(cx + 2.0, cy), pt(cx - 1.5, cy + 3.5)], 1.4, false);
                 } else {
