@@ -60,7 +60,7 @@ fn garantir_thread() {
     std::thread::spawn(|| {
         let mut aplicado = false;
         loop {
-            let (ativo, manter_tela, espera) = {
+            let (ativo, manter_tela, espera, gen_antes) = {
                 let mut g = DADOS.lock().unwrap();
                 loop {
                     if let Some(fim) = g.fim {
@@ -81,9 +81,9 @@ fn garantir_thread() {
                             g = DADOS.lock().unwrap();
                             continue;
                         }
-                        break (g.ativo, g.manter_tela, Some(fim.saturating_duration_since(agora)));
+                        break (g.ativo, g.manter_tela, Some(fim.saturating_duration_since(agora)), g.geracao);
                     } else if g.ativo {
-                        break (true, g.manter_tela, None);
+                        break (true, g.manter_tela, None, g.geracao);
                     } else {
                         if aplicado {
                             unsafe {
@@ -108,7 +108,9 @@ fn garantir_thread() {
             }
 
             let mut g = DADOS.lock().unwrap();
-            let gen_antes = g.geracao;
+            if g.geracao != gen_antes {
+                continue;
+            }
             match espera {
                 Some(dur) => {
                     // Acorda no vencimento ou a cada 30s para refrescar a contagem na ilha se necessário

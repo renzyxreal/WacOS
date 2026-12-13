@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use comum::windows::Win32::Foundation::{HWND, RECT};
 use comum::windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
     GetDC, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
     DIB_RGB_COLORS, HALFTONE, SRCCOPY,
 };
@@ -178,31 +178,42 @@ unsafe fn capturar_ret(r: RECT, max_w: u32, max_h: u32) -> Option<(Vec<u8>, u32,
         ..Default::default()
     };
     let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    let out = if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
-        let old = SelectObject(mdc, bm);
-        SetStretchBltMode(mdc, HALFTONE);
-        let ok = if dw == sw && dh == sh {
-            BitBlt(mdc, 0, 0, dw as i32, dh as i32, sdc, r.left, r.top, SRCCOPY).is_ok()
-        } else {
-            StretchBlt(mdc, 0, 0, dw as i32, dh as i32, sdc, r.left, r.top, sw as i32, sh as i32, SRCCOPY).as_bool()
-        };
-        let res = if ok && !bits.is_null() {
-            let mut px = std::slice::from_raw_parts(bits as *const u8, (dw * dh * 4) as usize).to_vec();
-            for chunk in px.chunks_exact_mut(4) {
-                chunk[3] = 255;
-            }
-            Some((px, dw, dh))
+    let out = if !mdc.0.is_null() {
+        if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mdc, bm);
+            let res = if !old.0.is_null() {
+                SetStretchBltMode(mdc, HALFTONE);
+                let ok = if dw == sw && dh == sh {
+                    BitBlt(mdc, 0, 0, dw as i32, dh as i32, sdc, r.left, r.top, SRCCOPY).is_ok()
+                } else {
+                    StretchBlt(mdc, 0, 0, dw as i32, dh as i32, sdc, r.left, r.top, sw as i32, sh as i32, SRCCOPY).as_bool()
+                };
+                let _ = GdiFlush();
+                let px_out = if ok && !bits.is_null() {
+                    let mut px = std::slice::from_raw_parts(bits as *const u8, (dw * dh * 4) as usize).to_vec();
+                    for chunk in px.chunks_exact_mut(4) {
+                        chunk[3] = 255;
+                    }
+                    Some((px, dw, dh))
+                } else {
+                    None
+                };
+                SelectObject(mdc, old);
+                px_out
+            } else {
+                None
+            };
+            let _ = DeleteObject(bm);
+            res
         } else {
             None
-        };
-        SelectObject(mdc, old);
-        let _ = DeleteObject(bm);
-        res
+        }
     } else {
-        let _ = CreateCompatibleBitmap(sdc, 1, 1);
         None
     };
-    let _ = DeleteDC(mdc);
+    if !mdc.0.is_null() {
+        let _ = DeleteDC(mdc);
+    }
     ReleaseDC(None, sdc);
     out
 }
@@ -272,23 +283,27 @@ pub fn iniciar_janela(alvo_opcional: Option<HWND>) {
             let regra = ESTADO.lock().map(|g| g.regra).unwrap_or(Regra::Mudanca);
             let viva = unsafe { IsWindow(hwnd).as_bool() };
             if !viva {
-                ATIVO.store(false, Ordering::SeqCst);
-                if let Ok(mut g) = ESTADO.lock() {
-                    g.situacao = Situacao::Fechada;
-                    g.resumo = "Janela fechada".into();
+                if SESSAO.load(Ordering::SeqCst) == sessao {
+                    ATIVO.store(false, Ordering::SeqCst);
+                    if let Ok(mut g) = ESTADO.lock() {
+                        g.situacao = Situacao::Fechada;
+                        g.resumo = comum::tr("Janela fechada");
+                    }
+                    notificar(true);
                 }
-                notificar(true);
                 return;
             }
             let visivel = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
             let mut r = RECT::default();
             let ok_r = visivel && unsafe { GetWindowRect(hwnd, &mut r).is_ok() };
             if !ok_r {
-                if let Ok(mut g) = ESTADO.lock() {
-                    g.situacao = Situacao::Oculta;
-                    g.resumo = "Janela oculta".into();
+                if SESSAO.load(Ordering::SeqCst) == sessao {
+                    if let Ok(mut g) = ESTADO.lock() {
+                        g.situacao = Situacao::Oculta;
+                        g.resumo = comum::tr("Janela oculta");
+                    }
+                    notificar(false);
                 }
-                notificar(false);
                 std::thread::sleep(Duration::from_millis(1200));
                 continue;
             }
@@ -310,10 +325,10 @@ pub fn iniciar_janela(alvo_opcional: Option<HWND>) {
                         if d_base >= 2.5 {
                             let ini = *mudou_desde.get_or_insert(agora_inst);
                             let s = agora_inst.saturating_duration_since(ini).as_secs();
-                            resumo = format!("Mudança Δ {:.1}% ({s}s/3s)", d_base);
+                            resumo = format!("{} Δ {:.1}% ({s}s/3s)", comum::tr("Mudança"), d_base);
                             if s >= 3 {
                                 disparou = true;
-                                resumo = format!("Alteração detectada (Δ {:.1}%)", d_base);
+                                resumo = format!("{} (Δ {:.1}%)", comum::tr("Alteração detectada"), d_base);
                             }
                         } else {
                             mudou_desde = None;
@@ -323,27 +338,27 @@ pub fn iniciar_janela(alvo_opcional: Option<HWND>) {
                         if d_prev >= 1.5 {
                             ja_mudou = true;
                             quieto_desde = None;
-                            resumo = format!("Em movimento (Δ {:.1}%)", d_prev);
+                            resumo = format!("{} (Δ {:.1}%)", comum::tr("Em movimento"), d_prev);
                         } else if ja_mudou {
                             let ini = *quieto_desde.get_or_insert(agora_inst);
                             let s = agora_inst.saturating_duration_since(ini).as_secs();
-                            resumo = format!("Estabilizando ({s}s/30s)");
+                            resumo = format!("{} ({s}s/30s)", comum::tr("Estabilizando"));
                             if s >= 30 {
                                 disparou = true;
-                                resumo = "Tela estabilizou".into();
+                                resumo = comum::tr("Tela estabilizou");
                             }
                         }
                     }
                     Regra::Brilho => {
                         let diff = (brilho - bb).abs();
-                        resumo = format!("Brilho {:.0}% (base {:.0}%)", brilho, bb);
+                        resumo = format!("{} {:.0}% (base {:.0}%)", comum::tr("Brilho"), brilho, bb);
                         if diff >= 12.0 {
                             disparou = true;
-                            resumo = format!("Brilho mudou para {:.0}%", brilho);
+                            resumo = format!("{} {:.0}%", comum::tr("Brilho mudou para"), brilho);
                         }
                     }
                     Regra::Fechou => {
-                        resumo = "Aguardando fechar…".into();
+                        resumo = comum::tr("Aguardando fechar…");
                     }
                 }
 
@@ -358,11 +373,15 @@ pub fn iniciar_janela(alvo_opcional: Option<HWND>) {
                     }
                 }
                 if disparou {
-                    ATIVO.store(false, Ordering::SeqCst);
-                    notificar(true);
+                    if SESSAO.load(Ordering::SeqCst) == sessao {
+                        ATIVO.store(false, Ordering::SeqCst);
+                        notificar(true);
+                    }
                     return;
                 }
-                notificar(false);
+                if SESSAO.load(Ordering::SeqCst) == sessao {
+                    notificar(false);
+                }
             }
             std::thread::sleep(Duration::from_millis(1200));
         }

@@ -110,16 +110,21 @@ unsafe fn listar_mf() -> Vec<DispositivoCamera> {
 }
 
 pub fn atualizar_lista() -> Vec<DispositivoCamera> {
-    let lista = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    // Executa enumeração MF/COM em thread MTA dedicada para jamais mexer no apartamento STA da UI do Shell.
+    let lista = std::thread::spawn(|| unsafe {
+        let co_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let ok_mf = MFStartup(MF_VERSION, MFSTARTUP_LITE).is_ok();
         let v = if ok_mf { listar_mf() } else { Vec::new() };
         if ok_mf {
             let _ = MFShutdown();
         }
-        CoUninitialize();
+        if co_ok {
+            CoUninitialize();
+        }
         v
-    };
+    })
+    .join()
+    .unwrap_or_default();
     if let Ok(mut g) = ESTADO.lock() {
         g.dispositivos = lista.clone();
         if g.dispositivo_atual.is_empty() {
@@ -155,6 +160,7 @@ pub fn iniciar(link_preferido: Option<String>) {
     if let Ok(mut g) = ESTADO.lock() {
         g.rodando = true;
         g.erro = None;
+        g.quadro = None;
         if let Some(l) = link_preferido.as_ref().filter(|s| !s.is_empty()) {
             g.dispositivo_atual = l.clone();
         }
@@ -163,10 +169,12 @@ pub fn iniciar(link_preferido: Option<String>) {
 
     std::thread::spawn(move || {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let co_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
             if MFStartup(MF_VERSION, MFSTARTUP_LITE).is_err() {
                 falha(sessao, "Media Foundation indisponível");
-                CoUninitialize();
+                if co_ok {
+                    CoUninitialize();
+                }
                 return;
             }
             let dispositivos = listar_mf();
@@ -188,16 +196,28 @@ pub fn iniciar(link_preferido: Option<String>) {
             let Some(link) = escolhido else {
                 falha(sessao, "Nenhuma câmera encontrada");
                 let _ = MFShutdown();
-                CoUninitialize();
+                if co_ok {
+                    CoUninitialize();
+                }
                 return;
             };
 
             let res = rodar_captura(sessao, &link);
             if let Err(msg) = res {
                 falha(sessao, &msg);
+            } else if SESSAO_ID.load(Ordering::SeqCst) == sessao {
+                // Garante encerramento limpo caso o stream termine (EOF / câmera desconectada)
+                RODAR.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = ESTADO.lock() {
+                    g.rodando = false;
+                    g.quadro = None;
+                }
+                notificar();
             }
             let _ = MFShutdown();
-            CoUninitialize();
+            if co_ok {
+                CoUninitialize();
+            }
         }
     });
 }
@@ -209,7 +229,7 @@ fn falha(sessao: u64, msg: &str) {
     RODAR.store(false, Ordering::SeqCst);
     if let Ok(mut g) = ESTADO.lock() {
         g.rodando = false;
-        g.erro = Some(msg.to_string());
+        g.erro = Some(comum::tr(msg));
     }
     notificar();
 }

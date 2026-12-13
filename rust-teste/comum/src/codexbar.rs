@@ -130,9 +130,24 @@ pub fn normalizar_url(raw: &str) -> Option<String> {
     Some(s.to_string())
 }
 
-/// Retorna `true` se o binário oficial foi instalado ou há um `codexbar.exe` no sistema.
+/// Versão monotonically increasing para invalidar caches leves após instalação/remoção.
+static CACHE_GEN: AtomicU64 = AtomicU64::new(1);
+static INST_CACHE: Mutex<(u64, bool, bool)> = Mutex::new((0, false, false));
+
+/// Retorna `true` se o binário oficial foi instalado ou há um `codexbar.exe` no sistema (com cache leve para UI).
 pub fn instalado() -> bool {
-    exe_nativo().is_some() || bin_wsl().is_some()
+    let g = CACHE_GEN.load(Ordering::Relaxed);
+    if let Ok(c) = INST_CACHE.lock() {
+        if c.0 == g {
+            return c.1;
+        }
+    }
+    let inst = exe_nativo().is_some() || bin_wsl().is_some();
+    let wsl = tem_wsl();
+    if let Ok(mut c) = INST_CACHE.lock() {
+        *c = (g, inst, wsl);
+    }
+    inst
 }
 
 /// Descrição curta do transporte ativo (para Ajustes e Ilha).
@@ -150,7 +165,50 @@ pub fn resumo_transporte(url_cfg: &str) -> &'static str {
     }
 }
 
-/// Executa o CodexBar (`serve` HTTP, `codexbar.exe` nativo ou CLI em WSL2) e devolve `(json, origem)`.
+/// Executa um processo filho com limite de tempo (`timeout_ms`), encerrando-o se travar.
+fn run_with_timeout(mut cmd: std::process::Command, timeout_ms: u64) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut ch = cmd.spawn().ok()?;
+    let mut out_pipe = ch.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let inicio = std::time::Instant::now();
+    let lim = std::time::Duration::from_millis(timeout_ms);
+    loop {
+        match ch.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if inicio.elapsed() >= lim {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            Err(_) => {
+                let _ = ch.kill();
+                let _ = ch.wait();
+                return None;
+            }
+        }
+    }
+    let bytes = reader.join().ok()?;
+    let s = String::from_utf8(bytes).ok()?;
+    let trim = s.trim();
+    // Upstream v0.87.0 mescla provedores com sucesso em JSON válido mesmo quando um provedor falha (exit != 0).
+    if trim.starts_with('[') || trim.starts_with('{') {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+/// Executa o CodexBar (`serve` HTTP, `codexbar.exe` nativo ou CLI em WSL2) com timeout de 8 s e devolve `(json, origem)`.
 pub fn consultar_uso_json(url_cfg: &str) -> Option<(String, &'static str)> {
     use std::os::windows::process::CommandExt;
 
@@ -161,35 +219,19 @@ pub fn consultar_uso_json(url_cfg: &str) -> Option<(String, &'static str)> {
         } else {
             format!("{base}/usage?provider=all")
         };
-        if let Ok(out) = std::process::Command::new(sistema("curl.exe"))
-            .args(["-fsS", "--max-time", "4", &ep])
-            .creation_flags(0x0800_0000)
-            .output()
-        {
-            if out.status.success() {
-                if let Ok(s) = String::from_utf8(out.stdout) {
-                    if !s.trim().is_empty() {
-                        return Some((s, "CodexBar · HTTP"));
-                    }
-                }
-            }
+        let mut cmd = std::process::Command::new(sistema("curl.exe"));
+        cmd.args(["-fsS", "--max-time", "4", &ep]).creation_flags(0x0800_0000);
+        if let Some(s) = run_with_timeout(cmd, 6_000) {
+            return Some((s, "CodexBar · HTTP"));
         }
     }
 
     // 2. Executável nativo `codexbar.exe` (pasta do WacOS ou PATH)
     if let Some(exe) = exe_nativo() {
-        if let Ok(out) = std::process::Command::new(exe)
-            .args(["usage", "--provider", "all", "--format", "json"])
-            .creation_flags(0x0800_0000)
-            .output()
-        {
-            if out.status.success() {
-                if let Ok(s) = String::from_utf8(out.stdout) {
-                    if !s.trim().is_empty() {
-                        return Some((s, "CodexBar · CLI"));
-                    }
-                }
-            }
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["usage", "--provider", "all", "--format", "json"]).creation_flags(0x0800_0000);
+        if let Some(s) = run_with_timeout(cmd, 8_000) {
+            return Some((s, "CodexBar · CLI"));
         }
     }
 
@@ -197,18 +239,10 @@ pub fn consultar_uso_json(url_cfg: &str) -> Option<(String, &'static str)> {
     if tem_wsl() {
         if let Some(bin) = bin_wsl() {
             if let Some(wpath) = caminho_wsl(&bin) {
-                if let Ok(out) = std::process::Command::new(sistema("wsl.exe"))
-                    .args(["--exec", &wpath, "usage", "--provider", "all", "--format", "json"])
-                    .creation_flags(0x0800_0000)
-                    .output()
-                {
-                    if out.status.success() {
-                        if let Ok(s) = String::from_utf8(out.stdout) {
-                            if !s.trim().is_empty() {
-                                return Some((s, "CodexBar · WSL"));
-                            }
-                        }
-                    }
+                let mut cmd = std::process::Command::new(sistema("wsl.exe"));
+                cmd.args(["--exec", &wpath, "usage", "--provider", "all", "--format", "json"]).creation_flags(0x0800_0000);
+                if let Some(s) = run_with_timeout(cmd, 8_000) {
+                    return Some((s, "CodexBar · WSL"));
                 }
             }
         }
@@ -298,26 +332,47 @@ pub fn baixa(avisa: impl Fn() + Send + 'static) {
             return;
         }
         FASE.store(2, Ordering::SeqCst);
+        if CANCELA.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&tmp);
+            falha("Cancelado");
+            avisa();
+            return;
+        }
         if sha256(&tmp) != pkg.sha256 {
             let _ = std::fs::remove_file(&tmp);
             falha("O CodexBarCLI não conferiu (SHA-256)");
             avisa();
             return;
         }
+        if CANCELA.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&tmp);
+            falha("Cancelado");
+            avisa();
+            return;
+        }
+        let staging = d.join("cli.staging");
         let alvo = d.join("cli");
-        let _ = std::fs::remove_dir_all(&alvo);
-        let _ = std::fs::create_dir_all(&alvo);
+        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::create_dir_all(&staging);
         let ok = {
             use std::os::windows::process::CommandExt;
             std::process::Command::new(sistema("tar.exe"))
-                .args(["-xzf", &tmp.to_string_lossy(), "-C", &alvo.to_string_lossy()])
+                .args(["-xzf", &tmp.to_string_lossy(), "-C", &staging.to_string_lossy()])
                 .creation_flags(0x0800_0000)
                 .status()
                 .is_ok_and(|s| s.success())
         };
         let _ = std::fs::remove_file(&tmp);
-        if !ok || bin_wsl().is_none() {
+        if !ok || acha_binario(&staging, 3).is_none() {
+            let _ = std::fs::remove_dir_all(&staging);
             falha("Não foi possível extrair o CodexBarCLI");
+            avisa();
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&alvo);
+        if std::fs::rename(&staging, &alvo).is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+            falha("Não foi possível instalar o CodexBarCLI");
             avisa();
             return;
         }
@@ -331,14 +386,18 @@ pub fn baixa(avisa: impl Fn() + Send + 'static) {
                     .status();
             }
         }
+        CACHE_GEN.fetch_add(1, Ordering::SeqCst);
         FASE.store(0, Ordering::SeqCst);
         avisa();
     });
 }
 
-/// Remove os arquivos baixados do complemento CodexBar em `%LOCALAPPDATA%\WacOS\codexbar`.
+/// Remove apenas os arquivos gerenciados do complemento CodexBar em `%LOCALAPPDATA%\WacOS\codexbar\cli`
+/// (preservando um eventual `codexbar.exe` instalado manualmente pelo usuário).
 pub fn remover() {
-    let _ = std::fs::remove_dir_all(pasta());
+    let _ = std::fs::remove_dir_all(pasta().join("cli"));
+    let _ = std::fs::remove_dir_all(pasta().join("cli.staging"));
+    CACHE_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
 #[cfg(test)]

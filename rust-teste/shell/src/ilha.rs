@@ -707,7 +707,7 @@ fn monitor_segue() {
         }
         let m = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
         let atual = mon_ilha();
-        if m == atual || st.open_on || st.hover_in || st.drag_in || st.peek_on || ia().fase != IaFase::Nada {
+        if m == atual || st.open_on || st.hover_in || st.drag_in || st.peek_on || ia().fase != IaFase::Nada || vorssaint::is_interacting() {
             return;
         }
         MON.store(m.0 as isize, Ordering::Relaxed);
@@ -1956,7 +1956,7 @@ static STATS_ARMADO: AtomicBool = AtomicBool::new(false);
 /// o período armado do TM_IA (0 = desligado)
 static RITMO_IA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn update_timers() {
-    if vorssaint::active() {
+    if vorssaint::active() && ia().fase == IaFase::Nada {
         vorssaint::update_timers();
         return;
     }
@@ -6993,7 +6993,9 @@ fn paint() {
     // o buffer tem o tamanho máximo da Ilha (~1000x650 px), mas só a forma aparece: com a forma parada (o equalizador e
     // o relógio repintam ~20x/s com música), o DWM recompõe só ela e uma folga para a sombra, não o buffer inteiro
     let alvo = rgn_alvo();
-    let sujo = if alvo == st.rgn && alvo.right > alvo.left && st.s.w == st.ultimo_w && st.s.h == st.ultimo_h {
+    let sujo = if vorssaint::active() && ia().fase == IaFase::Nada {
+        None
+    } else if alvo == st.rgn && alvo.right > alvo.left && st.s.w == st.ultimo_w && st.s.h == st.ultimo_h {
         let f = (24.0 * k).round() as i32;
         Some(RECT { left: alvo.left - f, top: alvo.top - f, right: alvo.right + f, bottom: alvo.bottom + f })
     } else {
@@ -7866,8 +7868,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
         WM_IL_BRI => {
             // o brilho da tela mudou; arrastando na Central não mostra
             if vorssaint::active() && st.on && !st.full && !st.overview && !central::is_open() {
-                vorssaint::on_brightness(wp.0 as i32);
-                crate::som::esconde_osd_windows();
+                if vorssaint::on_brightness(wp.0 as i32) {
+                    crate::som::esconde_osd_windows();
+                }
                 return LRESULT(0);
             }
             if st.on && st.vol_on && !st.full && !st.overview && !st.peek_on && st.mode != Mode::Open && !central::is_open() {
@@ -8757,15 +8760,13 @@ pub fn create(hi: HINSTANCE) -> bool {
         shelf_load();
         let dt: IDropTarget = Alvo { faixa: false, files: std::cell::Cell::new(false) }.into();
         let _ = RegisterDragDrop(st.wnd, &dt);
-        std::mem::forget(dt);
         // a faixa invisível do arrasto com a Ilha desligada (issue #40)
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: hi, lpszClassName: w!("ShellIlhaArrasto"), ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: hi, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: w!("ShellIlhaArrasto"), ..Default::default() });
         st.faixa = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!("ShellIlhaArrasto"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         if !st.faixa.0.is_null() {
             let _ = SetLayeredWindowAttributes(st.faixa, COLORREF(0), 1, LWA_ALPHA);
             let ft: IDropTarget = Alvo { faixa: true, files: std::cell::Cell::new(false) }.into();
             let _ = RegisterDragDrop(st.faixa, &ft);
-            std::mem::forget(ft);
             apps::ours().push(st.faixa);
         }
     }
@@ -9001,6 +9002,9 @@ fn apply_full(cheia: Option<HWND>) {
         let anima = st.shown && sai_animada(j);
         log!("ilha: tela cheia, some {} ({})", if anima { "animando" } else { "na hora" }, if j.0.is_null() { "sem janela".into() } else { shell::class_name(j) });
         if anima {
+            if vorssaint::active() {
+                vorssaint::stop_live_capture();
+            }
             escrita_fim();
             st.open_on = false;
             st.hover_in = false;
@@ -9378,7 +9382,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
 #[path = "ilha_vorssaint/mod.rs"]
-mod vorssaint;
+pub(crate) mod vorssaint;
 
 #[cfg(test)]
 mod tests {
