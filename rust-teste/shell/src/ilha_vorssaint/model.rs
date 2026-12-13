@@ -1029,6 +1029,8 @@ pub struct VorsState {
     pub menu_active: bool,
     pub wheel_accum: i32,
     pub last_seek_at: f64,
+    pub mon_w_pt: f32,
+    pub mon_h_pt: f32,
     pub rgn_cache: Option<(i32, i32, i32, i32, bool, i32)>,
 
     // Modo foto (fixture sintética)
@@ -1140,6 +1142,8 @@ impl Default for VorsState {
             menu_active: false,
             wheel_accum: 0,
             last_seek_at: 0.0,
+            mon_w_pt: 1440.0,
+            mon_h_pt: 900.0,
             rgn_cache: None,
             foto_mode: None,
             foto_active_activities: Vec::new(),
@@ -1152,15 +1156,47 @@ impl Default for VorsState {
 }
 
 impl VorsState {
+    /// Módulos visíveis na ordem personalizada do usuário (nunca vazio).
+    pub fn visible_modules(&self) -> Vec<VorsModule> {
+        let mut out: Vec<VorsModule> = self
+            .cfg
+            .custom
+            .visible_modules()
+            .into_iter()
+            .filter_map(VorsModule::from_index)
+            .collect();
+        if out.is_empty() {
+            out.push(VorsModule::Controls);
+        }
+        out
+    }
+
+    pub fn is_module_visible(&self, m: VorsModule) -> bool {
+        self.cfg.custom.is_module_visible(m as usize)
+    }
+
+    /// Próximo ou anterior módulo visível respeitando a ordem customizada.
+    pub fn cycle_visible_module(&self, cur: VorsModule, prev: bool) -> VorsModule {
+        let vis = self.visible_modules();
+        if vis.len() <= 1 {
+            return vis[0];
+        }
+        let pos = vis.iter().position(|&m| m == cur).unwrap_or(0);
+        if prev {
+            vis[(pos + vis.len() - 1) % vis.len()]
+        } else {
+            vis[(pos + 1) % vis.len()]
+        }
+    }
+
     pub fn filtered_sections(&self) -> Vec<VorsModule> {
+        let vis = self.visible_modules();
         let q = fold_ascii(&self.section_query);
         let terms: Vec<&str> = q.split_whitespace().collect();
         if terms.is_empty() {
-            return VorsModule::ALL.to_vec();
+            return vis;
         }
-        VorsModule::ALL
-            .iter()
-            .copied()
+        vis.into_iter()
             .filter(|m| {
                 let hay = format!("{} {}", fold_ascii(&m.title()), m.id_str());
                 terms.iter().all(|t| hay.contains(t))
@@ -1265,5 +1301,33 @@ mod tests {
         assert!(CompactActivity::Calendar.can_pair_with(CompactActivity::Agents));
         assert!(!CompactActivity::Music.can_pair_with(CompactActivity::Timer));
         assert!(!CompactActivity::KeepAwake.can_pair_with(CompactActivity::KeepAwake));
+    }
+
+    #[test]
+    fn custom_module_order_visibility_and_cycling_work() {
+        let mut vs = VorsState::default();
+        vs.cfg.custom.module_order = comum::vorssaint::parse_module_order("agents,music,timer,controls");
+        vs.cfg.custom.module_hidden = comum::vorssaint::parse_module_hidden("music,watch,camera");
+
+        let vis = vs.visible_modules();
+        assert_eq!(vis.len(), 13);
+        assert_eq!(vis[0], VorsModule::Agents);
+        assert_eq!(vis[1], VorsModule::Timer);
+        assert_eq!(vis[2], VorsModule::Controls);
+        assert!(!vs.is_module_visible(VorsModule::Music));
+        assert!(!vs.is_module_visible(VorsModule::Watch));
+        assert!(vs.is_module_visible(VorsModule::Agents));
+
+        // Cycling forward/backward follows custom visible order and wraps cleanly
+        assert_eq!(vs.cycle_visible_module(VorsModule::Agents, false), VorsModule::Timer);
+        assert_eq!(vs.cycle_visible_module(VorsModule::Agents, true), *vis.last().unwrap());
+        // If current module is hidden, cycling still lands on a valid visible module
+        assert!(vs.is_module_visible(vs.cycle_visible_module(VorsModule::Music, false)));
+
+        // Gallery search respects hidden modules and custom order
+        vs.section_query = "music".into();
+        assert!(vs.filtered_sections().is_empty());
+        vs.section_query = "agent".into();
+        assert_eq!(vs.filtered_sections(), vec![VorsModule::Agents]);
     }
 }

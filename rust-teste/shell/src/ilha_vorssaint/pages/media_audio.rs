@@ -386,9 +386,9 @@ pub unsafe fn draw_music(
     let art_r = rf(page.left + art_off, page.top + art_off, page.left + art_off + art_side, page.top + art_off + art_side);
     draw_squircle_art(dc, br, art_r, 10.6, art, if has { tint } else { C_TEXT3 }, has);
 
-    // Botões superiores direitos: Letra e Fila (+ Seções se círculos desligados)
+    // Botões superiores direitos: Letra e Fila (+ Seções se nenhum círculo rápido abre Seções)
     let mut rx = page.right;
-    if !vs.cfg.circulos {
+    if !vs.cfg.custom.has_sections_circle(vs.cfg.circulos) {
         let sr = rf(rx - 28.0, page.top, rx, page.top + 28.0);
         draw_icon_btn(dc, br, sr, "square.grid.2x2", false, vs.hover_hit == VorsHitId::BackOrSections, None);
         vs.hits.push(VorsHit { id: VorsHitId::BackOrSections, r: sr, arg: 0 });
