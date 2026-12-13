@@ -2854,21 +2854,21 @@ pub fn paint() {
         let cdx = pw - pill_w();
         let mut pcs = Vec::new();
         if goo_animating() && ca > 0.04 {
-            let mut g = backdrop::Piece { r: rf(0.0, 0.0, st.w * k, h * k), radius: h / 2.0 * k, goo: true, cap: rf(0.0, 0.0, cw * k, h * k), cap_r: h / 2.0 * k, broken: st.broken, ..Default::default() };
+            let mut g = backdrop::Piece { painel: true, r: rf(0.0, 0.0, st.w * k, h * k), radius: h / 2.0 * k, goo: true, cap: rf(0.0, 0.0, cw * k, h * k), cap_r: h / 2.0 * k, broken: st.broken, ..Default::default() };
             for i in 0..4 {
                 let c = circle_now(i, cdx);
                 g.circ.push(ell(pt((c.left + c.right) / 2.0 * k, (c.top + c.bottom) / 2.0 * k), (c.right - c.left) / 2.0 * ca * k, (c.bottom - c.top) / 2.0 * ca * k));
             }
             pcs.push(g);
         } else {
-            pcs.push(backdrop::Piece { r: rf(0.0, 0.0, cw * k, h * k), radius: spot_r(h).min(h / 2.0) * k, ..Default::default() });
+            pcs.push(backdrop::Piece { painel: true, r: rf(0.0, 0.0, cw * k, h * k), radius: spot_r(h).min(h / 2.0) * k, ..Default::default() });
             // Discord (3mk, Tahoe): parados, os quatro círculos não tinham vidro nem fundo (o liquid::tile só sai sem o
             // vidro real) e sumiam sobre um fundo branco; agora cada um é uma peça de vidro como a cápsula
             if st.reveal && ca > 0.04 {
                 for i in 0..4 {
                     let c = circle_now(i, cdx);
                     let cr = (c.bottom - c.top) / 2.0;
-                    pcs.push(backdrop::Piece { r: rf(c.left * k, c.top * k, c.right * k, c.bottom * k), radius: cr * k, ..Default::default() });
+                    pcs.push(backdrop::Piece { painel: true, r: rf(c.left * k, c.top * k, c.right * k, c.bottom * k), radius: cr * k, ..Default::default() });
                 }
             }
         }
@@ -2878,13 +2878,13 @@ pub fn paint() {
         // retângulo só, da largura do painel, e ficava um desfoque largo dos dois lados do campo, mais estreito)
         let fpw = st.w.min(GG_BAR_W);
         let fx = (st.w - fpw) / 2.0;
-        let mut pcs = vec![backdrop::Piece { r: rf(fx * k, 0.0, (fx + fpw) * k, st.field_h * k), radius: st.field_h / 2.0 * k, ..Default::default() }];
-        if h > st.field_h + 1.5 {
-            pcs.push(backdrop::Piece { r: rf(0.0, (st.field_h + st.gg_gap) * k, st.w * k, h * k), radius: 30.0 * k, ..Default::default() });
+        let mut pcs = vec![backdrop::Piece { painel: true, r: rf(fx * k, 0.0, (fx + fpw) * k, st.field_h * k), radius: st.field_h / 2.0 * k, ..Default::default() }];
+        if h > st.field_h + st.gg_gap {
+            pcs.push(backdrop::Piece { painel: true, r: rf(0.0, (st.field_h + st.gg_gap) * k, st.w * k, h * k), radius: 30.0 * k, ..Default::default() });
         }
         backdrop::set_pieces(st.back, st.w * k, h * k, &pcs, tint, 10.0);
-    } else if liquid::on() && real {
-        backdrop::set_pieces(st.back, st.w * k, h * k, &[backdrop::Piece { r: rf(0.0, 0.0, pw * k, h * k), radius: spot_r(h) * k, ..Default::default() }], tint, 10.0);
+    } else if liquid::on() && (real || backdrop::nitido()) {
+        backdrop::set_pieces(st.back, st.w * k, h * k, &[backdrop::Piece { painel: true, r: rf(0.0, 0.0, pw * k, h * k), radius: spot_r(h) * k, ..Default::default() }], tint, 10.0);
     } else {
         backdrop::set(st.back, pw * k, h * k, spot_r(h) * k, tint);
     }
@@ -2912,13 +2912,13 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         if gg {
             let fpw = w_.min(GG_BAR_W);
             let fx = (w_ - fpw) / 2.0;
-            backdrop::foto_vidro(dc, rf(fx, 0.0, fx + fpw, fh), fh / 2.0, tint);
+            backdrop::foto_painel(dc, rf(fx, 0.0, fx + fpw, fh), fh / 2.0, tint);
             if h > fh + 1.5 {
-                backdrop::foto_vidro(dc, rf(0.0, fh + st.gg_gap, w_, h), 30.0, tint);
+                backdrop::foto_painel(dc, rf(0.0, fh + st.gg_gap, w_, h), 30.0, tint);
             }
         } else {
             let pw = if liquid::on() { pill_w().max(w_.min(st.pill)) } else { w_ };
-            backdrop::foto_vidro(dc, rf(0.0, 0.0, pw, h), spot_r(h), tint);
+            backdrop::foto_painel(dc, rf(0.0, 0.0, pw, h), spot_r(h), tint);
         }
     }
     let r_ = spot_r(h);
@@ -2984,7 +2984,10 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             dc.PopLayer();
         }
     } else if liquid::on() {
-        if (!backdrop::liquid() || backdrop::real()) && !gg {
+        if backdrop::nitido() && !gg {
+            liquid::reflexo_painel(&rt, rf(0.0, 0.0, w_, h), r_);
+        }
+        if (!backdrop::liquid() || backdrop::real() || backdrop::nitido()) && !gg {
             liquid::rim0(&rt, rf(0.0, 0.0, w_, h), r_, dark);
         }
     } else {
@@ -2995,6 +2998,10 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
     let fpw = if gg { w_.min(GG_BAR_W) } else { pw };
     let fx0 = if gg { (w_ - fpw) / 2.0 } else { 0.0 };
     let mut pf = p;
+    if backdrop::nitido() {
+        pf.place.a = 0.80;
+        pf.text2.a = 0.84;
+    }
     let mut field_old = Matrix3x2::default();
     dc.GetTransform(&mut field_old);
     if gg {
@@ -3002,7 +3009,14 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         pf.text2 = col(1.0, 1.0, 1.0, 0.62);
         pf.place = col(1.0, 1.0, 1.0, 0.50);
         let bar = rf(fx0, 0.0, fx0 + fpw, fh);
-        if let Some(lb) = grad(&rt, pt(0.0, 0.0), pt(0.0, fh), &[(0.0, col(0.0, 0.0, 0.0, 0.88)), (1.0, col(0.10, 0.08, 0.07, 0.62))]) {
+        if backdrop::nitido() {
+            pf.place.a = 0.84;
+            pf.text2.a = 0.86;
+            liquid::reflexo_painel(&rt, bar, fh / 2.0);
+            if h > fh + st.gg_gap {
+                liquid::reflexo_painel(&rt, rf(0.0, fh + st.gg_gap, w_, h), 30.0);
+            }
+        } else if let Some(lb) = grad(&rt, pt(0.0, 0.0), pt(0.0, fh), &[(0.0, col(0.0, 0.0, 0.0, 0.88)), (1.0, col(0.10, 0.08, 0.07, 0.62))]) {
             dc.FillRoundedRectangle(&comum::rr(bar, fh / 2.0, fh / 2.0), &lb);
         }
         liquid::rim(&rt, bar, fh / 2.0, true, 0.8, 1.0, -1.0, -1.0);
@@ -5072,7 +5086,7 @@ fn open_with(mode: i32) {
         st.h = st.field_h;
         st.scroll_now = 0.0;
     }
-    if !st.visible && liquid::golden() && st.foto.is_none() {
+    if !st.visible && liquid::golden() && !backdrop::nitido() && st.foto.is_none() {
         mede_fundo();
         log!("spotlight: fundo atrás do painel {:.2} (tinta {:.0} %)", st.fundo_lum, tinta_gg().a * 100.0);
     }

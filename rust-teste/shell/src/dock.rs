@@ -2405,15 +2405,7 @@ impl LuzDock {
             (0.90, col(0.22, 0.24, 0.32, 0.165)),
             (1.0, col(0.84, 0.92, 1.0, 0.18)),
         ])?;
-        // Reflexo difuso nas faces curvas. O centro é transparente, inclusive sobre preto.
-        let lente = vertical(&[
-            (0.0, col(1.0, 1.0, 1.0, 0.18)),
-            (0.035, col(1.0, 1.0, 1.0, 0.055)),
-            (0.11, col(1.0, 1.0, 1.0, 0.0)),
-            (0.90, col(1.0, 1.0, 1.0, 0.0)),
-            (0.97, col(1.0, 1.0, 1.0, 0.04)),
-            (1.0, col(1.0, 1.0, 1.0, 0.13)),
-        ])?;
+        let lente = crate::liquid::lente(rt, 1.0)?;
         let reflexo = vertical(&[
             (0.0, col(1.0, 1.0, 1.0, 1.0)),
             (0.24, col(0.91, 0.96, 1.0, 0.43)),

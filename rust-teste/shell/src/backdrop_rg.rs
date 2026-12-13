@@ -685,7 +685,8 @@ pub mod rg {
         if !e.pieces.is_empty() {
             hh = e.pieces.iter().map(|p| (p.r.right - p.r.left).min(p.r.bottom - p.r.top)).fold(0.0, f32::max);
         }
-        let (_, dmax, sigma) = lente(current(), e.dock_inferior, hh, px, e.piece_frost);
+        let painel = nitido() && !e.pieces.is_empty() && e.pieces.iter().all(|p| p.painel);
+        let (_, dmax, sigma) = if painel { lente_painel(current(), hh, px) } else { lente(current(), e.dock_inferior, hh, px, e.piece_frost) };
         ((3.0 * sigma + dmax + 4.0).ceil() as i32).clamp(8, COMPOSE_MARGIN)
     }
     const COMPOSE_MARGIN: i32 = 64;
@@ -1621,11 +1622,11 @@ pub mod rg {
     fn fx(dc: &ID2D1DeviceContext, i: usize, id: &GUID) -> Option<ID2D1Effect> {
         let r = rg();
         if r.fx_dc.as_ref() != Some(dc) {
-            r.fx = vec![None; 10];
+            r.fx.clear();
             r.fx_dc = Some(dc.clone());
         }
-        if r.fx.len() < 10 {
-            r.fx.resize(10, None);
+        if r.fx.len() <= i {
+            r.fx.resize(i + 1, None);
         }
         if r.fx[i].is_none() {
             r.fx[i] = unsafe { dc.CreateEffect(id).ok() };
@@ -1659,8 +1660,46 @@ pub mod rg {
     enum Material {
         Vidro,
         Peca,
+        Painel { claro: bool },
         Dock,
         Icone,
+    }
+    impl Material {
+        fn lente_do_dock(self) -> bool {
+            matches!(self, Self::Dock | Self::Painel { .. })
+        }
+    }
+
+    // Alfa = ganho * luminância + deslocamento, limitado a [0,1]. Só sombreia
+    // regiões claras sob texto branco (e vice-versa). Também usado pelo HLSL.
+    fn curva_painel(claro: bool) -> (f32, f32) {
+        if claro { (-0.68, 0.58) } else { (0.68, -0.10) }
+    }
+
+    fn lente_painel(s: Style, h: f32, px: f32) -> (f32, f32, f32) {
+        let (faixa, desvio, sigma) = lente(s, true, h, px, 0.0);
+        // Separar os caracteres da janela de trás dos rótulos do painel.
+        (faixa, desvio, 4.0 * px + 0.8 * sigma)
+    }
+
+    #[test]
+    fn painel_nitido_conserva_contraste_sem_tingir_a_lente() {
+        for k in [0.0, 0.5, 1.0] {
+            let s = Style { liquid: true, tint_k: k, refraction: 0.0, ..Style::default() };
+            let (faixa, desvio, sigma) = lente_painel(s, 64.0, 1.0);
+            assert_eq!(desvio, 0.0);
+            assert!(sigma >= 4.0);
+            assert_eq!(lente_painel(s, 128.0, 2.0), (2.0 * faixa, 0.0, 2.0 * sigma));
+            for cor in [col(0.09, 0.07, 0.06, 0.42), col(0.98, 0.98, 0.99, 0.74)] {
+                let t = contraste_painel(cor, k);
+                assert_eq!((t.r, t.g), (t.b, t.b));
+                assert!((0.5..=1.0).contains(&t.a));
+                assert_eq!(t.r > 0.5, cor.r > 0.5);
+                let (ganho, bias) = curva_painel(t.r > 0.5);
+                assert!((ganho * t.r + bias) <= 0.0);
+                assert!((ganho * (1.0 - t.r) + bias) >= 0.55);
+            }
+        }
     }
 
     const DISPERSAO_DOCK: f32 = 0.035;
@@ -1735,12 +1774,18 @@ pub mod rg {
         true
     }
 
+    pub(super) unsafe fn foto_painel(dc: &ID2D1DeviceContext, area: RectF, rad: f32, tint: Cor) {
+        let (x, y) = (area.left, area.top);
+        draw_piece(dc, x, y, x, y, area.right - x, area.bottom - y, rad, ui::foto_scale(), tint, Material::Painel { claro: tint.r > 0.5 }, 0.0, 0.0);
+    }
+
     /// Desenha uma peça: a tela atrás de [sx, sy, sx + w, sy + h] (px da tela capturada) em (ox, oy) do dc
     unsafe fn draw_piece(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, tint: Cor, material: Material, min_frost: f32, piso: f32) {
         let s = current();
-        let dock = material == Material::Dock;
+        let painel = matches!(material, Material::Painel { .. });
+        let dock = material.lente_do_dock();
         let with_tint = material == Material::Peca;
-        let (bezel, dmax, sigma) = lente(s, dock, w.min(h), px, min_frost);
+        let (bezel, dmax, sigma) = if painel { lente_painel(s, w.min(h), px) } else { lente(s, dock, w.min(h), px, min_frost) };
         let scale = 2.0 * dmax + 2.0;
         let m = 3.0 * sigma + dmax + 2.0;
         let r = rg();
@@ -1748,7 +1793,7 @@ pub mod rg {
         const STEP: i32 = 32;
         let (mw, mh) = (w.ceil() as i32, h.ceil() as i32);
         let qw = if mw > 2 * STEP { (mw + STEP - 1) / STEP * STEP } else { mw };
-        let qh = if !dock && mh > 2 * STEP { (mh + STEP - 1) / STEP * STEP } else { mh };
+        let qh = if material != Material::Dock && mh > 2 * STEP { (mh + STEP - 1) / STEP * STEP } else { mh };
         if r.cromatico < 0 {
             r.cromatico = (shell::setting("vidro_cromatico", "1") != "0") as i32;
         }
@@ -1817,8 +1862,29 @@ pub mod rg {
             } else if let Ok(o) = if dmax == 0.0 { sat.GetOutput() } else { disp.GetOutput() } {
                 dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             }
+            if let Material::Painel { claro } = material {
+                // O mapa de contraste usa a luminância do desfoque já calculado.
+                // Em alfa pré-multiplicado o branco tem RGB = alfa e o preto RGB = 0.
+                if let Some(mask) = fx(dc, 10, &CLSID_D2D1ColorMatrix) {
+                    let (gain, bias) = curva_painel(claro);
+                    let mut cm = [0f32; 20];
+                    for c in (if claro { 0 } else { 3 })..4 {
+                        cm[c] = 0.2126 * gain;
+                        cm[4 + c] = 0.7152 * gain;
+                        cm[8 + c] = 0.0722 * gain;
+                        cm[16 + c] = bias;
+                    }
+                    input(&mask, 0, &sat);
+                    set_floats(&mask, D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &cm);
+                    set_u32(&mask, D2D1_COLORMATRIX_PROP_ALPHA_MODE.0 as u32, D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.0 as u32);
+                    let _ = mask.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1u32.to_le_bytes());
+                    if let Ok(o) = mask.GetOutput() {
+                        dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                    }
+                }
+            }
         }
-        if dock {
+        if material == Material::Dock {
             return; // tinta na Composição, luz no Dock; sem o véu e o ruído dos painéis
         }
         let fill = |c: Cor| {
@@ -1826,6 +1892,13 @@ pub mod rg {
                 dc.FillRectangle(&rf(ox, oy, ox + w, oy + h), &b);
             }
         };
+        if let Material::Painel { claro } = material {
+            if s.tint_k > 0.0 {
+                let c = if claro { 1.0 } else { 0.0 };
+                fill(col(c, c, c, s.tint_k * s.tint_k));
+            }
+            return; // Sem véu branco nem granulação sob o texto.
+        }
         if with_tint {
             let mut t = adjust_tint(tint);
             // vidro pela GPU no claro (Nítido): o material do shader já é o do Dock da Apple; a tinta cinza por cima virava
@@ -1945,7 +2018,8 @@ pub mod rg {
                     };
                     dc.PushLayer(&lp, None);
                     std::mem::ManuallyDrop::into_inner(lp.geometricMask);
-                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, Material::Peca, e.piece_frost, p.piso);
+                    let material = if p.painel && nitido() { Material::Painel { claro: e.piece_tint.r > 0.5 } } else { Material::Peca };
+                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, material, e.piece_frost, p.piso);
                     dc.PopLayer();
                 }
             }

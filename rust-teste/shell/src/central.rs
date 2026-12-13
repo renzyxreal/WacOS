@@ -2652,17 +2652,21 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
             rad += gx.min(gy);
         }
         if em_foto {
-            backdrop::foto_vidro(dc, r, rad, tint);
+            backdrop::foto_painel(dc, r, rad, tint);
         } else {
             let pr = rf(r.left * k, r.top * k, r.right * k, r.bottom * k);
             if real {
-                pieces.push(backdrop::Piece { r: pr, radius: rad * k, ..Default::default() });
+                pieces.push(backdrop::Piece { r: pr, radius: rad * k, painel: true, ..Default::default() });
             } else {
-                tglass_rect(pr, rad * k, tint);
+                tglass_rect(pr, rad * k, if backdrop::nitido() { backdrop::tinta_painel(tint) } else { tint });
             }
         }
-        br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.03 } else { 0.06 }));
-        dc.FillRoundedRectangle(&comum::rr(r, rad, rad), &br);
+        if backdrop::nitido() {
+            liquid::reflexo_painel(&rt, r, rad);
+        } else {
+            br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.03 } else { 0.06 }));
+            dc.FillRoundedRectangle(&comum::rr(r, rad, rad), &br);
+        }
         let (lpx, lpy) = if cs.luz.x >= 0.0 { (cs.luz.x, cs.luz.y) } else { (cs.hover.x, cs.hover.y) };
         let (lx, ly) = if hov { (((lpx - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0), ((lpy - r.top) / (r.bottom - r.top).max(1.0)).clamp(0.0, 1.0)) } else { (-1.0, -1.0) };
         let spec = if hov {

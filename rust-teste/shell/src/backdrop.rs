@@ -62,6 +62,8 @@ impl Default for Style {
 pub struct Piece {
     pub r: RectF,
     pub radius: f32,
+    /// Spotlight e Central: lente do Dock com contraste para texto.
+    pub painel: bool,
     pub goo: bool,
     pub cap: RectF,
     pub cap_r: f32,
@@ -95,6 +97,22 @@ pub fn current() -> Style {
 /// Liquid Glass ligado (e transparência não reduzida)
 pub fn liquid() -> bool {
     STYLE.get().liquid && !STYLE.get().reduce
+}
+pub fn nitido() -> bool {
+    liquid() && !current().tinted
+}
+
+// O texto branco da Central e do Golden Gate precisa continuar legível sobre
+// janelas brancas. Usar preto/branco neutro preserva a matiz do fundo.
+fn contraste_painel(tinta: Cor, k: f32) -> Cor {
+    let claro = tinta.r > 0.5;
+    let cor = if claro { 1.0 } else { 0.0 };
+    let base = if claro { 0.55 } else { 0.50 };
+    col(cor, cor, cor, base + (1.0 - base) * k * k)
+}
+
+pub fn tinta_painel(tinta: Cor) -> Cor {
+    if nitido() { contraste_painel(tinta, current().tint_k) } else { adjust_tint(tinta) }
 }
 /// O HostBackdrop do Windows já vem fosco. No Nítido, misture-o com a área
 /// de trabalho real em vez de saturar e desfocar toda a peça uma segunda vez.
@@ -368,7 +386,6 @@ fn pecas_sem_real(e: &mut Entry, ativo: bool) -> Result<()> {
         kids.InsertAbove(&v, &below)?;
         e.pecas_fosco.push(v);
     }
-    let pt0 = adjust_tint(e.piece_tint);
     for (i, v) in e.pecas_fosco.iter().enumerate() {
         let k = i / 2;
         if k >= e.pieces.len() {
@@ -376,6 +393,7 @@ fn pecas_sem_real(e: &mut Entry, ativo: bool) -> Result<()> {
             continue;
         }
         let pc = &e.pieces[k];
+        let pt0 = if pc.painel { tinta_painel(e.piece_tint) } else { adjust_tint(e.piece_tint) };
         let pt_ = Cor { a: pt0.a.max(pc.piso.min(1.0)), ..pt0 };
         let (pw, ph) = (pc.r.right - pc.r.left, pc.r.bottom - pc.r.top);
         v.SetOffset(Vector3 { X: pc.r.left, Y: pc.r.top, Z: 0.0 })?;
@@ -438,7 +456,7 @@ fn apply(e: &mut Entry) -> Result<()> {
             let p = e.pieces[0].clone();
             if p.r.left <= 1.0 && p.r.top <= 1.0 && p.r.right >= e.w - 1.0 && p.r.bottom >= e.h - 1.0 {
                 e.geo.SetCornerRadius(v2(p.radius, p.radius))?;
-                let mut pt_ = adjust_tint(e.piece_tint);
+                let mut pt_ = if p.painel { tinta_painel(e.piece_tint) } else { adjust_tint(e.piece_tint) };
                 pt_.a = pt_.a.max(p.piso.min(1.0));
                 e.tint_brush.SetColor(ucol(pt_.r, pt_.g, pt_.b, pt_.a))?;
             } else {
@@ -884,7 +902,7 @@ pub fn set(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor) {
 pub fn set_backdrop(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor, dock_inferior: bool) {
     let Some(e) = entry(h) else { return };
     let same_tint = e.dock_inferior == dock_inferior && e.tint_in.r == tint.r && e.tint_in.g == tint.g && e.tint_in.b == tint.b && e.tint_in.a == tint.a;
-    if e.has_set && e.w == w && e.h == hgt && e.radius == radius && same_tint {
+    if e.has_set && e.pieces.is_empty() && e.w == w && e.h == hgt && e.radius == radius && same_tint {
         // vidro real: redesenha sempre com o fundo atual (o seletor do Alt+Tab reabre no mesmo lugar)
         if e.real {
             rg::redraw_se_mudou(e);
@@ -915,9 +933,12 @@ pub fn set_pieces(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_fr
         && e.w == w
         && e.h == hgt
         && e.pieces.len() == pieces.len()
+        && e.piece_frost == min_frost
         && e.piece_tint.r == tint.r
+        && e.piece_tint.g == tint.g
+        && e.piece_tint.b == tint.b
         && e.piece_tint.a == tint.a
-        && e.pieces.iter().zip(pieces).all(|(a, b)| a.r.left == b.r.left && a.r.top == b.r.top && a.r.right == b.r.right && a.r.bottom == b.r.bottom && a.radius == b.radius && a.goo == b.goo && a.broken == b.broken && a.circ.len() == b.circ.len());
+        && e.pieces.iter().zip(pieces).all(|(a, b)| a.painel == b.painel && a.piso == b.piso && a.r.left == b.r.left && a.r.top == b.r.top && a.r.right == b.r.right && a.r.bottom == b.r.bottom && a.radius == b.radius && a.goo == b.goo && a.broken == b.broken && a.circ.len() == b.circ.len());
     if same {
         if e.real {
             rg::redraw_se_mudou(e); // o Central, o Spotlight e a Ilha chamam a cada quadro da animação
@@ -1000,7 +1021,16 @@ pub fn foto_fundo(dc: &ID2D1DeviceContext, papel: &ID2D1Bitmap) {
 pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor) {
     foto_backdrop(dc, r, radius, tint, false);
 }
+pub unsafe fn foto_painel(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor) {
+    foto_material(dc, r, radius, tint, false, nitido());
+}
 pub unsafe fn foto_backdrop(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor, dock_inferior: bool) {
+    foto_material(dc, r, radius, tint, dock_inferior, false);
+}
+unsafe fn foto_material(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor, dock_inferior: bool, painel: bool) {
+    if r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
     let Some(fundo) = FOTO_FUNDO.get().as_ref() else {
         fill_tint(dc, r, radius, tint);
         return;
@@ -1018,14 +1048,26 @@ pub unsafe fn foto_backdrop(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint
         dc.PushLayer(&lp, None);
         drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
         dc.SetTransform(&mat::ident()); // o fundo está em px da tela da foto
-        if !(dock_inferior && s.real && rg::foto_dock(dc, r, radius)) {
-            let img = if dock_inferior && liquid() && !s.tinted { &fundo.neutro } else { &fundo.vibrante };
+        if painel && s.real {
+            // O painel está em DIP locais. A lente lê o papel em pixels da tela inteira.
+            let area = rf(r.left * t.M11 + t.M31, r.top * t.M22 + t.M32, r.right * t.M11 + t.M31, r.bottom * t.M22 + t.M32);
+            rg::foto_painel(dc, area, radius * t.M11, tint);
+        } else if !(dock_inferior && s.real && rg::foto_dock(dc, r, radius)) {
+            let img = if painel || (dock_inferior && nitido()) { &fundo.neutro } else { &fundo.vibrante };
             dc.DrawImage(img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         }
         dc.SetTransform(&t);
         dc.PopLayer();
     }
-    fill_tint(dc, r, radius, tint);
+    if painel {
+        if !s.real {
+            if let Ok(b) = dc.CreateSolidColorBrush(&tinta_painel(tint), None) {
+                dc.FillRoundedRectangle(&comum::rr(r, radius, radius), &b);
+            }
+        }
+    } else {
+        fill_tint(dc, r, radius, tint);
+    }
 }
 /// a foto de um painel com Piece::piso (alertas, Executar, Cores/Fontes): a tinta não desce abaixo da do painel, como
 /// ao vivo

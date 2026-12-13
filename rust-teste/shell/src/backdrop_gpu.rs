@@ -92,7 +92,7 @@ float3 fundo(float2 q) { return T0.SampleLevel(S0, clamp(q / c.z, 0.5, d.zw - 0.
 // a = (w, h, raio, faixa da lente); b = (desvio máx, máx do snell, dispersão, saturação)
 // c = (deslocamento do recorte x, y, ds, lupa); d = (1/larg, 1/alt, larg válida, alt válida) do fundo desfocado
 // e = (px, ganho do brilho, clarear, faixa do brilho); f = (luz x, luz y, teto da lupa, mistura da curva)
-// g = (luma mínima, luma máxima, ícone, expoente da superelipse ou fração radial da lente)
+// g.z = 1 ícone, 0 vidro, -1 painel escuro, -2 painel claro. Nos painéis g.xy é a curva de contraste.
 float4 ps_vidro(V i) : SV_Target {
     float2 p = i.pos.xy;
     float2 hs = a.xy * 0.5;
@@ -137,7 +137,12 @@ float4 ps_vidro(V i) : SV_Target {
     float lum = dot(col, w709);
     col = saturate(lerp(lum.xxx, col, b.w) + e.z);
     float l2 = max(dot(col, w709), 1e-3);
-    col = saturate(col + (lerp(g.x, g.y, l2) - l2) * f.w); // soma (não multiplica): o preto também sobe
+    if (g.z < -0.5) {
+        float shade = g.z < -1.5 ? 1.0 : 0.0;
+        col = lerp(col, shade.xxx, saturate(g.x * lum + g.y));
+    } else {
+        col = saturate(col + (lerp(g.x, g.y, l2) - l2) * f.w);
+    }
     // fio de luz da Apple: 1 px, a luz principal no alto à esquerda e a de preenchimento embaixo à direita; nos lados
     // retos quase some. Um brilho bem curto (3 px) logo para dentro, sem a faixa leitosa
     float px = e.x;
@@ -348,7 +353,7 @@ float4 ps_vidro(V i) : SV_Target {
             let s = current();
             let k = s.refraction.clamp(0.0, 1.0);
             let (wc, hc) = (w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32);
-            let dock = material == Material::Dock;
+            let dock = material.lente_do_dock();
             let kk = if !cromatico { 0.0 } else if dock { DISPERSAO_DOCK } else { 0.06 };
             let (dmax, bezel) = if dock { (dmax, bezel) } else { (dmax * 0.45, bezel * 0.7) };
             // a lupa do miolo: lê um pouco para o centro (aumenta), no máximo 5 % do lado menor
@@ -427,6 +432,12 @@ float4 ps_vidro(V i) : SV_Target {
             let mk = if dock { 1.0 } else { (2.0 * s.tint_k).clamp(0.25, 1.0) };
             let (sat, clarear, lmin, lmax) = (1.0 + (sat - 1.0) * mk, clarear * mk, lmin * mk, 1.0 + (lmax - 1.0) * mk);
             let perfil = if icone { 5.0 } else if dock { RADIAL_DOCK } else { 0.0 };
+            let forma = if let Material::Painel { claro } = material {
+                let (gain, bias) = curva_painel(claro);
+                [gain, bias, if claro { -2.0 } else { -1.0 }, perfil]
+            } else {
+                [lmin, lmax, if icone { 1.0 } else { 0.0 }, perfil]
+            };
             passada(
                 g,
                 &ctx,
@@ -435,7 +446,7 @@ float4 ps_vidro(V i) : SV_Target {
                 out,
                 wc,
                 hc,
-                &[[w, h, rad, bezel], [dmax, g.snmax, kk, sat], [sx - x0, sy - y0, ds, lupa], inv, [px, ganho, clarear, faixa], [-1.0, -1.0, lupa_teto, curva], [lmin, lmax, if icone { 1.0 } else { 0.0 }, perfil]],
+                &[[w, h, rad, bezel], [dmax, g.snmax, kk, sat], [sx - x0, sy - y0, ds, lupa], inv, [px, ganho, clarear, faixa], [-1.0, -1.0, lupa_teto, curva], forma],
             );
             ctx.OMSetRenderTargets(Some(&[None]), None);
             let bmp = out.bmp.as_ref().ok_or(Error::from(E_FAIL))?;
