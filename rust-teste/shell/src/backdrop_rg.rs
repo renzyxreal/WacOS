@@ -1588,8 +1588,8 @@ pub mod rg {
     }
     /// Mapa de deslocamento de uma peça arredondada (px): na faixa da borda cada ponto lê a tela um pouco mais para
     /// dentro (lente convexa); no miolo, nada. R = deslocamento em x, G = em y
-    fn map_for(w: i32, h: i32, rad: f32, bezel: f32, dmax: f32, scale: f32) -> Option<ID2D1Bitmap> {
-        let key = format!("{w}|{h}|{rad:.1}|{bezel:.1}|{dmax:.1}");
+    fn map_for(w: i32, h: i32, rad: f32, bezel: f32, dmax: f32, scale: f32, radial: f32) -> Option<ID2D1Bitmap> {
+        let key = format!("{w}|{h}|{rad:.1}|{bezel:.1}|{dmax:.1}|{radial}");
         let r = rg();
         if let Some(b) = r.maps.get(&key) {
             return Some(b.clone());
@@ -1599,12 +1599,15 @@ pub mod rg {
         }
         let rr_ = rad.min(w as f32 / 2.0).min(h as f32 / 2.0);
         let mut px = vec![0u32; (w * h).max(0) as usize];
+        let (kx, ky) = (2.0 / w as f32, 2.0 / h as f32);
         for y in 0..h {
+            let cy = (y as f32 + 0.5) * ky - 1.0;
             for x in 0..w {
                 let (sdf, nx, ny) = sdf_rr(x, y, w, h, rr_);
                 let t = (-sdf / bezel).clamp(0.0, 1.0);
                 let mag = dmax * snell_at(t);
-                let (dx, dy) = (-nx * mag, -ny * mag); // lê para dentro
+                let cx = (x as f32 + 0.5) * kx - 1.0;
+                let (dx, dy) = (-(nx + (cx - nx) * radial) * mag, -(ny + (cy - ny) * radial) * mag);
                 let rr8 = (((0.5 + dx / scale) * 255.0).round() as i32).clamp(0, 255) as u32;
                 let gg8 = (((0.5 + dy / scale) * 255.0).round() as i32).clamp(0, 255) as u32;
                 px[(y * w + x) as usize] = 0xFF00_0000 | (rr8 << 16) | (gg8 << 8) | 128;
@@ -1661,7 +1664,13 @@ pub mod rg {
     }
 
     const DISPERSAO_DOCK: f32 = 0.035;
-    const SATURACAO_DOCK: f32 = 1.30;
+    // Parte radial da lente: uma linha vertical também se curva ao cruzar a borda
+    // horizontal. Normalizar por semieixo limita o deslocamento mesmo num Dock comprido.
+    const RADIAL_DOCK: f32 = 0.38;
+
+    fn saturacao_dock(s: Style) -> f32 {
+        if s.tinted { 1.30 } else { 1.0 }
+    }
 
     /// Faixa da lente, desvio máximo e sigma em pixels. A montagem precisa reservar
     /// a mesma margem que o desenho vai ler, inclusive com a refração desligada.
@@ -1670,11 +1679,31 @@ pub mod rg {
         if dock {
             // O Dock é raso: puxar quase a altura toda invertia as letras das janelas até o
             // centro e abria franjas RGB de vários pixels. Mesmo perfil no D2D e no shader.
-            ((h * 0.21).min(16.0 * px), (h * 0.46).min(34.0 * px) * k, (3.0 + 9.0 * s.tint_k) * px)
+            let sigma = if s.tinted { 3.0 + 9.0 * s.tint_k } else { 10.0 * s.tint_k * s.tint_k };
+            ((h * 0.24).min(18.0 * px), (h * 0.46).min(34.0 * px) * k, sigma * px)
         } else {
             // glassBackground (guia, seção 29): refração 0,6 = o medido, 0 = 40 %, 1 = 140 %
             ((h * 0.25).clamp(4.0 * px, 20.0 * px), (h * 0.8).min(60.0 * px) * (0.4 + k), (0.6 + 11.0 * s.tint_k).max(min_frost) * px)
         }
+    }
+
+    #[test]
+    fn nitido_sem_tinta_preserva_o_fundo_e_a_lente() {
+        let s = Style { liquid: true, tint_k: 0.0, ..Style::default() };
+        let (_, desvio, sigma) = lente(s, true, 48.0, 1.0, 0.0);
+        assert!(desvio > 0.0);
+        assert_eq!(sigma, 0.0);
+        assert_eq!(saturacao_dock(s), 1.0);
+        assert_eq!(opacidade_fosco_dock(s, false), 0.0);
+        assert_eq!(opacidade_fosco_dock(s, true), 1.0);
+        assert_eq!(opacidade_fosco_dock(Style { reduce: true, ..s }, false), 1.0);
+        let meio = Style { tint_k: 0.5, ..s };
+        assert_eq!(opacidade_fosco_dock(meio, false), 0.5);
+        assert_eq!(lente(meio, true, 48.0, 1.0, 0.0).2, 2.5);
+        let tingido = Style { tinted: true, ..s };
+        assert_eq!(opacidade_fosco_dock(tingido, false), 1.0);
+        assert!(lente(tingido, true, 48.0, 1.0, 0.0).2 > 0.0);
+        assert!(saturacao_dock(tingido) > 1.0);
     }
 
     #[test]
@@ -1727,7 +1756,8 @@ pub mod rg {
         // numa passada; se não der, segue pela cadeia do D2D abaixo
         let cromatico = r.cromatico == 1 && dmax > 0.0;
         let pela_gpu = gpu::desenhar(dc, ox, oy, sx, sy, w, h, rad, px, sigma, bezel, dmax, material, cromatico);
-        let map = if pela_gpu { None } else { map_for(qw, qh, rad, bezel, dmax, scale) };
+        let radial = if dock { RADIAL_DOCK } else { 0.0 };
+        let map = if pela_gpu { None } else { map_for(qw, qh, rad, bezel, dmax, scale, radial) };
         let (crop, blur, sat, disp, map_t) = if pela_gpu {
             (None, None, None, None, None)
         } else {
@@ -1740,8 +1770,8 @@ pub mod rg {
             input(&blur, 0, &crop);
             set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma.max(0.01));
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32);
-            input(&sat, 0, &blur);
-            set_f32(&sat, D2D1_SATURATION_PROP_SATURATION.0 as u32, if dock { SATURACAO_DOCK } else { 1.8 });
+            input(&sat, 0, if sigma < 0.3 { &crop } else { &blur });
+            set_f32(&sat, D2D1_SATURATION_PROP_SATURATION.0 as u32, if dock { saturacao_dock(s) } else { 1.8 });
             map_t.SetInput(0, &map.cast::<ID2D1Image>().unwrap(), true);
             let (ksx, ksy) = (mw as f32 / qw as f32, mh as f32 / qh as f32);
             set_floats(&map_t, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_3X2, &[ksx, 0.0, 0.0, ksy, sx, sy]);
@@ -1784,7 +1814,7 @@ pub mod rg {
                         dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, if k3 == 0 { D2D1_COMPOSITE_MODE_SOURCE_OVER } else { D2D1_COMPOSITE_MODE_PLUS });
                     }
                 }
-            } else if let Ok(o) = disp.GetOutput() {
+            } else if let Ok(o) = if dmax == 0.0 { sat.GetOutput() } else { disp.GetOutput() } {
                 dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             }
         }
@@ -1964,6 +1994,9 @@ pub mod rg {
                 Ok(())
             })();
             if res.is_ok() {
+                if e.dock_inferior {
+                    let _ = e.blur.SetOpacity(1.0);
+                }
                 e.real = true;
                 redraw(e);
                 return;
@@ -1977,6 +2010,16 @@ pub mod rg {
             }
         }
         e.real = false;
+        if e.dock_inferior {
+            let s = current();
+            let sem = SEM_TRANSP.load(Ordering::Relaxed);
+            if s.liquid && !s.reduce && !s.tinted && !sem {
+                if let Some(host) = &e.host_brush {
+                    let _ = e.blur.SetBrush(host);
+                }
+            }
+            let _ = e.blur.SetOpacity(opacidade_fosco_dock(s, sem));
+        }
     }
 
     include!("backdrop_gpu.rs");

@@ -96,6 +96,15 @@ pub fn current() -> Style {
 pub fn liquid() -> bool {
     STYLE.get().liquid && !STYLE.get().reduce
 }
+/// O HostBackdrop do Windows já vem fosco. No Nítido, misture-o com a área
+/// de trabalho real em vez de saturar e desfocar toda a peça uma segunda vez.
+fn opacidade_fosco_dock(s: Style, sem_transparencia: bool) -> f32 {
+    if s.liquid && !s.reduce && !s.tinted && !sem_transparencia {
+        s.tint_k
+    } else {
+        1.0
+    }
+}
 /// vidro real ativo (captura das janelas + refração: backdrop_rg.rs)
 pub fn real() -> bool {
     STYLE.get().real && rg::active()
@@ -888,6 +897,9 @@ pub fn set_backdrop(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor, dock_infe
     e.h = hgt;
     e.radius = radius;
     e.tint_in = tint;
+    if e.dock_inferior && !dock_inferior {
+        let _ = e.blur.SetOpacity(1.0);
+    }
     e.dock_inferior = dock_inferior;
     e.has_set = true;
     if size_only && !liquid() {
@@ -961,20 +973,25 @@ pub fn after_commit(to: HWND, msg: u32) {
 pub fn capture_visible(_show: bool) {}
 // ---------------------------------------------------------------------------
 // modo foto: o vidro desenhado no bitmap da foto (papel de parede desfocado + vibrância + tinta)
-static FOTO_FUNDO: Global<Option<ID2D1Image>> = Global::new(None);
+struct FundoFoto {
+    neutro: ID2D1Image,
+    vibrante: ID2D1Image,
+}
+static FOTO_FUNDO: Global<Option<FundoFoto>> = Global::new(None);
 /// o papel de parede da foto (desfocado e saturado como o fosco do vidro), na escala da tela da foto
 pub fn foto_fundo(dc: &ID2D1DeviceContext, papel: &ID2D1Bitmap) {
     rg::foto_fundo(dc, papel);
     unsafe {
-        let r = (|| -> Result<ID2D1Image> {
+        let r = (|| -> Result<FundoFoto> {
             let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             blur.SetInput(0, papel, true);
             blur.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(FROST * 2.0).to_le_bytes())?;
             blur.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes())?;
             let sat = dc.CreateEffect(&CLSID_D2D1Saturation)?;
-            sat.SetInput(0, &blur.GetOutput()?, true);
+            let neutro = blur.GetOutput()?;
+            sat.SetInput(0, &neutro, true);
             sat.SetValue(D2D1_SATURATION_PROP_SATURATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &VIBRANCE.to_le_bytes())?;
-            sat.GetOutput()
+            Ok(FundoFoto { neutro, vibrante: sat.GetOutput()? })
         })();
         *FOTO_FUNDO.get() = r.ok();
     }
@@ -984,19 +1001,26 @@ pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: C
     foto_backdrop(dc, r, radius, tint, false);
 }
 pub unsafe fn foto_backdrop(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor, dock_inferior: bool) {
-    let Some(img) = FOTO_FUNDO.get().clone() else {
+    let Some(fundo) = FOTO_FUNDO.get().as_ref() else {
         fill_tint(dc, r, radius, tint);
         return;
     };
     let mut t = Default::default();
     dc.GetTransform(&mut t);
+    let s = current();
+    let opacity = if dock_inferior && !s.real { opacidade_fosco_dock(s, false) } else { 1.0 };
+    if opacity == 0.0 {
+        fill_tint(dc, r, radius, tint);
+        return;
+    }
     if let Ok(g) = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(r, radius, radius)) {
-        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(g.into())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(g.into())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
         dc.PushLayer(&lp, None);
         drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
         dc.SetTransform(&mat::ident()); // o fundo está em px da tela da foto
-        if !(dock_inferior && current().real && rg::foto_dock(dc, r, radius)) {
-            dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        if !(dock_inferior && s.real && rg::foto_dock(dc, r, radius)) {
+            let img = if dock_inferior && liquid() && !s.tinted { &fundo.neutro } else { &fundo.vibrante };
+            dc.DrawImage(img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         }
         dc.SetTransform(&t);
         dc.PopLayer();

@@ -1909,7 +1909,10 @@ fn glass_tint() -> Cor {
     let dark = ui::dark();
     let mut tint = if dark { col(0.13, 0.14, 0.15, 0.50) } else { col(0.98, 0.98, 0.99, 0.38) };
     if pos() == 0 && backdrop::liquid() {
-        tint = if dark { col(0.11, 0.12, 0.15, 0.20) } else { col(0.96, 0.98, 1.0, 0.20) };
+        // Nítido automático: conservar a cor da tela. A cor ou opacidade
+        // escolhida explicitamente continua valendo nos dois materiais.
+        let a = if backdrop::current().tinted || d().vidro_cor != 0 { 0.20 } else { 0.0 };
+        tint = if dark { col(0.11, 0.12, 0.15, a) } else { col(0.96, 0.98, 1.0, a) };
     } else if tahoe() {
         tint = if dark { col(0.28, 0.28, 0.29, 0.39) } else { col(0.56, 0.56, 0.57, 0.39) };
     }
@@ -2388,6 +2391,7 @@ unsafe fn gradient(rt: &ID2D1RenderTarget, a: Ponto, b: Ponto, stops: &[(f32, Co
 struct LuzDock {
     alvo: ID2D1RenderTarget,
     corpo: ID2D1LinearGradientBrush,
+    lente: ID2D1LinearGradientBrush,
     reflexo: ID2D1LinearGradientBrush,
 }
 impl LuzDock {
@@ -2401,6 +2405,15 @@ impl LuzDock {
             (0.90, col(0.22, 0.24, 0.32, 0.165)),
             (1.0, col(0.84, 0.92, 1.0, 0.18)),
         ])?;
+        // Reflexo difuso nas faces curvas. O centro é transparente, inclusive sobre preto.
+        let lente = vertical(&[
+            (0.0, col(1.0, 1.0, 1.0, 0.18)),
+            (0.035, col(1.0, 1.0, 1.0, 0.055)),
+            (0.11, col(1.0, 1.0, 1.0, 0.0)),
+            (0.90, col(1.0, 1.0, 1.0, 0.0)),
+            (0.97, col(1.0, 1.0, 1.0, 0.04)),
+            (1.0, col(1.0, 1.0, 1.0, 0.13)),
+        ])?;
         let reflexo = vertical(&[
             (0.0, col(1.0, 1.0, 1.0, 1.0)),
             (0.24, col(0.91, 0.96, 1.0, 0.43)),
@@ -2408,7 +2421,7 @@ impl LuzDock {
             (0.80, col(0.91, 0.96, 1.0, 0.34)),
             (1.0, col(0.95, 0.98, 1.0, 0.86)),
         ])?;
-        Some(Self { alvo: rt.clone(), corpo, reflexo })
+        Some(Self { alvo: rt.clone(), corpo, lente, reflexo })
     }
 
     unsafe fn desenha(&self, br: &ID2D1SolidColorBrush, bg: RectF, rad: f32, px: f32, dark: bool) {
@@ -2419,16 +2432,30 @@ impl LuzDock {
             let raio = (rad - d).max(0.0);
             comum::rr(rf(r.left + d, r.top + d, r.right - d, r.bottom - d), raio, raio)
         };
-        for b in [&self.corpo, &self.reflexo] {
-            b.SetStartPoint(pt(0.0, r.top));
-            b.SetEndPoint(pt(0.0, r.bottom));
+        let s = backdrop::current();
+        if s.tinted {
+            self.corpo.SetStartPoint(pt(0.0, r.top));
+            self.corpo.SetEndPoint(pt(0.0, r.bottom));
+            self.corpo.SetOpacity(if dark { 1.0 } else { 0.83 });
+            self.alvo.FillRoundedRectangle(&faixa(0.0), &self.corpo);
+        } else if s.real && s.refraction > 0.0 && !crate::leve::ativo() {
+            // A luz acompanha a curvatura da lente. O fio de contorno é independente.
+            self.lente.SetStartPoint(pt(0.0, r.top));
+            self.lente.SetEndPoint(pt(0.0, r.bottom));
+            self.lente.SetOpacity(s.refraction.sqrt());
+            self.alvo.FillRoundedRectangle(&faixa(0.0), &self.lente);
         }
-        self.corpo.SetOpacity(if dark { 1.0 } else { 0.83 });
-        self.alvo.FillRoundedRectangle(&faixa(0.0), &self.corpo);
         let fio = comum::vidro::contorno();
         if fio <= 0.0 {
             return;
         }
+        // Luz oblíqua nas duas extremidades, sem clarear o miolo. A inclinação
+        // diminui com a largura para o brilho não sumir em Docks compridos.
+        let h = r.bottom - r.top;
+        let meio = (r.left + r.right) * 0.5;
+        let dx = 0.12 * h * h / (r.right - r.left).max(h);
+        self.reflexo.SetStartPoint(pt(meio - dx, r.top - 0.06 * h));
+        self.reflexo.SetEndPoint(pt(meio + dx, r.bottom + 0.06 * h));
         // A sombra recorta o fio mesmo sobre uma janela branca.
         br.SetColor(&col(0.02, 0.03, 0.08, 0.16 * fio));
         self.alvo.DrawRoundedRectangle(&faixa(-0.5 * px), br, px, None);

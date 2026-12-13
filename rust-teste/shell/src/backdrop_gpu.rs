@@ -92,7 +92,7 @@ float3 fundo(float2 q) { return T0.SampleLevel(S0, clamp(q / c.z, 0.5, d.zw - 0.
 // a = (w, h, raio, faixa da lente); b = (desvio máx, máx do snell, dispersão, saturação)
 // c = (deslocamento do recorte x, y, ds, lupa); d = (1/larg, 1/alt, larg válida, alt válida) do fundo desfocado
 // e = (px, ganho do brilho, clarear, faixa do brilho); f = (luz x, luz y, teto da lupa, mistura da curva)
-// g = (luma mínima, luma máxima da curva, 0, 0): a receita dockLight/dockDark do macOS 26 (CoreMaterial)
+// g = (luma mínima, luma máxima, ícone, expoente da superelipse ou fração radial da lente)
 float4 ps_vidro(V i) : SV_Target {
     float2 p = i.pos.xy;
     float2 hs = a.xy * 0.5;
@@ -126,7 +126,8 @@ float4 ps_vidro(V i) : SV_Target {
     float cov = saturate(0.5 - sd);
     float dd = max(-sd, 0);
     float t = saturate(dd / max(a.w, 1e-3));
-    float2 D = -n * (b.x * snell(t) / b.y);
+    float2 dir = g.z > 0.5 ? n : lerp(n, cp / hs, g.w);
+    float2 D = -dir * (b.x * snell(t) / b.y);
     D += clamp(-cp * c.w, -f.z, f.z);
     float2 base = p + c.xy;
     float3 col = float3(fundo(base + D * (1 + b.z)).r, fundo(base + D).g, fundo(base + D * (1 - b.z)).b);
@@ -257,8 +258,7 @@ float4 ps_vidro(V i) : SV_Target {
         Ok(())
     }
     /// uma textura de trabalho de pelo menos w x h (cresce em degraus de 64 px: a animação de um painel não recria)
-    fn alvo(d3d: &ID3D11Device, i: usize, w: u32, h: u32, com_bmp: bool) -> Result<&'static Alvo> {
-        let g = G.get().as_mut().ok_or(Error::from(E_FAIL))?;
+    fn preparar_alvo(g: &mut Gpu, d3d: &ID3D11Device, i: usize, w: u32, h: u32, com_bmp: bool) -> Result<()> {
         let serve = matches!(&g.alvos[i], Some(a) if a.w >= w && a.h >= h);
         if !serve {
             let (aw, ah) = ((w + 63) / 64 * 64, (h + 63) / 64 * 64);
@@ -295,10 +295,9 @@ float4 ps_vidro(V i) : SV_Target {
                 g.alvos[i] = Some(Alvo { tex, rtv: rtv.ok_or(Error::from(E_FAIL))?, srv: srv.ok_or(Error::from(E_FAIL))?, w: aw, h: ah, bmp });
             }
         }
-        Ok(g.alvos[i].as_ref().unwrap())
+        Ok(())
     }
-    unsafe fn passada(ctx: &ID3D11DeviceContext, ps: &ID3D11PixelShader, src: &ID3D11ShaderResourceView, dst: &Alvo, w: u32, h: u32, k: &[[f32; 4]; 7]) {
-        let g = G.get().as_ref().unwrap();
+    unsafe fn passada(g: &Gpu, ctx: &ID3D11DeviceContext, ps: &ID3D11PixelShader, src: &ID3D11ShaderResourceView, dst: &Alvo, w: u32, h: u32, k: &[[f32; 4]; 7]) {
         ctx.OMSetRenderTargets(Some(&[None]), None); // a entrada pode ter sido o alvo da passada anterior
         ctx.UpdateSubresource(g.cb.as_ref().unwrap(), 0, None, k.as_ptr() as *const _, 0, 0);
         ctx.PSSetShaderResources(0, Some(&[Some(src.clone())]));
@@ -371,10 +370,13 @@ float4 ps_vidro(V i) : SV_Target {
             // a média de caixa já desfoca um pouco (variância (ds² - 1) / 12): o gaussiano faz só o resto
             let sd = ((sigma * sigma - (ds * ds - 1.0) / 12.0).max(0.0)).sqrt() / ds;
             let pares = if sd < 0.3 { 0.0 } else { (3.0 * sd).ceil().min(63.0) };
-            let a0 = alvo(&d3d, 0, bw, bh, false)?;
-            let a1 = alvo(&d3d, 1, bw, bh, false)?;
-            let out = alvo(&d3d, 2, wc, hc, true)?;
-            let g = G.get().as_ref().ok_or(Error::from(E_FAIL))?;
+            let direto = dock && sigma < 0.3;
+            if !direto {
+                preparar_alvo(g, &d3d, 0, bw, bh, false)?;
+                preparar_alvo(g, &d3d, 1, bw, bh, false)?;
+            }
+            preparar_alvo(g, &d3d, 2, wc, hc, true)?;
+            let out = g.alvos[2].as_ref().unwrap();
             let z = [0f32; 4];
             ctx.IASetInputLayout(None);
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -382,11 +384,18 @@ float4 ps_vidro(V i) : SV_Target {
             ctx.PSSetSamplers(0, Some(&[g.samp.clone()]));
             ctx.PSSetConstantBuffers(0, Some(&[g.cb.clone()]));
             let (tw, th) = (r.tex_w as f32, r.tex_h as f32);
-            passada(&ctx, g.down.as_ref().unwrap(), &tela_srv, a0, bw, bh, &[[x0, y0, ds, 0.0], [1.0 / tw, 1.0 / th, 0.0, 0.0], z, z, z, z, z]);
-            let (aw, ah) = (a0.w as f32, a0.h as f32);
-            let inv = [1.0 / aw, 1.0 / ah, bw as f32, bh as f32];
-            passada(&ctx, g.blur.as_ref().unwrap(), &a0.srv, a1, bw, bh, &[[1.0, 0.0, sd, pares], inv, z, z, z, z, z]);
-            passada(&ctx, g.blur.as_ref().unwrap(), &a1.srv, a0, bw, bh, &[[0.0, 1.0, sd, pares], inv, z, z, z, z, z]);
+            // Nítido sem desfoque: ler a tela diretamente, sem reduzir nem reamostrar o miolo.
+            let (src, inv, x0, y0) = if direto {
+                (&tela_srv, [1.0 / tw, 1.0 / th, tw, th], 0.0, 0.0)
+            } else {
+                let a0 = g.alvos[0].as_ref().unwrap();
+                let a1 = g.alvos[1].as_ref().unwrap();
+                passada(g, &ctx, g.down.as_ref().unwrap(), &tela_srv, a0, bw, bh, &[[x0, y0, ds, 0.0], [1.0 / tw, 1.0 / th, 0.0, 0.0], z, z, z, z, z]);
+                let inv = [1.0 / a0.w as f32, 1.0 / a0.h as f32, bw as f32, bh as f32];
+                passada(g, &ctx, g.blur.as_ref().unwrap(), &a0.srv, a1, bw, bh, &[[1.0, 0.0, sd, pares], inv, z, z, z, z, z]);
+                passada(g, &ctx, g.blur.as_ref().unwrap(), &a1.srv, a0, bw, bh, &[[0.0, 1.0, sd, pares], inv, z, z, z, z, z]);
+                (&a0.srv, inv, x0, y0)
+            };
             let fio = comum::vidro::contorno();
             let escuro = ui::dark();
             let ganho = if material == Material::Vidro { (if escuro { 0.75 } else { 0.85 }) * fio } else { 0.0 };
@@ -402,7 +411,7 @@ float4 ps_vidro(V i) : SV_Target {
             let diag: Vec<f32> = if escuro || dock { Vec::new() } else { crate::shell::setting("diag_vidro_claro", "").split(',').filter_map(|v| v.trim().parse().ok()).collect() };
             let (sat, clarear, lmin, lmax, curva) = if dock {
                 // A tinta e o reflexo vêm depois da lente, como no D2D. Não comprimir a luz duas vezes.
-                (SATURACAO_DOCK, 0.0, 0.0, 1.0, 0.0)
+                (saturacao_dock(s), 0.0, 0.0, 1.0, 0.0)
             } else if !icone && diag.len() >= 5 {
                 (diag[0], diag[1], diag[2], diag[3], diag[4])
             } else if !icone {
@@ -417,14 +426,16 @@ float4 ps_vidro(V i) : SV_Target {
             // máximo. 50 % (o padrão) é o material inteiro; 0 deixa um quarto dele (como o véu branco do vidro comum)
             let mk = if dock { 1.0 } else { (2.0 * s.tint_k).clamp(0.25, 1.0) };
             let (sat, clarear, lmin, lmax) = (1.0 + (sat - 1.0) * mk, clarear * mk, lmin * mk, 1.0 + (lmax - 1.0) * mk);
+            let perfil = if icone { 5.0 } else if dock { RADIAL_DOCK } else { 0.0 };
             passada(
+                g,
                 &ctx,
                 g.vidro.as_ref().unwrap(),
-                &a0.srv,
+                src,
                 out,
                 wc,
                 hc,
-                &[[w, h, rad, bezel], [dmax, g.snmax, kk, sat], [sx - x0, sy - y0, ds, lupa], inv, [px, ganho, clarear, faixa], [-1.0, -1.0, lupa_teto, curva], [lmin, lmax, if icone { 1.0 } else { 0.0 }, 5.0]],
+                &[[w, h, rad, bezel], [dmax, g.snmax, kk, sat], [sx - x0, sy - y0, ds, lupa], inv, [px, ganho, clarear, faixa], [-1.0, -1.0, lupa_teto, curva], [lmin, lmax, if icone { 1.0 } else { 0.0 }, perfil]],
             );
             ctx.OMSetRenderTargets(Some(&[None]), None);
             let bmp = out.bmp.as_ref().ok_or(Error::from(E_FAIL))?;

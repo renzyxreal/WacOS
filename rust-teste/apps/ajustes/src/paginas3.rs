@@ -80,7 +80,15 @@ pub fn personalizar_dock() -> Page {
     let folga = def(slider("Espaço acima das janelas maximizadas", 0.0, 24.0, || num_setting("dock_folga", 0.0), set_num("dock_folga"), "Encostado", "Longe"), 0.0);
     p.groups.push(g(vec![esp, marg, folga], "Tamanho e Espaço", ""));
     let raio_def = if tahoe { 61.0 } else { 43.0 };
-    let opac_def = if !tahoe { 45.0 } else if setting("dock_posicao", "baixo") == "baixo" { 20.0 } else { 39.0 };
+    let opac_def = if !tahoe {
+        45.0
+    } else if setting("dock_posicao", "baixo") != "baixo" {
+        39.0
+    } else if setting("liquid_estilo", "nitido") == "tingido" || setting("dock_cor", "auto") != "auto" {
+        20.0
+    } else {
+        0.0
+    };
     let raio = def(slider("Arredondamento dos cantos", 0.0, 100.0, move || num_setting("dock_raio", raio_def), set_num("dock_raio"), "Reto", "Pílula"), raio_def);
     const CORES: [&str; 4] = ["auto", "clara", "escura", "destaque"];
     let cor = popup("Cor do vidro", &["Automática", "Clara", "Escura", "Cor de destaque"], || {
