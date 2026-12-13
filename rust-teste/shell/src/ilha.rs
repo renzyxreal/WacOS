@@ -9284,3 +9284,69 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 // ---- o painel: chat, memória, timer, copiados, Meu PC, Início, edição do campo e molas
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn island_messages_and_timers_are_unique() {
+        let msgs = [
+            WM_IL_FRAME,
+            WM_IL_MEDIA,
+            WM_IL_CAPS,
+            WM_IL_PRIV,
+            WM_IL_DOWN,
+            WM_IL_BRI,
+            WM_IL_BOTAO,
+            WM_IL_IA,
+            WM_IL_PALAVRA,
+            WM_IL_VOZ,
+            WM_IL_IARESP,
+            WM_IL_INTERROMPE,
+            WM_IL_LETRA,
+            WM_IL_CLAUDE,
+            WM_IL_PCINFO,
+            WM_IL_CC,
+        ];
+        let unique_msgs: HashSet<u32> = msgs.into_iter().collect();
+        assert_eq!(unique_msgs.len(), msgs.len(), "duplicate WM_IL_* message ID detected");
+
+        let timers = [
+            TM_HOVER,
+            TM_LEAVE,
+            TM_PEEK,
+            TM_HUD,
+            TM_EQ,
+            TM_PAUSE,
+            TM_GONE,
+            TM_TICK,
+            TM_STATS,
+            TM_CAPS,
+            TM_OLA,
+            TM_FULL,
+            TM_ARRASTO,
+            TM_TEMPOFF,
+            TM_IA,
+            TM_IAFIM,
+            TM_IAMUSICA,
+            TM_IALEMBRA,
+            TM_PISCA,
+            TM_PISCAQ,
+            TM_FLASH,
+            TM_CLIP,
+            TM_LIGA,
+            TM_FORA,
+            TM_SAIDA,
+            TM_CONT,
+            TM_PALAVRA,
+            TM_MONITOR,
+            TM_PRIVSEM,
+            TM_SOME,
+            TM_CLAUDE,
+        ];
+        let unique_timers: HashSet<usize> = timers.into_iter().collect();
+        assert_eq!(unique_timers.len(), timers.len(), "duplicate TM_* timer ID detected");
+    }
+}
