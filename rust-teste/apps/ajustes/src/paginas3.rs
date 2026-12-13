@@ -112,6 +112,16 @@ pub fn personalizar_dock() -> Page {
         // pedido no Discord (IggY): pastas no Launchpad, como no Mac; desligado, nada muda
         flag("Pastas no Launchpad", "launchpad_pastas", "0", "Segure um ícone do Launchpad e arraste-o sobre outro para criar uma pasta."),
         estilo_launchpad(),
+        toggle(
+            "Usar o Raycast no lugar do Launchpad",
+            || setting(comum::raycast::KEY_LAUNCHPAD, "0") == "1",
+            |on| {
+                set_setting(comum::raycast::KEY_LAUNCHPAD, if on { "1" } else { "0" });
+                rebuild();
+            },
+            "Abre o Raycast pelo ícone do Launchpad no Dock, pela tecla Windows e pelos atalhos do Launchpad.",
+        ),
+        link("Configurar o Raycast…", || crate::select_side_id("spotlight"), 0, 0),
         flag("Mostrar a divisória", "dock_separador", "1", ""),
         flag("Separar os apps abertos que não estão no Dock", "dock_separar_abertos", "1", ""),
         flag("Pôr os ícones fora do formato num quadrado cinza (Tahoe e Golden Gate)", "dock_icones_cinza", "1", ""),
@@ -729,6 +739,7 @@ pub fn spotlight() -> Page {
         _ => "win",
     }));
     p.groups.push(g(vec![atalho], "Teclado", "Com Alt+Espaço ou Ctrl+Espaço, o Win+Espaço volta a trocar o idioma do teclado no Windows."));
+    p.groups.push(grupo_raycast());
     // o Spotlight do Mac tem "Ajudar a melhorar a busca" e as sugestões da web; no WacOS, as do Google (spotlight_google)
     p.groups.push(g0(vec![toggle("Sugestões da web", || setting("spotlight_google", "1") == "1", |on| set_setting("spotlight_google", if on { "1" } else { "0" }), "O que você digita vai para o Google para sugerir pesquisas")]));
     p.groups.push(g(
@@ -1842,10 +1853,10 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Apple Intelligence e Siri", 0xE720, C_PURPLE, inteligencia, 1, "copilot fala voz assistente", "inteligencia"),
         it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera", "central"),
         it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
-        it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas", "dock"),
+        it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas launchpad raycast", "dock"),
         it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
         it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
-        it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice atalhos palavra-chave keyword shortcuts", "spotlight"),
+        it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice atalhos palavra-chave keyword shortcuts raycast launchpad", "spotlight"),
         it("Imagem de Fundo", 0xE771, C_TEAL, fundo, 1, "papel de parede wallpaper", "fundo"),
         it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
         it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
@@ -1982,6 +1993,141 @@ fn runas_powershell(args: String, mostrar: SHOW_WINDOW_CMD) {
     });
 }
 
+fn escolher_raycast_exe() -> Option<String> {
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let nome = wz(&tr("Programas"));
+        let f = [COMDLG_FILTERSPEC { pszName: pc(&nome), pszSpec: w!("*.exe") }];
+        let _ = d.SetFileTypes(&f);
+        let o = d.GetOptions().unwrap_or_default();
+        let _ = d.SetOptions(o | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        let t = wz(&tr("Escolher Raycast.exe"));
+        let _ = d.SetTitle(pc(&t));
+        d.Show(window()).ok()?;
+        let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = from_w(p.as_wide());
+        CoTaskMemFree(Some(p.0 as *const c_void));
+        Some(s)
+    }
+}
+
+fn raycast_status_text(info: &comum::raycast::Inspection) -> (&'static str, String) {
+    use comum::raycast::{CustomError, Source, Target};
+    let fallback_note = |fallback: &Option<comum::raycast::Resolved>, raw: String| -> String {
+        if let Some(auto) = fallback {
+            format!("{} {}", tr("Usando detecção automática como alternativa:"), auto.target.display())
+        } else {
+            raw
+        }
+    };
+    match &info.custom {
+        Some(Ok(Target::Executable(p))) => ("Personalizado (Raycast.exe)", p.to_string_lossy().into_owned()),
+        Some(Ok(Target::AppX(aumid))) => ("Personalizado (Microsoft Store)", format!("shell:AppsFolder\\{aumid}")),
+        Some(Ok(Target::Protocol(uri))) => ("Personalizado (protocolo)", uri.clone()),
+        Some(Err(CustomError::FileNotFound(p))) => ("Arquivo não encontrado", fallback_note(&info.auto, p.to_string_lossy().into_owned())),
+        Some(Err(CustomError::PackageNotInstalled(aumid))) => ("Pacote AppX não instalado", fallback_note(&info.auto, aumid.clone())),
+        Some(Err(CustomError::ProtocolNotRegistered(_))) => ("Protocolo não registrado", fallback_note(&info.auto, info.custom_raw.clone())),
+        Some(Err(CustomError::Invalid)) => ("Caminho inválido", fallback_note(&info.auto, info.custom_raw.clone())),
+        None => match &info.auto {
+            Some(r) => {
+                let label = match r.source {
+                    Source::AutoAppX => "Detectado (Microsoft Store)",
+                    Source::AutoExecutable => "Detectado (Raycast.exe)",
+                    Source::AutoProtocol => "Detectado (raycast://)",
+                    Source::Custom => "Personalizado (Raycast.exe)",
+                };
+                (label, r.target.display())
+            }
+            None => (
+                "Não encontrado",
+                "Instale o Raycast para Windows ou escolha o Raycast.exe ou o protocolo raycast:// abaixo.".into(),
+            ),
+        },
+    }
+}
+
+fn grupo_raycast() -> Group {
+    let custom_raw = setting(comum::raycast::KEY_CAMINHO, "");
+    let info = comum::raycast::inspect(&custom_raw);
+    let (status_val, status_detail) = raycast_status_text(&info);
+    let mut status_row = value_s("Raycast no Windows", status_val);
+    status_row.detail = status_detail;
+
+    let path_detail = if custom_raw.trim().is_empty() {
+        "Automático (Microsoft Store, %LOCALAPPDATA% ou raycast://)".to_string()
+    } else {
+        custom_raw.trim().to_string()
+    };
+
+    let mut rows = vec![
+        toggle(
+            "Usar o Raycast no lugar do Spotlight",
+            || setting(comum::raycast::KEY_SPOTLIGHT, "0") == "1",
+            |on| {
+                set_setting(comum::raycast::KEY_SPOTLIGHT, if on { "1" } else { "0" });
+                rebuild();
+            },
+            "Abre o Raycast pelo atalho do Spotlight e pela lupa na barra de menus.",
+        ),
+        toggle(
+            "Usar o Raycast no lugar do Launchpad",
+            || setting(comum::raycast::KEY_LAUNCHPAD, "0") == "1",
+            |on| {
+                set_setting(comum::raycast::KEY_LAUNCHPAD, if on { "1" } else { "0" });
+                rebuild();
+            },
+            "Abre o Raycast pelo ícone do Launchpad no Dock, pela tecla Windows e pelos atalhos do Launchpad.",
+        ),
+        status_row,
+        button(
+            "Caminho ou protocolo do Raycast",
+            "Alterar…",
+            || {
+                let pre = setting(comum::raycast::KEY_CAMINHO, "");
+                crate::ask_text(
+                    "Caminho ou protocolo do Raycast",
+                    "Caminho do Raycast.exe, shell:AppsFolder\\… ou raycast://. Vazio = automático.",
+                    "Salvar",
+                    false,
+                    Rc::new(|t: String| {
+                        set_setting(comum::raycast::KEY_CAMINHO, t.trim());
+                        rebuild();
+                    }),
+                    &pre,
+                );
+            },
+            &path_detail,
+        ),
+        button(
+            "Escolher Raycast.exe",
+            "Escolher…",
+            || {
+                if let Some(path) = escolher_raycast_exe() {
+                    set_setting(comum::raycast::KEY_CAMINHO, &path);
+                    rebuild();
+                }
+            },
+            "Seleciona o executável do Raycast no computador.",
+        ),
+    ];
+    if !custom_raw.trim().is_empty() {
+        rows.push(button(
+            "Detecção automática do Raycast",
+            "Restaurar",
+            || {
+                set_setting(comum::raycast::KEY_CAMINHO, "");
+                rebuild();
+            },
+            "",
+        ));
+    }
+    g(
+        rows,
+        "Raycast",
+        "Opcional e desligado por padrão. Se o Raycast não estiver instalado, o WacOS continua abrindo o Spotlight e o Launchpad normalmente.",
+    )
+}
+
 /// Estilo do Launchpad (pedido do Discord, 07/12/2026): `launchpad_estilo` = auto | classico | painel. O
 /// `launchpad_tela_cheia=1` do GitHub PR #62 vale como Clássico até a escolha; ao escolher, os dois ficam em acordo
 /// (uma versão antiga do WacOS ainda lê o `launchpad_tela_cheia`)
@@ -2011,5 +2157,78 @@ mod testes_cantos {
     fn raio_digitado() {
         let v = ["20", " 8 px ", "15pt", "500", "0", "abc", ""].map(super::le_raio);
         assert_eq!(v, [Some(20), Some(8), Some(15), Some(100), Some(1), None, None]);
+    }
+}
+
+#[cfg(test)]
+mod testes_raycast {
+    use std::path::PathBuf;
+
+    use comum::raycast::{CustomError, Inspection, Resolved, Source, Target};
+
+    #[test]
+    fn status_text_covers_auto_custom_and_missing() {
+        let auto_store = Inspection {
+            custom_raw: String::new(),
+            custom: None,
+            auto: Some(Resolved {
+                target: Target::AppX("Raycast.Raycast_qypenmj9wpt2a!App".into()),
+                source: Source::AutoAppX,
+            }),
+        };
+        let (st, det) = super::raycast_status_text(&auto_store);
+        assert_eq!(st, "Detectado (Microsoft Store)");
+        assert_eq!(det, "shell:AppsFolder\\Raycast.Raycast_qypenmj9wpt2a!App");
+
+        let custom_missing_with_fallback = Inspection {
+            custom_raw: "C:\\bad\\Raycast.exe".into(),
+            custom: Some(Err(CustomError::FileNotFound(PathBuf::from("C:\\bad\\Raycast.exe")))),
+            auto: Some(Resolved {
+                target: Target::Protocol("raycast://".into()),
+                source: Source::AutoProtocol,
+            }),
+        };
+        let (st2, det2) = super::raycast_status_text(&custom_missing_with_fallback);
+        assert_eq!(st2, "Arquivo não encontrado");
+        assert!(det2.contains("raycast://"));
+
+        let missing = Inspection { custom_raw: String::new(), custom: None, auto: None };
+        let (st3, _) = super::raycast_status_text(&missing);
+        assert_eq!(st3, "Não encontrado");
+    }
+
+    #[test]
+    fn raycast_ui_strings_have_english_translations() {
+        let en = comum::idioma::map_for(comum::idioma::EN).expect("EN dictionary");
+        for pt in [
+            "Usar o Raycast no lugar do Spotlight",
+            "Abre o Raycast pelo atalho do Spotlight e pela lupa na barra de menus.",
+            "Usar o Raycast no lugar do Launchpad",
+            "Abre o Raycast pelo ícone do Launchpad no Dock, pela tecla Windows e pelos atalhos do Launchpad.",
+            "Configurar o Raycast…",
+            "Opcional e desligado por padrão. Se o Raycast não estiver instalado, o WacOS continua abrindo o Spotlight e o Launchpad normalmente.",
+            "Raycast no Windows",
+            "Personalizado (Raycast.exe)",
+            "Personalizado (Microsoft Store)",
+            "Personalizado (protocolo)",
+            "Arquivo não encontrado",
+            "Pacote AppX não instalado",
+            "Protocolo não registrado",
+            "Caminho inválido",
+            "Usando detecção automática como alternativa:",
+            "Detectado (Microsoft Store)",
+            "Detectado (Raycast.exe)",
+            "Detectado (raycast://)",
+            "Não encontrado",
+            "Instale o Raycast para Windows ou escolha o Raycast.exe ou o protocolo raycast:// abaixo.",
+            "Caminho ou protocolo do Raycast",
+            "Automático (Microsoft Store, %LOCALAPPDATA% ou raycast://)",
+            "Caminho do Raycast.exe, shell:AppsFolder\\… ou raycast://. Vazio = automático.",
+            "Escolher Raycast.exe",
+            "Seleciona o executável do Raycast no computador.",
+            "Detecção automática do Raycast",
+        ] {
+            assert!(en.contains_key(pt), "missing EN translation for: {pt}");
+        }
     }
 }

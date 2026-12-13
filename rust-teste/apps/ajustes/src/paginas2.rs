@@ -597,8 +597,113 @@ fn barra_menus() -> Page {
     for r in ia_rows.iter_mut().skip(1) {
         r.enabled = ia_on;
     }
-    p.groups.push(g(ia_rows, "Uso de IA na Barra de Menus", "Mostra quanto o Claude Code, o Codex e o Antigravity estão gastando: tokens por segundo, as últimas 24 horas, as sessões e os limites. Lido só dos arquivos deles neste PC; nada é enviado pela rede. O Codex informa os próprios limites; Claude Code e Antigravity não, então aparecem só com os tokens."));
+    p.groups.push(g(ia_rows, "Uso de IA na Barra de Menus", "Mostra quanto o Claude Code, o Codex, o Antigravity, o T3 Code e provedores do CodexBar estão gastando: tokens por segundo, as últimas 24 horas, as sessões e os limites."));
+    p.groups.push(codexbar_group());
     p
+}
+
+/// Grupo compartilhado do complemento opcional CodexBar + integração local com o T3 Code
+/// (usado tanto na página da Barra de Menus quanto na Ilha Dinâmica).
+fn codexbar_group() -> Group {
+    use comum::codexbar as cb;
+    use std::sync::atomic::Ordering;
+
+    let mut rows = Vec::new();
+    let ativo = setting("codexbar_ativo", "0") == "1";
+    rows.push(toggle(
+        "CodexBar na Ilha e Barra",
+        is1("codexbar_ativo", "0"),
+        flag_set_rb("codexbar_ativo"),
+        "Integra cotas de 5 horas e semanais, contagem regressiva de reset, ritmo (pacing), planos e provedores extras do CodexBar (steipete/CodexBar) na Ilha Dinâmica e na Barra de Menus.",
+    ));
+
+    let fase = cb::FASE.load(Ordering::SeqCst);
+    if fase == 1 || fase == 2 {
+        let f = cb::FEITO.load(Ordering::Relaxed);
+        let t = cb::TOTAL.load(Ordering::Relaxed).max(1);
+        let pct = (f as f64 * 100.0 / t as f64).round();
+        let txt = if fase == 2 {
+            tr("Conferindo o arquivo baixado…")
+        } else {
+            format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o CodexBarCLI…"), f as f64 / 1e6, t as f64 / 1e6)
+        };
+        rows.push(button(&txt, "Cancelar", || {
+            cb::CANCELA.store(true, Ordering::SeqCst);
+        }, &tr("Cancelar")));
+    } else if cb::instalado() {
+        let modo = if cb::exe_nativo().is_some() {
+            tr("Executável nativo codexbar.exe encontrado.")
+        } else if cb::tem_wsl() {
+            tr("CodexBarCLI v0.87.0 instalado e pronto via WSL2.")
+        } else {
+            tr("CodexBarCLI baixado; ative o WSL2 ou informe um servidor codexbar serve.")
+        };
+        rows.push(note(&modo));
+        if cb::bin_wsl().is_some() {
+            rows.push(button("Complemento CodexBar instalado", "Remover", || {
+                cb::remover();
+                rebuild();
+            }, &tr("Remover")));
+        }
+    } else {
+        if fase == 3 {
+            rows.push(note(&format!("{} {}", tr("O download parou:"), tr(&cb::ERRO.lock().unwrap().clone()))));
+        }
+        let mb = cb::pacote_atual().bytes as f64 / 1e6;
+        let rot = format!("{} ({mb:.0} MB)", tr("Instalar"));
+        rows.push(button("CodexBarCLI não instalado", "Instalar", || {
+            set_setting("codexbar_ativo", "1");
+            cb::baixa(rebuild);
+            std::thread::spawn(|| {
+                while matches!(cb::FASE.load(Ordering::SeqCst), 1 | 2) {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    rebuild();
+                }
+            });
+            rebuild();
+        }, &rot));
+        rows.push(note(if cb::tem_wsl() {
+            "Baixa o CodexBarCLI oficial (v0.87.0, Linux musl) direto de github.com/steipete/CodexBar/releases com verificação SHA-256 e executa via WSL2. Você também pode conectar um servidor codexbar serve."
+        } else {
+            "Baixa o CodexBarCLI oficial (v0.87.0) com verificação SHA-256 (requer WSL2 para execução local), ou conecte abaixo um servidor HTTP `codexbar serve` rodando em outro Mac/Linux."
+        }));
+    }
+
+    let url = setting("codexbar_url", "");
+    let url_rot = if url.is_empty() { tr("Não configurado") } else { url.clone() };
+    rows.push(button("Servidor codexbar serve", "Colar URL", || {
+        let t = texto_copiado();
+        if let Some(norm) = cb::normalizar_url(&t) {
+            set_setting("codexbar_url", &norm);
+            set_setting("codexbar_ativo", "1");
+        }
+        rebuild();
+    }, &url_rot));
+    if !url.is_empty() {
+        rows.push(button("Endereço atual do CodexBar", "Limpar", || {
+            set_setting("codexbar_url", "");
+            rebuild();
+        }, &tr("Limpar")));
+    }
+    if ativo || cb::instalado() {
+        rows.push(button("Página de releases do CodexBar", "Abrir GitHub", || {
+            comum::shell_open(cb::RELEASES_URL, None);
+        }, cb::REL));
+    }
+
+    let casa = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+    let t3_ok = std::env::var_os("T3_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| casa.join(".t3").join("userdata"))
+        .is_dir();
+    rows.push(note(if t3_ok {
+        "T3 Code detectado neste PC (~/.t3/userdata): custos reais por modelo, economia de cache, sessões de provedores internos e heatmap de 13 semanas sincronizados automaticamente."
+    } else {
+        "Suporte nativo ao T3 Code incluso: quando instalado (~/.t3/userdata), os custos por modelo, sessões e histórico de 13 semanas aparecem automaticamente no módulo Agentes."
+    }));
+
+    g(rows, "Agentes de IA · T3 Code & CodexBar", "")
 }
 
 // ================= Ilha Dinâmica (issue #8: página própria)
@@ -607,54 +712,107 @@ pub fn ilha_dinamica() -> Page {
     let mut ilha = vec![toggle("Ilha Dinâmica", is1("ilha", "0"), flag_set_rb("ilha"), "Mostra no topo da tela a música tocando, timers, notificações, downloads, o volume e uma estante de arquivos. Passe o ponteiro sobre ela para abrir.")];
     let on = setting("ilha", "0") == "1";
     if on {
-        // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
-        ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
-            "ilha" => 1,
-            "notificacao" => 2,
-            _ => 0,
-        }, |i| set_setting("ilha_estilo", match i {
-            1 => "ilha",
-            2 => "notificacao",
-            _ => "notch",
-        })));
-        // o tamanho da ilha aberta (normal, médio com painel compacto, ou grande)
-        ilha.push(popup("Tamanho ao abrir", &["Normal", "Médio (painel compacto)", "Grande (painel com barra lateral)"], || match setting("ilha_tamanho", "normal").as_str() {
-            "medio" => 1,
-            "grande" => 2,
-            _ => 0,
+        let modo_vors = matches!(setting("ilha_modo", "wacos").as_str(), "vorssaint" | "vors" | "modular");
+        ilha.push(popup("Modo", &["WacOS", "Vorssaint"], || {
+            if matches!(setting("ilha_modo", "wacos").as_str(), "vorssaint" | "vors" | "modular") { 1 } else { 0 }
         }, |i| {
-            set_setting("ilha_tamanho", match i { 1 => "medio", 2 => "grande", _ => "normal" })
+            set_setting("ilha_modo", if i == 1 { "vorssaint" } else { "wacos" });
+            rebuild();
         }));
-        ilha.push(toggle("Abrir ao passar o ponteiro", is1("ilha_passar", "1"), flag_set_rb("ilha_passar"), ""));
-        // Discord (Grizzly, 04/12/2026): a ilha ficava escondida atrás da barra do monitor; desce a ilha (0 = no topo)
-        ilha.push(slider("Distância do topo", 0.0, 120.0, || num("ilha_desvio_y", "0"), |v| set_setting("ilha_desvio_y", &format!("{}", v.round() as i32)), "No topo", "Mais abaixo"));
-        // Discord (3mk, 05/12/2026): o tamanho da ilha (100 % = o de sempre), um fio claro em volta e em qual monitor
-        ilha.push(slider("Tamanho da ilha", 70.0, 150.0, || num("ilha_escala", "100"), |v| set_setting("ilha_escala", &format!("{}", (v / 5.0).round() as i32 * 5)), "Menor", "Maior"));
-        ilha.push(toggle("Contorno claro", is1("ilha_contorno", "0"), flag_set_rb("ilha_contorno"), "Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros."));
-        ilha.push(popup("Monitor", &["Principal", "Todos (segue o ponteiro)"], || if setting("ilha_monitor", "principal") == "todos" { 1 } else { 0 }, |i| {
-            set_setting("ilha_monitor", if i == 1 { "todos" } else { "principal" })
-        }));
-        // Discord (Hades, 04/12/2026): no estilo "Só quando houver algo" com a barra de menus oculta, aparece com a barra
-        if setting("ilha_estilo", "notch") == "notificacao" {
-            ilha.push(toggle("Mostrar com a barra de menus oculta", is1("ilha_no_topo", "0"), flag_set_rb("ilha_no_topo"), "Com a barra de menus oculta (em Central de Controle), leve o ponteiro ao topo da tela: a ilha aparece junto com a barra, e some quando ela some."));
+        if modo_vors {
+            // Modo Vorssaint: silhueta Notch (padrão) / Cápsula, tamanho espaçoso/compacto, círculos rápidos e repouso
+            ilha.push(popup("Silhueta", &["Notch", "Cápsula", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
+                "ilha" | "capsula" => 1,
+                "notificacao" => 2,
+                _ => 0,
+            }, |i| {
+                set_setting("ilha_estilo", match i {
+                    1 => "ilha",
+                    2 => "notificacao",
+                    _ => "notch",
+                });
+                rebuild();
+            }));
+            ilha.push(popup("Tamanho ao abrir", &["Espaçoso (560 pt)", "Compacto (480 pt)"], || {
+                if setting("ilha_vorssaint_tam", "espacoso") == "compacto" { 1 } else { 0 }
+            }, |i| set_setting("ilha_vorssaint_tam", if i == 1 { "compacto" } else { "espacoso" })));
+            ilha.push(toggle("Círculos de acesso rápido", is1("ilha_vorssaint_circulos", "1"), flag_set_rb("ilha_vorssaint_circulos"), "Mostra os 5 botões circulares flutuantes ao redor da ilha aberta (Explorar, Timer, Ajustes, Mixer e Música)."));
+            ilha.push(popup("Conteúdo em repouso", &["Música", "Bateria", "Agentes", "Vazio"], || match setting("ilha_vorssaint_repouso", "musica").as_str() {
+                "bateria" => 1,
+                "agentes" => 2,
+                "nada" => 3,
+                _ => 0,
+            }, |i| set_setting("ilha_vorssaint_repouso", match i {
+                1 => "bateria",
+                2 => "agentes",
+                3 => "nada",
+                _ => "musica",
+            })));
+            ilha.push(toggle("Abrir ao passar o ponteiro", is1("ilha_passar", "0"), flag_set_rb("ilha_passar"), "Desligado: abre ao clicar (como no Vorssaint). Ligado: abre ao descansar o ponteiro."));
+            ilha.push(slider("Distância do topo", 0.0, 120.0, || num("ilha_desvio_y", "0"), |v| set_setting("ilha_desvio_y", &format!("{}", v.round() as i32)), "No topo", "Mais abaixo"));
+            ilha.push(slider("Tamanho da ilha", 70.0, 150.0, || num("ilha_escala", "100"), |v| set_setting("ilha_escala", &format!("{}", (v / 5.0).round() as i32 * 5)), "Menor", "Maior"));
+            ilha.push(toggle("Contorno claro", is1("ilha_contorno", "0"), flag_set_rb("ilha_contorno"), "Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros."));
+            ilha.push(popup("Monitor", &["Principal", "Todos (segue o ponteiro)"], || if setting("ilha_monitor", "principal") == "todos" { 1 } else { 0 }, |i| {
+                set_setting("ilha_monitor", if i == 1 { "todos" } else { "principal" })
+            }));
+            ilha.push(toggle("Fundo de vidro", is1("ilha_vidro", "0"), flag_set_rb("ilha_vidro"), "O fundo da ilha fica translúcido, com o desfoque do que está atrás, em vez de preto."));
+            ilha.push(toggle("Mostrar notificações na ilha", is1("ilha_notificacoes", "1"), flag_set_rb("ilha_notificacoes"), ""));
+            ilha.push(toggle("Sons da Ilha", is1("ilha_sons", "1"), flag_set_rb("ilha_sons"), "Som ao concluir timers, alertas do Vigia e notificações da ilha."));
+            ilha.push(toggle("Mostrar o volume na ilha", is1("ilha_volume", "1"), flag_set_rb("ilha_volume"), ""));
+            ilha.push(toggle("Buscar a capa na internet", is1("ilha_capa_busca", "1"), flag_set_rb("ilha_capa_busca"), "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes."));
+            ilha.push(toggle("Avisar “Copiado” ao copiar", is1("ilha_copiado", "1"), flag_set_rb("ilha_copiado"), "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos."));
+            ilha.push(note("Visual e 16 módulos inspirados no Dynamic Island do Vorssaint (implementação nativa em Rust + Direct2D para Windows). Use Ctrl+K para a galeria de seções e Ctrl+Alt+letra (com Alt esquerdo) para ir direto a qualquer módulo."));
+        } else {
+            // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
+            ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
+                "ilha" => 1,
+                "notificacao" => 2,
+                _ => 0,
+            }, |i| set_setting("ilha_estilo", match i {
+                1 => "ilha",
+                2 => "notificacao",
+                _ => "notch",
+            })));
+            // o tamanho da ilha aberta (normal, médio com painel compacto, ou grande)
+            ilha.push(popup("Tamanho ao abrir", &["Normal", "Médio (painel compacto)", "Grande (painel com barra lateral)"], || match setting("ilha_tamanho", "normal").as_str() {
+                "medio" => 1,
+                "grande" => 2,
+                _ => 0,
+            }, |i| {
+                set_setting("ilha_tamanho", match i { 1 => "medio", 2 => "grande", _ => "normal" })
+            }));
+            ilha.push(toggle("Abrir ao passar o ponteiro", is1("ilha_passar", "1"), flag_set_rb("ilha_passar"), ""));
+            // Discord (Grizzly, 04/12/2026): a ilha ficava escondida atrás da barra do monitor; desce a ilha (0 = no topo)
+            ilha.push(slider("Distância do topo", 0.0, 120.0, || num("ilha_desvio_y", "0"), |v| set_setting("ilha_desvio_y", &format!("{}", v.round() as i32)), "No topo", "Mais abaixo"));
+            // Discord (3mk, 05/12/2026): o tamanho da ilha (100 % = o de sempre), um fio claro em volta e em qual monitor
+            ilha.push(slider("Tamanho da ilha", 70.0, 150.0, || num("ilha_escala", "100"), |v| set_setting("ilha_escala", &format!("{}", (v / 5.0).round() as i32 * 5)), "Menor", "Maior"));
+            ilha.push(toggle("Contorno claro", is1("ilha_contorno", "0"), flag_set_rb("ilha_contorno"), "Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros."));
+            ilha.push(popup("Monitor", &["Principal", "Todos (segue o ponteiro)"], || if setting("ilha_monitor", "principal") == "todos" { 1 } else { 0 }, |i| {
+                set_setting("ilha_monitor", if i == 1 { "todos" } else { "principal" })
+            }));
+            // Discord (Hades, 04/12/2026): no estilo "Só quando houver algo" com a barra de menus oculta, aparece com a barra
+            if setting("ilha_estilo", "notch") == "notificacao" {
+                ilha.push(toggle("Mostrar com a barra de menus oculta", is1("ilha_no_topo", "0"), flag_set_rb("ilha_no_topo"), "Com a barra de menus oculta (em Central de Controle), leve o ponteiro ao topo da tela: a ilha aparece junto com a barra, e some quando ela some."));
+            }
+            // issue #468: o fundo de vidro (já existia no WacOS em C++)
+            ilha.push(toggle("Fundo de vidro", is1("ilha_vidro", "0"), flag_set_rb("ilha_vidro"), "O fundo da ilha fica translúcido, com o desfoque do que está atrás, em vez de preto."));
+            ilha.push(toggle("Mostrar notificações na ilha", is1("ilha_notificacoes", "1"), flag_set_rb("ilha_notificacoes"), ""));
+            ilha.push(toggle("Sons da Ilha", is1("ilha_sons", "1"), flag_set_rb("ilha_sons"), "Um tique ao girar as rodas do timer, um som quando o assistente responde e nas notificações da ilha."));
+            ilha.push(toggle("Mostrar o volume na ilha", is1("ilha_volume", "1"), flag_set_rb("ilha_volume"), ""));
+            // a capa pela internet (01/12/2026: o Spotify às vezes não manda a capa para o Windows)
+            ilha.push(toggle("Buscar a capa na internet", is1("ilha_capa_busca", "1"), flag_set_rb("ilha_capa_busca"), "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes."));
+            ilha.push(toggle("Avisar “Copiado” ao copiar", is1("ilha_copiado", "1"), flag_set_rb("ilha_copiado"), "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos."));
+            // o Claude Code trabalhando e o uso dele (tokens e custo estimado), lidos só dos arquivos locais do Claude Code
+            ilha.push(toggle("Mostrar o Claude na ilha", is1("ilha_claude", "0"), flag_set_rb("ilha_claude"), "Enquanto o Claude Code (no terminal ou no app Claude) trabalha, a ilha mostra a estrela do Claude girando. Aberta, a aba Claude mostra os tokens da sessão, da janela de 5 horas e do dia, com o custo estimado pelo preço da API. Só lê os arquivos do Claude Code neste PC; nada sai daqui."));
+            ilha.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
         }
-        // issue #468: o fundo de vidro (já existia no WacOS em C++)
-        ilha.push(toggle("Fundo de vidro", is1("ilha_vidro", "0"), flag_set_rb("ilha_vidro"), "O fundo da ilha fica translúcido, com o desfoque do que está atrás, em vez de preto."));
-        ilha.push(toggle("Mostrar notificações na ilha", is1("ilha_notificacoes", "1"), flag_set_rb("ilha_notificacoes"), ""));
-        ilha.push(toggle("Sons da Ilha", is1("ilha_sons", "1"), flag_set_rb("ilha_sons"), "Um tique ao girar as rodas do timer, um som quando o assistente responde e nas notificações da ilha."));
-        ilha.push(toggle("Mostrar o volume na ilha", is1("ilha_volume", "1"), flag_set_rb("ilha_volume"), ""));
-        // a capa pela internet (01/12/2026: o Spotify às vezes não manda a capa para o Windows)
-        ilha.push(toggle("Buscar a capa na internet", is1("ilha_capa_busca", "1"), flag_set_rb("ilha_capa_busca"), "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes."));
-        ilha.push(toggle("Avisar “Copiado” ao copiar", is1("ilha_copiado", "1"), flag_set_rb("ilha_copiado"), "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos."));
-        // o Claude Code trabalhando e o uso dele (tokens e custo estimado), lidos só dos arquivos locais do Claude Code
-        ilha.push(toggle("Mostrar o Claude na ilha", is1("ilha_claude", "0"), flag_set_rb("ilha_claude"), "Enquanto o Claude Code (no terminal ou no app Claude) trabalha, a ilha mostra a estrela do Claude girando. Aberta, a aba Claude mostra os tokens da sessão, da janela de 5 horas e do dia, com o custo estimado pelo preço da API. Só lê os arquivos do Claude Code neste PC; nada sai daqui."));
-        ilha.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
     }
     // issue #40: com a ilha desligada (ou "Só quando houver algo"), aparece na Estante ao arrastar um arquivo até o topo
     if !on || setting("ilha_estilo", "notch") == "notificacao" {
         ilha.push(toggle("Mostrar ao arrastar arquivos", is1("ilha_arrastar", "1"), flag_set_rb("ilha_arrastar"), "Arraste um arquivo até o topo da tela e a ilha aparece aberta na Estante, mesmo quando ela não fica à mostra."));
     }
     p.groups.push(g(ilha, "Ilha Dinâmica", ""));
+    p.groups.push(codexbar_group());
     // a aparência do mascote (também em Personalizar, no painel da ilha): as mudanças aparecem na hora no topo da tela
     if setting("ilha_mascote", "0") == "1" && (on || setting("ilha_ia", "0") == "1") {
         const TIPOS: [&str; 10] = ["feijao", "jarvis", "gato", "cachorro", "coelho", "panda", "raposa", "crocodilo", "peixe", "sapo"];

@@ -1688,6 +1688,9 @@ fn ensure_screenshot() {
     });
 }
 /// 3 tela inteira, 4 região/janela, 5 barra de ferramentas; clip = Ctrl seguro
+pub(crate) fn captura_tela(kind: i32, clip: bool) {
+    screenshot(kind, clip);
+}
 fn screenshot(kind: i32, clip: bool) {
     unsafe {
         let m = RegisterWindowMessageW(w!("SequoiaCaptura"));
@@ -2185,6 +2188,7 @@ fn ajustes_mudaram() {
     crate::cantos_tela::sync();
     crate::copiados::sync();
     crate::mouse_atalhos::reload();
+    crate::raycast::invalidar_cache();
     if !shell::so_dock() && !jogo::ativo() {
         revelar::start();
     }

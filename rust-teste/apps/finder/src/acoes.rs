@@ -469,6 +469,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
     const M_EXPAND_TO: i32 = 26;
     const M_COMPRESS_AS: i32 = 27;
     const M_LAUNCHPAD: i32 = 28;
+    const M_FAV_TOGGLE: i32 = 29;
     const M_NEWFILE0: i32 = 300; // Novo Arquivo › tipos (issue #454)
     const M_ALWAYS0: i32 = 150; // Abrir Com › Sempre Abrir Com › app (issue #478)
     const M_DEFOPEN: i32 = 170; // Abrir Com › Sempre Abrir Com › o padrão do Windows
@@ -514,6 +515,9 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
             pers.sub.push(Item::sep());
             pers.sub.push(Item::new(tr("Voltar ao Padrão"), M_PRESET).disabled(cur.is_none()));
             items.push(pers);
+            let all_fav = paths.iter().all(|p| crate::lateral::is_favorite(p));
+            items.push(i_(tr(if all_fav { "Remover dos Favoritos" } else { "Adicionar aos Favoritos" }), M_FAV_TOGGLE, 0xE734));
+            items.push(i_(tr("Novo Terminal na Pasta"), M_TERMINAL, 0xE756));
             items.push(i_(tr("Adicionar ao Dock"), M_DOCK, 0xE718)); // issue #469
             items.push(i_(tr("Adicionar ao Launchpad"), M_LAUNCHPAD, 0xE80A));
         } else {
@@ -781,6 +785,17 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
             let n = comum::novoarq::fixar_no_launchpad(paths);
             flash(&if n > 0 { tr("Adicionado ao Launchpad") } else { tr("Já está no Launchpad") });
         }
+        M_FAV_TOGGLE => {
+            let all_fav = paths.iter().all(|p| crate::lateral::is_favorite(p));
+            for p in paths {
+                if all_fav {
+                    crate::lateral::remove_favorite_path(p);
+                } else {
+                    crate::lateral::add_favorite(p, s().favs.len() as i32);
+                }
+            }
+            flash(&tr(if all_fav { "Removido dos Favoritos" } else { "Adicionado aos Favoritos" }));
+        }
         _ if id >= M_NEWFILE0 && ((id - M_NEWFILE0) as usize) < novos.len() => {
             match comum::novoarq::criar(folder, &novos[(id - M_NEWFILE0) as usize]) {
                 Ok(c) => {
@@ -801,12 +816,13 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         M_VIEWOPTS => s().view_opts = true,
         M_HIDDEN => toggle_show_hidden(true),
         M_TERMINAL => {
-            // o nosso Terminal (PowerShell) nesta pasta; sem ele, o PowerShell do Windows
+            // o nosso Terminal (PowerShell) na pasta selecionada ou na pasta aberta; sem ele, o PowerShell do Windows
+            let target_dir = if !paths.is_empty() && is_dir(&paths[0]) { paths[0].as_str() } else { folder };
             let term = terminal_exe();
             if term.exists() {
-                shell_open(&term.to_string_lossy(), Some(&format!("--pasta \"{folder}\"")));
+                shell_open(&term.to_string_lossy(), Some(&format!("--pasta \"{target_dir}\"")));
             } else {
-                let (f, d) = (wz("powershell.exe"), wz(folder));
+                let (f, d) = (wz("powershell.exe"), wz(target_dir));
                 unsafe {
                     ShellExecuteW(None, w!("open"), pc(&f), w!("-NoExit"), pc(&d), SW_SHOWNORMAL);
                 }
@@ -849,11 +865,25 @@ pub fn show_context_menu(mut screen: POINT, keyboard: bool, keep_point: bool) {
         }
         let p = pt(cp.x as f32 / s().scale, cp.y as f32 / s().scale);
         let k = hit_side(p);
-        if k >= 0 && s().side[k as usize].path.is_empty() {
-            return; // etiqueta: sem menu por enquanto
-        }
-        if k >= 0 {
+        if k >= 0 && !s().side[k as usize].path.is_empty() {
             show_sidebar_menu(k as usize, screen);
+            return;
+        }
+        if p.x < s().lay.sidebar_w {
+            let cur_dir = s().folder.clone();
+            let mut items = Vec::new();
+            if !cur_dir.is_empty() && is_dir(&cur_dir) && !crate::lateral::is_favorite(&cur_dir) {
+                items.push(Item::new(tr("Adicionar Pasta Atual aos Favoritos"), 1).icon(0xE734));
+                items.push(Item::sep());
+            }
+            items.push(Item::new(tr("Ajustes do Finder…"), 2).icon(0xE713));
+            let picked = ctxmenu::show_items(s().hwnd, screen, &items);
+            if picked == 1 {
+                crate::lateral::add_favorite(&cur_dir, s().favs.len() as i32);
+                flash(&tr("Adicionado aos Favoritos"));
+            } else if picked == 2 {
+                crate::lateral::finder_settings();
+            }
             return;
         }
         if !inr(&content_rect(), p) {

@@ -3499,6 +3499,23 @@ pub fn revision() -> u64 {
 pub fn recentes() -> Vec<Brief> {
     DADOS.lock().unwrap().data.iter().map(|x| Brief { aumid: x.aumid.clone(), app: x.app.clone(), time: x.time }).collect()
 }
+/// cópia das notificações completas para a Ilha Dinâmica (access: -1 pendente, 0 negado, 1 permitido)
+pub fn lista_detalhada() -> (i32, Vec<Note>) {
+    let d = DADOS.lock().unwrap();
+    (d.access, d.data.clone())
+}
+pub fn descartar(id: u32) {
+    remove_ids(&[id]);
+}
+pub fn limpar_todas() {
+    let ids: Vec<u32> = DADOS.lock().unwrap().data.iter().map(|x| x.id).collect();
+    if !ids.is_empty() {
+        remove_ids(&ids);
+    }
+}
+pub fn abrir_nota(nt: &Note) -> bool {
+    open_app(nt)
+}
 #[derive(Clone, Default)]
 pub struct Brief {
     pub aumid: String,

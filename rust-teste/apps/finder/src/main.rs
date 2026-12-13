@@ -109,6 +109,7 @@ struct Tema {
     golden: bool,
     leopard: bool,
     folder: i32,
+    dark_surface: u8,
     accent: String,
     lido: u32,
 }
@@ -118,7 +119,19 @@ static FOTO_ESCURO: AtomicBool = AtomicBool::new(false);
 fn ler_tema(m: &BTreeMap<String, String>) -> Tema {
     let v = |k: &str| m.get(k).map(String::as_str).unwrap_or("");
     let liquid = v("liquid_glass") == "1";
-    Tema { liquid, golden: liquid && v("golden_gate") == "1", leopard: !liquid && v("leopard") == "1", folder: v("cor_pastas").parse().unwrap_or(-1), accent: v("destaque").to_string(), lido: unsafe { GetTickCount() } }
+    let dark_surface = match v("finder_escuro") {
+        "escuro" | "deep" => 1,
+        "meianoite" | "midnight" => 2,
+        "oled" | "preto" | "black" => 3,
+        _ => 0,
+    };
+    Tema { liquid, golden: liquid && v("golden_gate") == "1", leopard: !liquid && v("leopard") == "1", folder: v("cor_pastas").parse().unwrap_or(-1), dark_surface, accent: v("destaque").to_string(), lido: unsafe { GetTickCount() } }
+}
+pub fn reload_tema() {
+    *TEMA.get() = None;
+}
+pub fn dark_surface() -> u8 {
+    tema().dark_surface
 }
 fn tema() -> &'static Tema {
     let t = TEMA.get();
@@ -479,7 +492,17 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) {
                 }
             }
         }
-        b.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.10) } else { col(1.0, 1.0, 1.0, 0.18) }); // tinta do painel
+        let side_tint = if dark {
+            match dark_surface() {
+                1 => col(0.03, 0.03, 0.04, 0.44),
+                2 => col(0.02, 0.03, 0.06, 0.48),
+                3 => col(0.008, 0.008, 0.012, 0.56),
+                _ => col(0.0, 0.0, 0.0, 0.10),
+            }
+        } else {
+            col(1.0, 1.0, 1.0, 0.18)
+        };
+        b.SetColor(&side_tint); // tinta do painel
         if let Some(hole) = &hole {
             rt.FillGeometry(hole, &b, None);
         }
@@ -616,7 +639,17 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
         pal.bar = pal.content;
         let panel = side_panel_rect();
         let a = if dark { 0.74 } else { 0.71 };
-        fill_rr(rt, &b, panel, side_panel_r(), if dark { col(0.176, 0.176, 0.185, a) } else { app2d::tinted(col(0.95, 0.95, 0.955, 1.0)) });
+        let side_fill = if dark {
+            match dark_surface() {
+                1 => col(0.092, 0.094, 0.106, 0.88),
+                2 => col(0.068, 0.080, 0.116, 0.88),
+                3 => col(0.038, 0.038, 0.045, 0.92),
+                _ => col(0.176, 0.176, 0.185, a),
+            }
+        } else {
+            app2d::tinted(col(0.95, 0.95, 0.955, 1.0))
+        };
+        fill_rr(rt, &b, panel, side_panel_r(), side_fill);
         fill_rr(rt, &b, panel, side_panel_r(), if dark { col(0.0, 0.0, 0.0, 0.10) } else { col(1.0, 1.0, 1.0, 0.18) });
     } else {
         b.SetColor(&if leo { pal.side } else if dark { col(0.16, 0.16, 0.17, 1.0) } else { app2d::tinted(col(0.925, 0.925, 0.93, 1.0)) });
@@ -1519,6 +1552,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         }
         // tema trocado nos Ajustes (comum::tema::avisar): o mesmo do temporizador que confere o tema, já
         _ if comum::tema::mudou(m) => {
+            reload_tema();
             on_timer(h, T_TAHOE);
             let _ = InvalidateRect(h, None, FALSE);
             return LRESULT(0);
@@ -2915,6 +2949,9 @@ fn main() {
             m.insert("liquid_glass".into(), lg.into());
             m.insert("golden_gate".into(), gg.into());
             m.insert("leopard".into(), leo.into());
+        }
+        if let Some(f) = val("--fundo=") {
+            m.insert("finder_escuro".into(), f);
         }
         let t = ler_tema(&m);
         semaforo::forcar(semaforo::Estado { grafite: t.accent.starts_with("grafite"), aqua: t.golden, liquid: t.liquid, leopard: t.leopard });

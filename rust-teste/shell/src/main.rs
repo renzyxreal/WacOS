@@ -41,6 +41,10 @@ mod icns; // .icns do macOS como ícone próprio do Dock
 mod iconpicker;
 mod ilha;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
+mod audio_sessoes; // backend compartilhado de sessões Core Audio (mixer e controles)
+mod manter_acordado; // Keep Awake via SetThreadExecutionState
+mod camera_previa; // prévia de câmera ao vivo via Media Foundation
+mod vigia_tela; // vigia de tela/janela para a Ilha Dinâmica
 mod espectro; // o espectro da música para o visualizador da Ilha
 mod spotify; // o volume do próprio Spotify pelo painel da Ilha (UI Automation)
 mod assistente;
@@ -69,6 +73,7 @@ mod ponteiro;
 mod principal;
 mod progresso;
 mod quicklook;
+mod raycast; // Raycast para Windows no lugar do Launchpad e/ou Spotlight (opt-in)
 mod tray;
 mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod anim;

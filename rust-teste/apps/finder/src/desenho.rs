@@ -36,16 +36,62 @@ pub struct Palette {
 fn colors_base() -> Palette {
     let c = col;
     if s().dark {
-        return Palette { side: c(0.0, 0.0, 0.0, 0.22), content: c(0.118, 0.118, 0.125, 1.0), text: c(0.96, 0.96, 0.97, 1.0), text2: c(1.0, 1.0, 1.0, 0.5), line: c(1.0, 1.0, 1.0, 0.1), hover: c(1.0, 1.0, 1.0, 0.08), sel_icon: c(1.0, 1.0, 1.0, 0.12), accent: c(0.04, 0.42, 0.92, 1.0), field: c(1.0, 1.0, 1.0, 0.08), inactive_sel: c(1.0, 1.0, 1.0, 0.22), bar: c(0.188, 0.196, 0.196, 1.0) };
+        return match crate::dark_surface() {
+            // Deep Dark (grafite profundo para power users)
+            1 => Palette {
+                side: c(0.0, 0.0, 0.0, 0.42),
+                content: c(0.068, 0.068, 0.078, 1.0),
+                text: c(0.96, 0.96, 0.98, 1.0),
+                text2: c(1.0, 1.0, 1.0, 0.54),
+                line: c(1.0, 1.0, 1.0, 0.09),
+                hover: c(1.0, 1.0, 1.0, 0.09),
+                sel_icon: c(1.0, 1.0, 1.0, 0.13),
+                accent: c(0.04, 0.42, 0.92, 1.0),
+                field: c(1.0, 1.0, 1.0, 0.08),
+                inactive_sel: c(1.0, 1.0, 1.0, 0.22),
+                bar: c(0.095, 0.098, 0.108, 1.0),
+            },
+            // Midnight (ardósia escura azulada estilo editor dev)
+            2 => Palette {
+                side: c(0.02, 0.03, 0.06, 0.48),
+                content: c(0.047, 0.055, 0.082, 1.0),
+                text: c(0.95, 0.96, 0.99, 1.0),
+                text2: c(0.76, 0.82, 0.94, 0.56),
+                line: c(0.75, 0.85, 1.0, 0.10),
+                hover: c(0.78, 0.86, 1.0, 0.09),
+                sel_icon: c(0.78, 0.86, 1.0, 0.14),
+                accent: c(0.04, 0.42, 0.92, 1.0),
+                field: c(0.78, 0.86, 1.0, 0.08),
+                inactive_sel: c(0.78, 0.86, 1.0, 0.22),
+                bar: c(0.068, 0.078, 0.114, 1.0),
+            },
+            // Pitch Black (OLED)
+            3 => Palette {
+                side: c(0.0, 0.0, 0.0, 0.56),
+                content: c(0.016, 0.016, 0.020, 1.0),
+                text: c(0.97, 0.97, 0.98, 1.0),
+                text2: c(1.0, 1.0, 1.0, 0.58),
+                line: c(1.0, 1.0, 1.0, 0.10),
+                hover: c(1.0, 1.0, 1.0, 0.10),
+                sel_icon: c(1.0, 1.0, 1.0, 0.14),
+                accent: c(0.04, 0.42, 0.92, 1.0),
+                field: c(1.0, 1.0, 1.0, 0.09),
+                inactive_sel: c(1.0, 1.0, 1.0, 0.24),
+                bar: c(0.042, 0.042, 0.048, 1.0),
+            },
+            _ => Palette { side: c(0.0, 0.0, 0.0, 0.22), content: c(0.118, 0.118, 0.125, 1.0), text: c(0.96, 0.96, 0.97, 1.0), text2: c(1.0, 1.0, 1.0, 0.5), line: c(1.0, 1.0, 1.0, 0.1), hover: c(1.0, 1.0, 1.0, 0.08), sel_icon: c(1.0, 1.0, 1.0, 0.12), accent: c(0.04, 0.42, 0.92, 1.0), field: c(1.0, 1.0, 1.0, 0.08), inactive_sel: c(1.0, 1.0, 1.0, 0.22), bar: c(0.188, 0.196, 0.196, 1.0) },
+        };
     }
     Palette { side: c(0.0, 0.0, 0.0, 0.0), content: c(1.0, 1.0, 1.0, 1.0), text: c(0.11, 0.11, 0.12, 1.0), text2: c(0.0, 0.0, 0.0, 0.5), line: c(0.0, 0.0, 0.0, 0.09), hover: c(0.0, 0.0, 0.0, 0.06), sel_icon: c(0.0, 0.0, 0.0, 0.09), accent: c(0.0, 0.39, 0.88, 1.0), field: c(0.0, 0.0, 0.0, 0.05), inactive_sel: c(0.0, 0.0, 0.0, 0.14), bar: c(0.985, 0.985, 0.985, 1.0) }
 }
-/// Tahoe: o fundo da janela leva um pouco da cor do papel de parede
+/// Tahoe: o fundo da janela leva um pouco da cor do papel de parede (desligado quando o usuário escolhe um fundo escuro personalizado)
 pub fn colors() -> Palette {
     let mut p = colors_base();
     if crate::golden() {
-        p.content = if s().dark { rgb(30, 30, 30, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) }; // Golden Gate: branco puro
-    } else if s().tahoe {
+        if !s().dark || crate::dark_surface() == 0 {
+            p.content = if s().dark { rgb(30, 30, 30, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) }; // Golden Gate: branco puro
+        }
+    } else if s().tahoe && (!s().dark || crate::dark_surface() == 0) {
         p.content = app2d::tinted(p.content);
     }
     p.accent = crate::accent(false);
@@ -143,9 +189,10 @@ pub unsafe fn fill_poly(rt: &ID2D1RenderTarget, b: &ID2D1Brush, pts: &[Ponto]) {
 /// Tahoe: cápsula de vidro (sombra fraca, véu claro e fio de luz), como tahoe::Capsule do C++
 pub unsafe fn capsule(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, r: RectF, dark: bool) {
     let rad = (r.bottom - r.top) / 2.0;
-    fill_rr(rt, b, rf(r.left, r.top + 1.0, r.right, r.bottom + 1.5), rad, col(0.0, 0.0, 0.0, if dark { 0.22 } else { 0.045 }));
-    fill_rr(rt, b, r, rad, if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.962, 0.965, 0.972, 0.94) });
-    stroke_rr(rt, b, inflate(r, -0.5), rad - 0.5, if dark { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.06) }, 1.0);
+    let deep = dark && crate::dark_surface() > 0;
+    fill_rr(rt, b, rf(r.left, r.top + 1.0, r.right, r.bottom + 1.5), rad, col(0.0, 0.0, 0.0, if deep { 0.36 } else if dark { 0.22 } else { 0.045 }));
+    fill_rr(rt, b, r, rad, if deep { col(1.0, 1.0, 1.0, 0.10) } else if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.962, 0.965, 0.972, 0.94) });
+    stroke_rr(rt, b, inflate(r, -0.5), rad - 0.5, if deep { col(1.0, 1.0, 1.0, 0.11) } else if dark { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.06) }, 1.0);
 }
 
 // ---- ícones da barra de ferramentas: traço fino e pontas arredondadas, desenhados aqui mesmo
@@ -732,8 +779,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             if leo_side {
                 // Leopard: "DISPOSITIVOS", "LOCAIS" em maiúsculas, negrito azul-acinzentado, e o triângulo
                 b.SetColor(&rgb(96, 110, 128, 1.0));
-                text(rt, &e.label.to_uppercase(), &hdr_f, rf(21.0 + dx, y + 8.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k)), &bb);
-                let (tcx, tcy) = (13.0 + dx, y + 14.0 + side_header_gap(k));
+                text(rt, &e.label.to_uppercase(), &hdr_f, rf(21.0 + dx, y + 4.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k) + 2.0), &bb);
+                let (tcx, tcy) = (13.0 + dx, y + 13.0 + side_header_gap(k));
                 b.SetColor(&col(0.42, 0.45, 0.5, 1.0));
                 if e.collapsed {
                     fill_poly(rt, &bb, &[pt(tcx - 2.0, tcy - 4.0), pt(tcx + 3.0, tcy), pt(tcx - 2.0, tcy + 4.0)]);
@@ -742,10 +789,10 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 }
                 continue;
             }
-            text(rt, &e.label, &hdr_f, rf(16.0 + dx, y + 8.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k)), &bb);
+            text(rt, &e.label, &hdr_f, rf(16.0 + dx, y + 4.0 + side_header_gap(k), sw - 30.0, y + side_row_h(k) + 2.0), &bb);
             if k as i32 == s().hover_side {
                 // seta para recolher/expandir, só ao passar o mouse
-                let (cx, cy) = (sw - 20.0, y + 14.0 + side_header_gap(k));
+                let (cx, cy) = (sw - 20.0, y + 13.0 + side_header_gap(k));
                 if e.collapsed {
                     polyline(rt, &bb, &[pt(cx - 1.5, cy - 3.5), pt(cx + 2.0, cy), pt(cx - 1.5, cy + 3.5)], 1.4, false);
                 } else {
@@ -796,7 +843,7 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
         } else {
             // os ícones da barra lateral na cor de destaque, mais clara no escuro, como no Mac
             b.SetColor(&crate::accent(dark));
-            let pasta = [0xE7F4, 0xE8A5, 0xE896, 0xE91B, 0xE8D6, 0xE714, 0xE80F, 0xE8B7].contains(&e.glyph);
+            let pasta = [0xE7F4, 0xE8A5, 0xE896, 0xE91B, 0xE8D6, 0xE714, 0xE80F, 0xE8B7, 0xE943].contains(&e.glyph);
             let leo_icon = if leo_side {
                 Some(if e.tag == VIEW_COMPUTER {
                     "side computador"

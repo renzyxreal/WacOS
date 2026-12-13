@@ -34,7 +34,7 @@ const BLOCO_S: i64 = 5 * 3600;
 /// passadas entre duas varreduras completas das pastas de logs (entre elas só os logs recentes são relidos)
 const VARRER_A_CADA: u32 = 6;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct Limite {
     /// o nome em português ("Limite de 5 horas", "Limite semanal"…), traduzido ao desenhar; %1 vira `n`
     pub rotulo: &'static str,
@@ -42,6 +42,10 @@ pub struct Limite {
     pub usado: f64,
     /// segundos desde 1970; 0 = sem data
     pub zera_em: i64,
+    /// duração da janela em minutos (ex.: 300 = 5h, 10080 = 7d), usada para calcular o ritmo (pacing)
+    pub janela_min: i64,
+    /// descrição textual opcional de reset vinda do CodexBar (`resetDescription`)
+    pub reset_texto: Option<String>,
     /// pontos percentuais gastos nos últimos 5 / 30 minutos
     pub d5: f64,
     pub d30: f64,
@@ -50,11 +54,47 @@ impl Limite {
     pub fn nome(&self) -> String {
         tr(self.rotulo).replace("%1", &self.n.to_string())
     }
+    /// Ritmo relativo de consumo na janela (`usado / esperado`): ~1.0 = no ritmo, >1.15 = acelerado, <0.85 = folgado.
+    pub fn ritmo(&self, agora: i64) -> Option<f64> {
+        if self.janela_min <= 0 || self.zera_em <= agora {
+            return None;
+        }
+        let jan_s = (self.janela_min * 60) as f64;
+        let rest_s = (self.zera_em - agora) as f64;
+        let dec_s = (jan_s - rest_s).clamp(0.0, jan_s);
+        let esperado = (dec_s / jan_s) * 100.0;
+        if esperado < 4.0 {
+            return None;
+        }
+        Some(self.usado / esperado)
+    }
 }
 
-#[derive(Clone, Default)]
+/// Histórico diário de 91 dias (13 semanas) com `Default` em pilha (sem alocação).
+#[derive(Clone, Copy, Debug)]
+pub struct Diario91(pub [u64; 91]);
+impl Default for Diario91 {
+    fn default() -> Self {
+        Self([0; 91])
+    }
+}
+impl std::ops::Deref for Diario91 {
+    type Target = [u64; 91];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Diario91 {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[derive(Clone, Default, Debug)]
 pub struct Provedor {
     pub nome: &'static str,
+    /// Nome dinâmico para provedores extras vindos do CodexBar (Gemini, Grok, OpenRouter, Kiro…)
+    pub rotulo_dinamico: Option<String>,
     /// segundos desde 1970 do evento mais novo
     pub ultimo: i64,
     /// tokens nos últimos 5 / 30 minutos
@@ -67,8 +107,22 @@ pub struct Provedor {
     pub plano: Option<String>,
     /// tokens por hora, do mais antigo ao mais novo; o último é a hora atual
     pub por_hora: [u64; 24],
+    /// Gasto real calculado por modelo (USD) vindo do T3 Code ou CodexBar (0.0 quando indisponível)
+    pub custo_hoje_usd: f64,
+    pub custo_semana_usd: f64,
+    pub custo_mes_usd: f64,
+    pub economia_cache_usd: f64,
+    /// Origem dos dados ("T3 Code", "CodexBar · WSL", "CodexBar · HTTP", "Local")
+    pub fonte: String,
+    /// Estado de disponibilidade do provedor vindo do CodexBar (`Some(true)` = operacional, `Some(false)` = incidente)
+    pub status_ok: Option<bool>,
+    /// Histórico diário de 91 dias (13 semanas) para o heatmap real; índice 90 = hoje
+    pub diario_91: Diario91,
 }
 impl Provedor {
+    pub fn titulo(&self) -> &str {
+        self.rotulo_dinamico.as_deref().unwrap_or(self.nome)
+    }
     pub fn taxa5(&self) -> f64 {
         self.tok5 as f64 / 300.0
     }
@@ -79,6 +133,24 @@ impl Provedor {
     pub fn pior(&self) -> Option<&Limite> {
         self.limites.iter().max_by(|a, b| a.usado.total_cmp(&b.usado))
     }
+}
+
+/// Estado local do aplicativo T3 Code (`~/.t3/userdata`).
+#[derive(Clone, Default, Debug)]
+pub struct T3CodeEstado {
+    pub instalado: bool,
+    pub rodando: bool,
+    pub versao: String,
+    pub porta: u16,
+    pub sessoes_t3: usize,
+    pub custo_hoje_usd: f64,
+    pub custo_semana_usd: f64,
+    pub custo_mes_usd: f64,
+    pub economia_cache_usd: f64,
+    pub tokens_hoje: u64,
+    pub tokens_semana: u64,
+    pub tokens_mes: u64,
+    pub diario_91: Diario91,
 }
 
 /// uma sessão de um agente (uma conversa do Claude Code com os subagentes dela, ou uma conversa do Codex)
@@ -108,12 +180,29 @@ pub struct Resumo {
     pub claude: Option<Provedor>,
     pub codex: Option<Provedor>,
     pub antigravity: Option<Provedor>,
+    pub cursor: Option<Provedor>,
+    pub copilot: Option<Provedor>,
+    pub opencode: Option<Provedor>,
+    /// Provedores adicionais trazidos pelo complemento CodexBar (Gemini, Grok, OpenRouter, Kiro, Ollama…)
+    pub extras: Vec<Provedor>,
+    /// Estado e métricas agregadas do aplicativo T3 Code (`~/.t3/userdata`)
+    pub t3_code: T3CodeEstado,
+    /// Origem ativa do complemento CodexBar ("CodexBar · WSL", "CodexBar · HTTP", "CodexBar · CLI")
+    pub codexbar_origem: Option<String>,
+    pub codexbar_atualizado_em: i64,
     /// sessões com tokens nos últimos 30 minutos, a mais nova primeiro
     pub sessoes: Vec<Sessao>,
 }
 impl Resumo {
     pub fn provedores(&self) -> impl Iterator<Item = &Provedor> {
-        self.claude.iter().chain(self.codex.iter()).chain(self.antigravity.iter())
+        self.claude
+            .iter()
+            .chain(self.codex.iter())
+            .chain(self.antigravity.iter())
+            .chain(self.cursor.iter())
+            .chain(self.copilot.iter())
+            .chain(self.opencode.iter())
+            .chain(self.extras.iter())
     }
     pub fn taxa5(&self) -> f64 {
         self.provedores().map(|p| p.taxa5()).sum()
@@ -130,10 +219,10 @@ impl Resumo {
         self.provedores().flat_map(|p| p.limites.iter()).filter(|l| l.rotulo == rotulo).map(|l| l.usado).reduce(f64::max)
     }
     /// o que a barra mostra só muda com isto
-    fn chave(&self) -> (u64, u64, u64, i64, usize, bool) {
+    fn chave(&self) -> (u64, u64, u64, i64, usize, usize, bool) {
         let pct = self.pior_pct().map(|p| (p * 10.0) as u64).unwrap_or(u64::MAX);
         let hoje: u64 = self.provedores().map(|p| p.hoje).sum();
-        (self.taxa5().round() as u64, pct, hoje, self.agora / 60, self.sessoes.len(), self.provedores().next().is_some())
+        (self.taxa5().round() as u64, pct, hoje, self.agora / 60, self.sessoes.len(), self.extras.len(), self.provedores().next().is_some())
     }
 }
 
@@ -143,9 +232,49 @@ pub const ROT_SEMANA: &str = "Limite semanal";
 static RESUMO: Mutex<Option<Arc<Resumo>>> = Mutex::new(None);
 static GERACAO: AtomicU64 = AtomicU64::new(0);
 static VIVA: AtomicBool = AtomicBool::new(false);
+static ILHA_SUBS: AtomicBool = AtomicBool::new(false);
+static FORCAR_CB: AtomicBool = AtomicBool::new(false);
+static WAKE_LOCK: Mutex<()> = Mutex::new(());
+static WAKE_CV: std::sync::Condvar = std::sync::Condvar::new();
 
 pub fn ligado() -> bool {
     shell::setting("barra_ia", "0") == "1"
+}
+pub fn codexbar_ativo() -> bool {
+    shell::setting("codexbar_ativo", "0") == "1"
+}
+pub fn codexbar_url() -> String {
+    shell::setting("codexbar_url", "")
+}
+/// Pede uma releitura imediata do CodexBar (respeitando o opt-in `codexbar_ativo`) e acorda a thread coletora.
+pub fn forcar_codexbar() {
+    if !codexbar_ativo() {
+        return;
+    }
+    FORCAR_CB.store(true, Ordering::SeqCst);
+    start();
+    let _g = WAKE_LOCK.lock().unwrap();
+    WAKE_CV.notify_all();
+}
+fn algum_assinante() -> bool {
+    ligado() || ILHA_SUBS.load(Ordering::Relaxed) || codexbar_ativo()
+}
+/// Permite que a Ilha Dinâmica (modo Vorssaint) leia o resumo sem ligar o ícone da barra de menus.
+pub fn ilha_subscreve(on: bool) {
+    ILHA_SUBS.store(on, Ordering::SeqCst);
+    if on {
+        start();
+        let _g = WAKE_LOCK.lock().unwrap();
+        WAKE_CV.notify_all();
+    }
+}
+/// o último resumo para a Ilha Dinâmica (independe de `barra_ia`)
+pub fn resumo_ilha() -> Option<Arc<Resumo>> {
+    if !algum_assinante() {
+        return None;
+    }
+    start();
+    RESUMO.lock().unwrap().clone()
 }
 /// o último resumo (None antes da primeira leitura ou com o ajuste desligado)
 pub fn resumo() -> Option<Arc<Resumo>> {
@@ -168,7 +297,7 @@ pub fn start() {
         let mut e: Option<Estado> = None;
         let mut ultima = None;
         loop {
-            if !ligado() {
+            if !algum_assinante() {
                 // desligado: nada é lido, a memória dos eventos é solta e a thread termina (a barra a sobe de novo
                 // quando o ajuste voltar a ser ligado)
                 *RESUMO.lock().unwrap() = None;
@@ -181,11 +310,19 @@ pub fn start() {
                 GERACAO.fetch_add(1, Ordering::Relaxed);
                 if Some(k) != ultima {
                     ultima = Some(k);
-                    crate::menubar::update_async();
+                    if ligado() {
+                        crate::menubar::update_async();
+                    }
+                    if ILHA_SUBS.load(Ordering::Relaxed) {
+                        crate::ilha::vorssaint::notify_host();
+                    }
                 }
             }
-            // na bateria, lê menos vezes
-            std::thread::sleep(Duration::from_secs(if na_bateria() { 30 } else { 10 }));
+            // na bateria, lê menos vezes; acorda na hora se `forcar_codexbar()` ou nova subscrição chegar
+            let espera = Duration::from_secs(if na_bateria() { 30 } else { 10 });
+            if let Ok(g) = WAKE_LOCK.lock() {
+                let _ = WAKE_CV.wait_timeout(g, espera);
+            }
         }
     });
 }
@@ -272,11 +409,13 @@ enum Fonte {
     Claude,
     Codex,
     Antigravity,
+    Cursor,
+    Copilot,
 }
 
 struct Estado {
     casa: PathBuf,
-    /// chave "c:<sessionId>" (Claude) / "x:<id da conversa>" (Codex) / "a:<id da conversa>" (Antigravity)
+    /// chave "c:<sessionId>" (Claude) / "x:<id>" (Codex) / "a:<id>" (Antigravity) / "u:<id>" (Cursor) / "p:<id>" (Copilot)
     sessoes: HashMap<String, EstSessao>,
     /// arquivo do Codex -> o id da conversa (da linha session_meta)
     codex_ids: HashMap<PathBuf, String>,
@@ -288,12 +427,43 @@ struct Estado {
     /// o último total de cada arquivo do Codex, para não contar a mesma linha repetida
     codex_total: HashMap<PathBuf, u64>,
     antigravity: Vec<(i64, u64)>,
+    cursor: Vec<(i64, u64)>,
+    copilot: Vec<(i64, u64)>,
     rl: Vec<Amostra>,
     codex_plano: Option<String>,
     /// passadas desde a última varredura completa
     desde_varrer: u32,
     /// logs escritos na hora antes da última varredura, relidos a cada passada até a próxima
     quentes: Vec<(PathBuf, Fonte)>,
+    /// Cache incremental do `~/.t3/userdata/usage-summary-cache-v1.json` ((tam, mtime_s, dia_local), resumo por provedor)
+    t3_cache_sig: (u64, u64, i64),
+    t3_por_prov: HashMap<String, T3ProvStats>,
+    t3_totais: T3CodeEstado,
+    /// Cache do complemento CodexBar (última tentativa Unix, último sucesso Unix, URL usada, origem, lista parseada)
+    cb_tentado_em: i64,
+    cb_lido_em: i64,
+    cb_ultima_url: String,
+    cb_origem: Option<String>,
+    cb_itens: Vec<CodexBarItem>,
+}
+#[derive(Clone, Default)]
+struct T3ProvStats {
+    custo_hoje: f64,
+    custo_semana: f64,
+    custo_mes: f64,
+    economia_cache: f64,
+    tokens_hoje: u64,
+    diario_91: Diario91,
+}
+#[derive(Clone, Default, Debug)]
+pub struct CodexBarItem {
+    pub provider_id: String,
+    pub display_name: String,
+    pub plano: Option<String>,
+    pub limites: Vec<Limite>,
+    pub custo_hoje_usd: f64,
+    pub custo_mes_usd: f64,
+    pub status_ok: Option<bool>,
 }
 impl Estado {
     fn novo() -> Estado {
@@ -308,10 +478,20 @@ impl Estado {
             codex: Vec::new(),
             codex_total: HashMap::new(),
             antigravity: Vec::new(),
+            cursor: Vec::new(),
+            copilot: Vec::new(),
             rl: Vec::new(),
             codex_plano: None,
             desde_varrer: u32::MAX,
             quentes: Vec::new(),
+            t3_cache_sig: (0, 0, 0),
+            t3_por_prov: HashMap::new(),
+            t3_totais: T3CodeEstado::default(),
+            cb_tentado_em: 0,
+            cb_lido_em: 0,
+            cb_ultima_url: String::new(),
+            cb_origem: None,
+            cb_itens: Vec::new(),
         }
     }
     fn passada(&mut self) -> Resumo {
@@ -320,7 +500,17 @@ impl Estado {
         let dir_claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".claude")).join("projects");
         let dir_codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".codex")).join("sessions");
         let dir_agy = self.casa.join(".gemini").join("antigravity").join("brain");
-        let (tem_claude, tem_codex, tem_agy) = (dir_claude.is_dir(), dir_codex.is_dir(), dir_agy.is_dir());
+        let dir_cursor = self.casa.join(".cursor").join("projects");
+        let dir_copilot = self.casa.join(".copilot").join("session-state");
+        let dir_t3 = t3_data_dir(&self.casa);
+        let dir_t3_prov = dir_t3.join("providers");
+        let (tem_claude, tem_codex, _tem_agy, tem_cursor, tem_copilot) = (
+            dir_claude.is_dir(),
+            dir_codex.is_dir(),
+            dir_agy.is_dir() || dir_t3_prov.join("antigravity").is_dir(),
+            dir_cursor.is_dir(),
+            dir_copilot.is_dir(),
+        );
         // varrer as pastas (centenas de projetos, quase todos só com memory/) custa caro: a varredura completa, que
         // acha os logs novos, roda a cada VARRER_A_CADA passadas; entre elas só os logs escritos há pouco são relidos
         self.desde_varrer = self.desde_varrer.saturating_add(1);
@@ -330,7 +520,15 @@ impl Estado {
             self.quentes.clear();
             let recente = SystemTime::now() - Duration::from_secs(3600);
             let mut vivos: HashSet<PathBuf> = HashSet::new();
-            for (dir, fonte) in [(&dir_claude, Fonte::Claude), (&dir_codex, Fonte::Codex)] {
+            for (dir, fonte) in [
+                (&dir_claude, Fonte::Claude),
+                (&dir_codex, Fonte::Codex),
+                (&dir_cursor, Fonte::Cursor),
+                (&dir_copilot, Fonte::Copilot),
+            ] {
+                if !dir.is_dir() {
+                    continue;
+                }
                 let mut v = Vec::new();
                 andar(dir, desde, &mut v);
                 for (p, t) in v {
@@ -341,13 +539,25 @@ impl Estado {
                     vivos.insert(p);
                 }
             }
-            if tem_agy {
+            if dir_agy.is_dir() {
                 let mut v = Vec::new();
                 andar_antigravity(&dir_agy, desde, &mut v);
                 for (p, t) in v {
                     self.ler(&p, Fonte::Antigravity);
                     if t >= recente {
                         self.quentes.push((p.clone(), Fonte::Antigravity));
+                    }
+                    vivos.insert(p);
+                }
+            }
+            // Suporte completo ao T3 Code (`~/.t3/userdata/providers/...`): Antigravity ACP e outros provedores internos
+            if dir_t3_prov.is_dir() {
+                let mut v_t3 = Vec::new();
+                andar_t3_providers(&dir_t3_prov, desde, &mut v_t3);
+                for (p, t, fonte) in v_t3 {
+                    self.ler(&p, fonte);
+                    if t >= recente {
+                        self.quentes.push((p.clone(), fonte));
                     }
                     vivos.insert(p);
                 }
@@ -364,11 +574,15 @@ impl Estado {
             }
         }
         self.ler_titulos_codex(&indice);
+        self.atualizar_t3_code(&dir_t3, agora);
+        self.atualizar_codexbar(agora);
 
         let corte = agora - GUARDA_S;
         self.claude.retain(|e| e.0 >= corte);
         self.codex.retain(|e| e.0 >= corte);
         self.antigravity.retain(|e| e.0 >= corte);
+        self.cursor.retain(|e| e.0 >= corte);
+        self.copilot.retain(|e| e.0 >= corte);
         self.rl.retain(|e| e.ts >= corte);
         if self.claude_ids.len() > 200_000 {
             self.claude_ids.clear(); // os ids velhos só serviriam para linhas relidas, e as posições já evitam isso
@@ -376,6 +590,8 @@ impl Estado {
         self.claude.sort_unstable_by_key(|e| e.0);
         self.codex.sort_unstable_by_key(|e| e.0);
         self.antigravity.sort_unstable_by_key(|e| e.0);
+        self.cursor.sort_unstable_by_key(|e| e.0);
+        self.copilot.sort_unstable_by_key(|e| e.0);
         self.rl.sort_unstable_by_key(|e| e.ts);
 
         let off = fuso();
@@ -391,6 +607,10 @@ impl Estado {
                 ("Codex", self.codex_titulos.get(id).cloned())
             } else if chave.starts_with("a:") {
                 ("Antigravity", st.titulo.clone())
+            } else if chave.starts_with("u:") {
+                ("Cursor", st.titulo.clone())
+            } else if chave.starts_with("p:") {
+                ("Copilot", st.titulo.clone())
             } else {
                 ("Claude Code", st.titulo.clone())
             };
@@ -408,23 +628,165 @@ impl Estado {
             });
         }
         r.sessoes.sort_by(|a, b| b.ultimo.cmp(&a.ultimo));
-        if tem_claude && !self.claude.is_empty() {
+        // Cria provedores sempre que houver eventos (seja da pasta padrão ou aninhados no T3 Code)
+        if !self.claude.is_empty() {
             let mut p = provedor("Claude Code", &self.claude, agora, off);
             p.bloco = bloco_atual(&self.claude, agora);
+            p.fonte = if tem_claude { "Local".into() } else { "T3 Code".into() };
             r.claude = Some(p);
         }
-        if tem_codex && (!self.codex.is_empty() || !self.rl.is_empty()) {
+        if !self.codex.is_empty() || !self.rl.is_empty() {
             let mut p = provedor("Codex", &self.codex, agora, off);
             p.limites = limites(&self.rl, agora);
             p.plano = self.codex_plano.clone();
+            p.fonte = if tem_codex { "Local".into() } else { "T3 Code".into() };
             r.codex = Some(p);
         }
-        if tem_agy && !self.antigravity.is_empty() {
+        if !self.antigravity.is_empty() {
             let mut p = provedor("Antigravity", &self.antigravity, agora, off);
             p.bloco = bloco_atual(&self.antigravity, agora);
+            p.fonte = if self.t3_totais.instalado { "T3 Code".into() } else { "Local".into() };
             r.antigravity = Some(p);
         }
+        if !self.cursor.is_empty() {
+            let mut p = provedor("Cursor", &self.cursor, agora, off);
+            p.bloco = bloco_atual(&self.cursor, agora);
+            p.fonte = if tem_cursor { "Local".into() } else { "T3 Code".into() };
+            r.cursor = Some(p);
+        }
+        if !self.copilot.is_empty() {
+            let mut p = provedor("Copilot", &self.copilot, agora, off);
+            p.bloco = bloco_atual(&self.copilot, agora);
+            p.fonte = if tem_copilot { "Local".into() } else { "T3 Code".into() };
+            r.copilot = Some(p);
+        }
+
+        // Mescla custos reais por modelo, economia de cache e heatmap de 91 dias vindos do T3 Code
+        r.t3_code = self.t3_totais.clone();
+        r.t3_code.sessoes_t3 = r.sessoes.len();
+        mesclar_t3(&mut r, &self.t3_por_prov, agora);
+
+        // Mescla cotas, planos, resets e provedores extras vindos do complemento CodexBar
+        if !self.cb_itens.is_empty() {
+            r.codexbar_origem = self.cb_origem.clone();
+            r.codexbar_atualizado_em = self.cb_lido_em;
+            let origem = self.cb_origem.as_deref().unwrap_or("CodexBar");
+            mesclar_codexbar(&mut r, &self.cb_itens, origem, agora);
+        }
         r
+    }
+    /// Lê `server-runtime.json` e `usage-summary-cache-v1.json` do T3 Code (`~/.t3/userdata`) de forma incremental.
+    fn atualizar_t3_code(&mut self, dir_t3: &Path, agora: i64) {
+        let mut st = T3CodeEstado {
+            instalado: dir_t3.is_dir(),
+            ..Default::default()
+        };
+        if !st.instalado {
+            self.t3_totais = st;
+            self.t3_por_prov.clear();
+            return;
+        }
+        // Detecta processo ativo do T3 Code via `server-runtime.json`
+        if let Ok(raw) = std::fs::read_to_string(dir_t3.join("server-runtime.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let pid = v["pid"].as_u64().unwrap_or(0) as u32;
+                st.porta = v["port"].as_u64().unwrap_or(0) as u16;
+                st.versao = v["serverVersion"].as_str().unwrap_or("").to_string();
+                st.rodando = pid > 0 && processo_vivo(pid);
+            }
+        }
+        // Cache incremental de `usage-summary-cache-v1.json` (inclui dia local para virar na meia-noite)
+        let cache_p = dir_t3.join("usage-summary-cache-v1.json");
+        let off = fuso();
+        let hoje_dias = (agora + off).div_euclid(86400);
+        if let Ok(meta) = std::fs::metadata(&cache_p) {
+            let mtime_s = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let sig = (meta.len(), mtime_s, hoje_dias);
+            if sig != self.t3_cache_sig {
+                if let Ok(raw) = std::fs::read_to_string(&cache_p) {
+                    if let Some((por_prov, tot)) = parse_t3_summary_json(&raw, agora, off) {
+                        self.t3_por_prov = por_prov;
+                        self.t3_cache_sig = sig;
+                        st.custo_hoje_usd = tot.custo_hoje_usd;
+                        st.custo_semana_usd = tot.custo_semana_usd;
+                        st.custo_mes_usd = tot.custo_mes_usd;
+                        st.economia_cache_usd = tot.economia_cache_usd;
+                        st.tokens_hoje = tot.tokens_hoje;
+                        st.tokens_semana = tot.tokens_semana;
+                        st.tokens_mes = tot.tokens_mes;
+                        st.diario_91 = tot.diario_91;
+                    } else {
+                        // Arquivo em escrita parcial: mantém o último snapshot válido sem zerar
+                        st.custo_hoje_usd = self.t3_totais.custo_hoje_usd;
+                        st.custo_semana_usd = self.t3_totais.custo_semana_usd;
+                        st.custo_mes_usd = self.t3_totais.custo_mes_usd;
+                        st.economia_cache_usd = self.t3_totais.economia_cache_usd;
+                        st.tokens_hoje = self.t3_totais.tokens_hoje;
+                        st.tokens_semana = self.t3_totais.tokens_semana;
+                        st.tokens_mes = self.t3_totais.tokens_mes;
+                        st.diario_91 = self.t3_totais.diario_91;
+                    }
+                }
+            } else {
+                st.custo_hoje_usd = self.t3_totais.custo_hoje_usd;
+                st.custo_semana_usd = self.t3_totais.custo_semana_usd;
+                st.custo_mes_usd = self.t3_totais.custo_mes_usd;
+                st.economia_cache_usd = self.t3_totais.economia_cache_usd;
+                st.tokens_hoje = self.t3_totais.tokens_hoje;
+                st.tokens_semana = self.t3_totais.tokens_semana;
+                st.tokens_mes = self.t3_totais.tokens_mes;
+                st.diario_91 = self.t3_totais.diario_91;
+            }
+        } else {
+            self.t3_cache_sig = (0, 0, 0);
+            self.t3_por_prov.clear();
+        }
+        self.t3_totais = st;
+    }
+    /// Consulta o complemento CodexBar em cadência leve (60 s na tomada, 180 s na bateria) ou sob demanda.
+    fn atualizar_codexbar(&mut self, agora: i64) {
+        let forcado = FORCAR_CB.swap(false, Ordering::SeqCst);
+        if !codexbar_ativo() {
+            self.cb_itens.clear();
+            self.cb_origem = None;
+            self.cb_lido_em = 0;
+            self.cb_tentado_em = 0;
+            return;
+        }
+        let url = codexbar_url();
+        let url_mudou = url != self.cb_ultima_url;
+        if url_mudou {
+            self.cb_ultima_url = url.clone();
+            self.cb_itens.clear();
+            self.cb_origem = None;
+            self.cb_lido_em = 0;
+        }
+        let intervalo = if na_bateria() { 180 } else { 60 };
+        if !forcado && !url_mudou && agora - self.cb_tentado_em < intervalo {
+            // Expira dados antigos (> 15 min sem leitura bem-sucedida)
+            if self.cb_lido_em > 0 && agora - self.cb_lido_em > 900 {
+                self.cb_itens.clear();
+                self.cb_origem = None;
+            }
+            return;
+        }
+        self.cb_tentado_em = agora;
+        if let Some((json, origem)) = comum::codexbar::consultar_uso_json(&url) {
+            let parsed = parse_codexbar_json(&json, agora);
+            if !parsed.is_empty() {
+                self.cb_itens = parsed;
+                self.cb_origem = Some(origem.to_string());
+                self.cb_lido_em = agora;
+            }
+        } else if self.cb_lido_em > 0 && agora - self.cb_lido_em > 900 {
+            self.cb_itens.clear();
+            self.cb_origem = None;
+        }
     }
     fn ler(&mut self, p: &Path, fonte: Fonte) {
         let Ok(mut f) = std::fs::File::open(p) else { return };
@@ -452,6 +814,8 @@ impl Estado {
                             Fonte::Claude => self.linha_claude(s),
                             Fonte::Codex => self.linha_codex(s, p),
                             Fonte::Antigravity => self.linha_antigravity(s, p),
+                            Fonte::Cursor => self.linha_cursor(s, p),
+                            Fonte::Copilot => self.linha_copilot(s, p),
                         }
                     }
                 }
@@ -608,6 +972,58 @@ impl Estado {
             if let Some(md) = v["model"].as_str().filter(|m| !m.is_empty()) {
                 st.modelo = Some(md.to_string());
             }
+        }
+    }
+    /// ~/.cursor/projects/*/agent-transcripts/**/*.jsonl
+    fn linha_cursor(&mut self, s: &str, p: &Path) {
+        if !s.contains("tokens") && !s.contains("usage") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(s) else { return };
+        let ts = v["timestamp"].as_str().and_then(iso)
+            .or_else(|| v["createdAt"].as_str().and_then(iso))
+            .unwrap_or_else(agora);
+        let u = if v["usage"].is_object() { &v["usage"] } else { &v };
+        let g = |k: &str| u[k].as_u64().unwrap_or(0);
+        let tok = g("input_tokens") + g("output_tokens") + g("prompt_tokens") + g("completion_tokens");
+        if tok == 0 {
+            return;
+        }
+        self.cursor.push((ts, tok));
+        let sid = p.file_stem().and_then(|x| x.to_str()).unwrap_or("cursor");
+        let st = self.sessoes.entry(format!("u:{sid}")).or_default();
+        st.soma(ts, tok);
+        if let Some(m) = v["model"].as_str().filter(|m| !m.is_empty()) {
+            st.modelo = Some(m.to_string());
+        }
+    }
+    /// ~/.copilot/session-state/*/events.jsonl
+    fn linha_copilot(&mut self, s: &str, p: &Path) {
+        if !s.contains("tokens") && !s.contains("usage") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(s) else { return };
+        let ts = v["timestamp"].as_str().and_then(iso)
+            .or_else(|| v["created_at"].as_str().and_then(iso))
+            .unwrap_or_else(agora);
+        let u = if v["usage"].is_object() {
+            &v["usage"]
+        } else if v["data"]["usage"].is_object() {
+            &v["data"]["usage"]
+        } else {
+            &v
+        };
+        let g = |k: &str| u[k].as_u64().unwrap_or(0);
+        let tok = g("input_tokens") + g("output_tokens") + g("promptTokens") + g("completionTokens");
+        if tok == 0 {
+            return;
+        }
+        self.copilot.push((ts, tok));
+        let sid = p.parent().and_then(|d| d.file_name()).and_then(|x| x.to_str()).unwrap_or("copilot");
+        let st = self.sessoes.entry(format!("p:{sid}")).or_default();
+        st.soma(ts, tok);
+        if let Some(m) = v["model"].as_str().or_else(|| v["data"]["model"].as_str()).filter(|m| !m.is_empty()) {
+            st.modelo = Some(m.to_string());
         }
     }
     /// ~/.codex/session_index.jsonl: {"id", "thread_name", "updated_at"} por linha, acrescentada a cada nome novo
@@ -770,7 +1186,16 @@ fn limites(rl: &[Amostra], agora: i64) -> Vec<Limite> {
             }
         };
         let d = |seg: i64| (ult.usado - em(agora - seg)).max(0.0);
-        out.push(Limite { rotulo, n, usado: ult.usado, zera_em: ult.zera_em, d5: d(300), d30: d(1800) });
+        out.push(Limite {
+            rotulo,
+            n,
+            usado: ult.usado,
+            zera_em: ult.zera_em,
+            janela_min: ult.janela_min,
+            reset_texto: None,
+            d5: d(300),
+            d30: d(1800),
+        });
     }
     out
 }
@@ -810,5 +1235,528 @@ pub fn pct(v: f64) -> String {
         format!("%{v:.0}")
     } else {
         format!("{v:.0}%")
+    }
+}
+
+// ================= T3 Code (`~/.t3/userdata`) + CodexBar JSON bridge
+
+pub fn t3_data_dir(casa: &Path) -> PathBuf {
+    std::env::var_os("T3_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| casa.join(".t3").join("userdata"))
+}
+
+fn processo_vivo(pid: u32) -> bool {
+    use comum::windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use comum::windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+
+/// Foca uma janela existente do T3 Code ou abre o aplicativo instalado no Windows.
+pub fn abrir_t3_code() -> bool {
+    use comum::windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use comum::windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    unsafe extern "system" fn proc_enum(hwnd: HWND, lp: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 128];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        if n > 0 {
+            let t = String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
+            if t.contains("t3 code") {
+                *(lp.0 as *mut isize) = hwnd.0 as isize;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut found: isize = 0;
+    unsafe {
+        let _ = EnumWindows(Some(proc_enum), LPARAM(&mut found as *mut isize as isize));
+        if found != 0 {
+            let hw = HWND(found as *mut _);
+            if IsIconic(hw).as_bool() {
+                let _ = ShowWindow(hw, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hw);
+            return true;
+        }
+    }
+
+    // Tenta executáveis comuns do T3 Code no Windows
+    if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+        let base = PathBuf::from(la).join("Programs");
+        for cand in [
+            base.join("t3-code").join("T3 Code.exe"),
+            base.join("T3 Code").join("T3 Code.exe"),
+            base.join("t3code").join("T3 Code.exe"),
+        ] {
+            if cand.is_file() {
+                return comum::shell_open(&cand.to_string_lossy(), None);
+            }
+        }
+    }
+    comum::shell_open("t3", None)
+}
+
+/// Descobre logs dos provedores gerenciados dentro de `~/.t3/userdata/providers/`:
+/// - `antigravity/<hash>/antigravity-acp/brain/<id>/.system_generated/logs/transcript.jsonl`
+/// - `claude/...`, `codex/...`, `cursor/...`, `copilot/...`
+fn andar_t3_providers(dir: &Path, desde: SystemTime, out: &mut Vec<(PathBuf, SystemTime, Fonte)>) {
+    let agy_root = dir.join("antigravity");
+    if let Ok(rd) = std::fs::read_dir(&agy_root) {
+        for inst in rd.flatten() {
+            if !inst.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let brain = inst.path().join("antigravity-acp").join("brain");
+            if brain.is_dir() {
+                let mut v = Vec::new();
+                andar_antigravity(&brain, desde, &mut v);
+                for (p, t) in v {
+                    out.push((p, t, Fonte::Antigravity));
+                }
+            }
+        }
+    }
+    for (sub, fonte) in [
+        ("claude", Fonte::Claude),
+        ("codex", Fonte::Codex),
+        ("cursor", Fonte::Cursor),
+        ("copilot", Fonte::Copilot),
+    ] {
+        let d = dir.join(sub);
+        if d.is_dir() {
+            let mut v = Vec::new();
+            andar(&d, desde, &mut v);
+            for (p, t) in v {
+                out.push((p, t, fonte));
+            }
+        }
+    }
+}
+
+/// Converte `"YYYY-MM-DD"` em dias inteiros desde 1970-01-01.
+fn dia_para_dias(s: &str) -> Option<i64> {
+    if s.len() < 10 {
+        return None;
+    }
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    let m: i64 = s.get(5..7)?.parse().ok()?;
+    let d: i64 = s.get(8..10)?.parse().ok()?;
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
+}
+
+/// Faz o parse do `usage-summary-cache-v1.json` do T3 Code, agregando custos reais por modelo,
+/// economia de cache e o histórico real de 91 dias (13 semanas) por provedor.
+fn parse_t3_summary_json(raw: &str, agora: i64, off: i64) -> Option<(HashMap<String, T3ProvStats>, T3CodeEstado)> {
+    let mut por_prov: HashMap<String, T3ProvStats> = HashMap::new();
+    let mut tot = T3CodeEstado {
+        instalado: true,
+        ..Default::default()
+    };
+    let v = serde_json::from_str::<Value>(raw).ok()?;
+    let entries = v["entries"].as_array()?;
+    let best = entries
+        .iter()
+        .max_by_key(|e| e["summary"]["buckets"].as_array().map(|b| b.len()).unwrap_or(0))?;
+    let buckets = best["summary"]["buckets"].as_array()?;
+    let hoje_dias = (agora + off).div_euclid(86400);
+
+    for b in buckets {
+        let Some(day_s) = b["day"].as_str() else { continue };
+        let Some(b_dias) = dia_para_dias(day_s) else { continue };
+        let diff = hoje_dias - b_dias;
+        if diff < 0 {
+            continue;
+        }
+        let prov_id = b["provider"].as_str().unwrap_or("other").to_ascii_lowercase();
+        let cost = b["costUsd"].as_f64().unwrap_or(0.0);
+        let saved = b["cacheSavingsUsd"].as_f64().unwrap_or(0.0);
+        let t = &b["totals"];
+        let tok = t["uncachedInputTokens"].as_u64().unwrap_or(0)
+            + t["cacheCreationTokens"].as_u64().unwrap_or(0)
+            + t["outputTokens"].as_u64().unwrap_or(0)
+            + t["reasoningTokens"].as_u64().unwrap_or(0);
+
+        let ps = por_prov.entry(prov_id).or_default();
+        if diff == 0 {
+            ps.custo_hoje += cost;
+            ps.tokens_hoje += tok;
+            tot.custo_hoje_usd += cost;
+            tot.tokens_hoje += tok;
+        }
+        if diff < 7 {
+            ps.custo_semana += cost;
+            tot.custo_semana_usd += cost;
+            tot.tokens_semana += tok;
+        }
+        if diff < 30 {
+            ps.custo_mes += cost;
+            ps.economia_cache += saved;
+            tot.custo_mes_usd += cost;
+            tot.economia_cache_usd += saved;
+            tot.tokens_mes += tok;
+        }
+        if diff < 91 {
+            let idx = (90 - diff) as usize;
+            let weight = tok.max((cost * 10_000.0) as u64);
+            ps.diario_91[idx] = ps.diario_91[idx].saturating_add(weight);
+            tot.diario_91[idx] = tot.diario_91[idx].saturating_add(weight);
+        }
+    }
+    Some((por_prov, tot))
+}
+
+fn mesclar_t3(r: &mut Resumo, por_prov: &HashMap<String, T3ProvStats>, agora: i64) {
+    let aplica = |slot: &mut Option<Provedor>, nome: &'static str, st: &T3ProvStats| {
+        let p = slot.get_or_insert_with(|| Provedor {
+            nome,
+            ultimo: if st.tokens_hoje > 0 { agora } else { 0 },
+            hoje: st.tokens_hoje,
+            fonte: "T3 Code".into(),
+            ..Default::default()
+        });
+        if p.hoje == 0 && st.tokens_hoje > 0 {
+            p.hoje = st.tokens_hoje;
+        }
+        p.custo_hoje_usd = st.custo_hoje;
+        p.custo_semana_usd = st.custo_semana;
+        p.custo_mes_usd = st.custo_mes;
+        p.economia_cache_usd = st.economia_cache;
+        p.diario_91 = st.diario_91;
+        if p.fonte.is_empty() || p.fonte == "Local" {
+            p.fonte = "T3 Code".into();
+        }
+    };
+    if let Some(st) = por_prov.get("claude") {
+        aplica(&mut r.claude, "Claude Code", st);
+    }
+    if let Some(st) = por_prov.get("codex") {
+        aplica(&mut r.codex, "Codex", st);
+    }
+    if let Some(st) = por_prov.get("antigravity") {
+        aplica(&mut r.antigravity, "Antigravity", st);
+    }
+    if let Some(st) = por_prov.get("cursor") {
+        aplica(&mut r.cursor, "Cursor", st);
+    }
+    if let Some(st) = por_prov.get("copilot") {
+        aplica(&mut r.copilot, "Copilot", st);
+    }
+    if let Some(st) = por_prov.get("opencode") {
+        aplica(&mut r.opencode, "OpenCode", st);
+    }
+}
+
+fn nome_bonito_codexbar(id: &str) -> String {
+    match id.to_ascii_lowercase().as_str() {
+        "claude" | "claudeplatform" | "claude-code" => "Claude Code".into(),
+        "codex" | "openai" => "Codex".into(),
+        "cursor" => "Cursor".into(),
+        "copilot" | "github-copilot" => "Copilot".into(),
+        "antigravity" => "Antigravity".into(),
+        "opencode" => "OpenCode".into(),
+        "gemini" | "gemini-cli" => "Gemini".into(),
+        "grok" | "xai" => "Grok".into(),
+        "openrouter" => "OpenRouter".into(),
+        "kiro" => "Kiro".into(),
+        "augment" => "Augment".into(),
+        "ollama" => "Ollama".into(),
+        other => {
+            let mut c = other.chars();
+            match c.next() {
+                Some(f) => format!("{}{}", f.to_uppercase(), c.as_str()),
+                None => "AI".into(),
+            }
+        }
+    }
+}
+
+fn parse_reset_ts(v: &Value) -> i64 {
+    if let Some(n) = v.as_i64() {
+        if n > 10_000_000_000 {
+            return n / 1000;
+        }
+        return n;
+    }
+    if let Some(s) = v.as_str() {
+        if let Some(t) = iso(s) {
+            return t;
+        }
+    }
+    0
+}
+
+fn parse_janela_codexbar(w: &Value, padrao_min: i64) -> Option<Limite> {
+    if !w.is_object() {
+        return None;
+    }
+    let usado = w["usedPercent"]
+        .as_f64()
+        .or_else(|| w["used_percent"].as_f64())
+        .or_else(|| w["remainingPercent"].as_f64().map(|r| (100.0 - r).clamp(0.0, 100.0)))?;
+    let janela_min = w["windowMinutes"]
+        .as_i64()
+        .or_else(|| w["window_minutes"].as_i64())
+        .unwrap_or(padrao_min);
+    let (rotulo, n) = rotulo_da_janela(janela_min);
+    let zera_em = parse_reset_ts(&w["resetsAt"]).max(parse_reset_ts(&w["resets_at"]));
+    let reset_texto = w["resetDescription"]
+        .as_str()
+        .or_else(|| w["reset_description"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from);
+    Some(Limite {
+        rotulo,
+        n,
+        usado: usado.clamp(0.0, 100.0),
+        zera_em,
+        janela_min,
+        reset_texto,
+        d5: 0.0,
+        d30: 0.0,
+    })
+}
+
+/// Faz o parse do JSON retornado por `codexbar usage --provider all --format json` ou `codexbar serve`.
+pub fn parse_codexbar_json(raw: &str, _agora: i64) -> Vec<CodexBarItem> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let arr: Vec<&Value> = if let Some(a) = v.as_array() {
+        a.iter().collect()
+    } else if let Some(a) = v["providers"].as_array() {
+        a.iter().collect()
+    } else if v.is_object() && v["provider"].is_string() {
+        vec![&v]
+    } else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(pid) = item["provider"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let u = if item["usage"].is_object() { &item["usage"] } else { item };
+        let mut lims = Vec::new();
+        for (chave, def_min) in [("primary", 300), ("secondary", 10080), ("tertiary", 43200)] {
+            if let Some(l) = parse_janela_codexbar(&u[chave], def_min) {
+                lims.push(l);
+            }
+        }
+        let plano = u["identity"]["loginMethod"]
+            .as_str()
+            .or_else(|| u["identity"]["accountPlan"].as_str())
+            .or_else(|| u["loginMethod"].as_str())
+            .or_else(|| item["plan"].as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+        let cost = &u["cost"];
+        let custo_hoje = cost["todayUsd"]
+            .as_f64()
+            .or_else(|| cost["sessionCostUSD"].as_f64())
+            .or_else(|| item["cost"]["todayUsd"].as_f64())
+            .unwrap_or(0.0);
+        let custo_mes = cost["last30DaysUsd"]
+            .as_f64()
+            .or_else(|| cost["monthUsd"].as_f64())
+            .or_else(|| item["cost"]["last30DaysUsd"].as_f64())
+            .unwrap_or(0.0);
+        let status_ok = item["status"]["indicator"]
+            .as_str()
+            .or_else(|| u["status"]["indicator"].as_str())
+            .map(|ind| ind.eq_ignore_ascii_case("none") || ind.eq_ignore_ascii_case("operational"));
+
+        if lims.is_empty() && custo_hoje <= 0.0 && custo_mes <= 0.0 && plano.is_none() {
+            continue;
+        }
+        out.push(CodexBarItem {
+            provider_id: pid.to_ascii_lowercase(),
+            display_name: nome_bonito_codexbar(pid),
+            plano,
+            limites: lims,
+            custo_hoje_usd: custo_hoje,
+            custo_mes_usd: custo_mes,
+            status_ok,
+        });
+    }
+    out
+}
+
+fn mesclar_codexbar(r: &mut Resumo, itens: &[CodexBarItem], origem: &str, agora: i64) {
+    let aplica_item = |p: &mut Provedor, it: &CodexBarItem| {
+        let validos: Vec<Limite> = it
+            .limites
+            .iter()
+            .filter(|l| l.zera_em == 0 || l.zera_em > agora)
+            .cloned()
+            .collect();
+        if !validos.is_empty() {
+            p.limites = validos;
+        }
+        if it.plano.is_some() {
+            p.plano = it.plano.clone();
+        }
+        if p.custo_hoje_usd <= 0.0 && it.custo_hoje_usd > 0.0 {
+            p.custo_hoje_usd = it.custo_hoje_usd;
+        }
+        if p.custo_mes_usd <= 0.0 && it.custo_mes_usd > 0.0 {
+            p.custo_mes_usd = it.custo_mes_usd;
+        }
+        if it.status_ok.is_some() {
+            p.status_ok = it.status_ok;
+        }
+        p.fonte = origem.to_string();
+        if p.ultimo == 0 {
+            p.ultimo = agora;
+        }
+    };
+
+    for it in itens {
+        let slot = match it.provider_id.as_str() {
+            "claude" | "claudeplatform" | "claude-code" => Some((&mut r.claude, "Claude Code")),
+            "codex" | "openai" => Some((&mut r.codex, "Codex")),
+            "antigravity" => Some((&mut r.antigravity, "Antigravity")),
+            "cursor" => Some((&mut r.cursor, "Cursor")),
+            "copilot" | "github-copilot" => Some((&mut r.copilot, "Copilot")),
+            "opencode" => Some((&mut r.opencode, "OpenCode")),
+            _ => None,
+        };
+        if let Some((opt, nome)) = slot {
+            let p = opt.get_or_insert_with(|| Provedor {
+                nome,
+                ultimo: agora,
+                ..Default::default()
+            });
+            aplica_item(p, it);
+        } else {
+            let mut p = Provedor {
+                nome: "CodexBar",
+                rotulo_dinamico: Some(it.display_name.clone()),
+                ultimo: agora,
+                ..Default::default()
+            };
+            aplica_item(&mut p, it);
+            r.extras.push(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_codexbar_usage_json_with_primary_secondary_and_extra_providers() {
+        let sample = r#"[
+            {
+                "provider": "codex",
+                "source": "oauth",
+                "status": { "indicator": "none" },
+                "usage": {
+                    "primary": { "usedPercent": 28, "windowMinutes": 300, "resetsAt": "2026-12-13T18:30:00Z" },
+                    "secondary": { "usedPercent": 75, "windowMinutes": 10080, "resetsAt": "2026-12-20T12:00:00Z" },
+                    "identity": { "loginMethod": "Pro" },
+                    "cost": { "todayUsd": 4.25, "last30DaysUsd": 68.50 }
+                }
+            },
+            {
+                "provider": "gemini",
+                "usage": {
+                    "primary": { "usedPercent": 15, "windowMinutes": 1440, "resetDescription": "Resets at midnight" },
+                    "identity": { "loginMethod": "AI Ultra" }
+                }
+            }
+        ]"#;
+        let agora = iso("2026-12-13T15:30:00Z").unwrap();
+        let items = parse_codexbar_json(sample, agora);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].display_name, "Codex");
+        assert_eq!(items[0].plano.as_deref(), Some("Pro"));
+        assert_eq!(items[0].limites.len(), 2);
+        assert_eq!(items[0].limites[0].rotulo, ROT_5H);
+        assert!((items[0].limites[0].usado - 28.0).abs() < 0.01);
+        assert_eq!(items[0].status_ok, Some(true));
+
+        let mut r = Resumo { agora, ..Default::default() };
+        mesclar_codexbar(&mut r, &items, "CodexBar · WSL", agora);
+        assert!(r.codex.is_some());
+        assert_eq!(r.extras.len(), 1);
+        assert_eq!(r.extras[0].titulo(), "Gemini");
+        assert_eq!(r.extras[0].limites[0].reset_texto.as_deref(), Some("Resets at midnight"));
+    }
+
+    #[test]
+    fn parses_t3_code_summary_cache_and_populates_91_day_heatmap() {
+        let sample = r#"{
+            "version": 1,
+            "entries": [{
+                "summary": {
+                    "buckets": [
+                        {
+                            "day": "2026-12-13",
+                            "provider": "codex",
+                            "model": "gpt-6.3-astra",
+                            "totals": { "uncachedInputTokens": 100000, "cachedInputTokens": 500000, "cacheCreationTokens": 0, "outputTokens": 20000, "reasoningTokens": 5000 },
+                            "costUsd": 3.50,
+                            "cacheSavingsUsd": 12.25
+                        },
+                        {
+                            "day": "2026-12-10",
+                            "provider": "antigravity",
+                            "model": "gemini-4-neon",
+                            "totals": { "uncachedInputTokens": 80000, "cachedInputTokens": 0, "cacheCreationTokens": 0, "outputTokens": 15000, "reasoningTokens": 0 },
+                            "costUsd": 1.80,
+                            "cacheSavingsUsd": 2.00
+                        }
+                    ]
+                }
+            }]
+        }"#;
+        let agora = iso("2026-12-13T14:00:00Z").unwrap();
+        let (por_prov, tot) = parse_t3_summary_json(sample, agora, 0).unwrap();
+        assert!((tot.custo_hoje_usd - 3.50).abs() < 0.01);
+        assert!((tot.custo_semana_usd - 5.30).abs() < 0.01);
+        assert!((tot.economia_cache_usd - 14.25).abs() < 0.01);
+        assert!(tot.diario_91[90] > 0);
+        assert!(tot.diario_91[87] > 0);
+        assert!(por_prov.contains_key("codex"));
+        assert!(por_prov.contains_key("antigravity"));
+    }
+
+    #[test]
+    fn limit_pacing_computes_ratio_relative_to_window_elapsed() {
+        let agora = 1_700_000_000;
+        let l = Limite {
+            rotulo: ROT_5H,
+            n: 0,
+            usado: 75.0,
+            zera_em: agora + 2 * 3600 + 30 * 60, // metade da janela de 5h decorrida (50% esperado)
+            janela_min: 300,
+            ..Default::default()
+        };
+        let r = l.ritmo(agora).unwrap();
+        assert!((r - 1.5).abs() < 0.05);
     }
 }

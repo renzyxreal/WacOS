@@ -1560,7 +1560,30 @@ pub fn aparencia_golden() -> Page {
     folder.gg = true;
     folder.height = 40.0;
     folder.dot = Some(Rc::new(|i| if i <= 0 { crate::accent() } else { gg_rgb(GG_PASTAS[(i - 1).clamp(0, 8) as usize]) }));
-    p.groups.push(g0(vec![icons, folder]));
+    let mut finder_dark = popup(
+        "Fundo escuro do Finder",
+        &["Padrão", "Escuro Profundo", "Meia-noite", "Preto Puro (OLED)"],
+        || match setting("finder_escuro", "padrao").as_str() {
+            "escuro" | "deep" => 1,
+            "meianoite" | "midnight" => 2,
+            "oled" | "preto" | "black" => 3,
+            _ => 0,
+        },
+        |i| {
+            let v = match i {
+                1 => "escuro",
+                2 => "meianoite",
+                3 => "oled",
+                _ => "padrao",
+            };
+            set_setting("finder_escuro", v);
+            comum::tema::avisar();
+            rebuild();
+        },
+    );
+    finder_dark.gg = true;
+    finder_dark.height = 40.0;
+    p.groups.push(g0(vec![icons, folder, finder_dark]));
 
     // ---- Janelas (barras de rolagem), Transparência e Efeitos e o tema do WacOS
     p.groups.push(g(vec![barras_rolagem_row()], "Janelas", ""));
