@@ -597,8 +597,113 @@ fn barra_menus() -> Page {
     for r in ia_rows.iter_mut().skip(1) {
         r.enabled = ia_on;
     }
-    p.groups.push(g(ia_rows, "Uso de IA na Barra de Menus", "Mostra quanto o Claude Code, o Codex e o Antigravity estão gastando: tokens por segundo, as últimas 24 horas, as sessões e os limites. Lido só dos arquivos deles neste PC; nada é enviado pela rede. O Codex informa os próprios limites; Claude Code e Antigravity não, então aparecem só com os tokens."));
+    p.groups.push(g(ia_rows, "Uso de IA na Barra de Menus", "Mostra quanto o Claude Code, o Codex, o Antigravity, o T3 Code e provedores do CodexBar estão gastando: tokens por segundo, as últimas 24 horas, as sessões e os limites."));
+    p.groups.push(codexbar_group());
     p
+}
+
+/// Grupo compartilhado do complemento opcional CodexBar + integração local com o T3 Code
+/// (usado tanto na página da Barra de Menus quanto na Ilha Dinâmica).
+fn codexbar_group() -> Group {
+    use comum::codexbar as cb;
+    use std::sync::atomic::Ordering;
+
+    let mut rows = Vec::new();
+    let ativo = setting("codexbar_ativo", "0") == "1";
+    rows.push(toggle(
+        "CodexBar na Ilha e Barra",
+        is1("codexbar_ativo", "0"),
+        flag_set_rb("codexbar_ativo"),
+        "Integra cotas de 5 horas e semanais, contagem regressiva de reset, ritmo (pacing), planos e provedores extras do CodexBar (steipete/CodexBar) na Ilha Dinâmica e na Barra de Menus.",
+    ));
+
+    let fase = cb::FASE.load(Ordering::SeqCst);
+    if fase == 1 || fase == 2 {
+        let f = cb::FEITO.load(Ordering::Relaxed);
+        let t = cb::TOTAL.load(Ordering::Relaxed).max(1);
+        let pct = (f as f64 * 100.0 / t as f64).round();
+        let txt = if fase == 2 {
+            tr("Conferindo o arquivo baixado…")
+        } else {
+            format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o CodexBarCLI…"), f as f64 / 1e6, t as f64 / 1e6)
+        };
+        rows.push(button(&txt, "Cancelar", || {
+            cb::CANCELA.store(true, Ordering::SeqCst);
+        }, &tr("Cancelar")));
+    } else if cb::instalado() {
+        let modo = if cb::exe_nativo().is_some() {
+            tr("Executável nativo codexbar.exe encontrado.")
+        } else if cb::tem_wsl() {
+            tr("CodexBarCLI v0.87.0 instalado e pronto via WSL2.")
+        } else {
+            tr("CodexBarCLI baixado; ative o WSL2 ou informe um servidor codexbar serve.")
+        };
+        rows.push(note(&modo));
+        if cb::bin_wsl().is_some() {
+            rows.push(button("Complemento CodexBar instalado", "Remover", || {
+                cb::remover();
+                rebuild();
+            }, &tr("Remover")));
+        }
+    } else {
+        if fase == 3 {
+            rows.push(note(&format!("{} {}", tr("O download parou:"), tr(&cb::ERRO.lock().unwrap().clone()))));
+        }
+        let mb = cb::pacote_atual().bytes as f64 / 1e6;
+        let rot = format!("{} ({mb:.0} MB)", tr("Instalar"));
+        rows.push(button("CodexBarCLI não instalado", "Instalar", || {
+            set_setting("codexbar_ativo", "1");
+            cb::baixa(rebuild);
+            std::thread::spawn(|| {
+                while matches!(cb::FASE.load(Ordering::SeqCst), 1 | 2) {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    rebuild();
+                }
+            });
+            rebuild();
+        }, &rot));
+        rows.push(note(if cb::tem_wsl() {
+            "Baixa o CodexBarCLI oficial (v0.87.0, Linux musl) direto de github.com/steipete/CodexBar/releases com verificação SHA-256 e executa via WSL2. Você também pode conectar um servidor codexbar serve."
+        } else {
+            "Baixa o CodexBarCLI oficial (v0.87.0) com verificação SHA-256 (requer WSL2 para execução local), ou conecte abaixo um servidor HTTP `codexbar serve` rodando em outro Mac/Linux."
+        }));
+    }
+
+    let url = setting("codexbar_url", "");
+    let url_rot = if url.is_empty() { tr("Não configurado") } else { url.clone() };
+    rows.push(button("Servidor codexbar serve", "Colar URL", || {
+        let t = texto_copiado();
+        if let Some(norm) = cb::normalizar_url(&t) {
+            set_setting("codexbar_url", &norm);
+            set_setting("codexbar_ativo", "1");
+        }
+        rebuild();
+    }, &url_rot));
+    if !url.is_empty() {
+        rows.push(button("Endereço atual do CodexBar", "Limpar", || {
+            set_setting("codexbar_url", "");
+            rebuild();
+        }, &tr("Limpar")));
+    }
+    if ativo || cb::instalado() {
+        rows.push(button("Página de releases do CodexBar", "Abrir GitHub", || {
+            comum::shell_open(cb::RELEASES_URL, None);
+        }, cb::REL));
+    }
+
+    let casa = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+    let t3_ok = std::env::var_os("T3_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| casa.join(".t3").join("userdata"))
+        .is_dir();
+    rows.push(note(if t3_ok {
+        "T3 Code detectado neste PC (~/.t3/userdata): custos reais por modelo, economia de cache, sessões de provedores internos e heatmap de 13 semanas sincronizados automaticamente."
+    } else {
+        "Suporte nativo ao T3 Code incluso: quando instalado (~/.t3/userdata), os custos por modelo, sessões e histórico de 13 semanas aparecem automaticamente no módulo Agentes."
+    }));
+
+    g(rows, "Agentes de IA · T3 Code & CodexBar", "")
 }
 
 // ================= Ilha Dinâmica (issue #8: página própria)
@@ -707,6 +812,7 @@ pub fn ilha_dinamica() -> Page {
         ilha.push(toggle("Mostrar ao arrastar arquivos", is1("ilha_arrastar", "1"), flag_set_rb("ilha_arrastar"), "Arraste um arquivo até o topo da tela e a ilha aparece aberta na Estante, mesmo quando ela não fica à mostra."));
     }
     p.groups.push(g(ilha, "Ilha Dinâmica", ""));
+    p.groups.push(codexbar_group());
     // a aparência do mascote (também em Personalizar, no painel da ilha): as mudanças aparecem na hora no topo da tela
     if setting("ilha_mascote", "0") == "1" && (on || setting("ilha_ia", "0") == "1") {
         const TIPOS: [&str; 10] = ["feijao", "jarvis", "gato", "cachorro", "coelho", "panda", "raposa", "crocodilo", "peixe", "sapo"];

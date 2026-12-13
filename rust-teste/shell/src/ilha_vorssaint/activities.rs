@@ -367,12 +367,16 @@ unsafe fn draw_activity_strip(
         CompactActivity::Agents => {
             let alpha = breathing_alpha(now_ms, reduce);
             let (color, reading) = if let Some(res) = &vs.agents_summary {
-                let first_c = res.provedores().next().map(|p| agent_color(p.nome)).unwrap_or(C_AG_CLAUDE);
+                let first_c = res.provedores().next().map(|p| agent_color(p.titulo())).unwrap_or(C_AG_CLAUDE);
                 let rate = res.taxa5();
                 let r_txt = if rate >= 1.0 {
                     format!("{} tok/s", ia_uso::compacto(rate))
-                } else if let Some(pct) = res.pior_pct() {
-                    format!("{pct:.0}%")
+                } else if let Some(lim) = res.provedores().filter_map(|p| p.pior()).max_by(|a, b| a.usado.total_cmp(&b.usado)) {
+                    if lim.zera_em > res.agora {
+                        format!("{:.0}% · {}", lim.usado, ia_uso::tempo(lim.zera_em - res.agora))
+                    } else {
+                        format!("{:.0}%", lim.usado)
+                    }
                 } else {
                     let hoje: u64 = res.provedores().map(|p| p.hoje).sum();
                     ia_uso::compacto(hoje as f64)

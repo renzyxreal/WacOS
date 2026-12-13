@@ -170,25 +170,110 @@ pub fn populate_fixtures(vs: &mut VorsState) {
     vs.pad.current = 0;
     vs.pad.preview = true;
 
-    let mut claude = ia_uso::Provedor { nome: "Claude Code", ultimo: 100, tok5: 42_000, tok30: 185_000, hoje: 640_000, ..Default::default() };
-    claude.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_5H, usado: 48.0, ..Default::default() });
-    let mut codex = ia_uso::Provedor { nome: "Codex", ultimo: 100, tok5: 28_000, tok30: 120_000, hoje: 410_000, ..Default::default() };
-    codex.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_5H, usado: 32.0, ..Default::default() });
-    let mut cursor = ia_uso::Provedor { nome: "Cursor", ultimo: 100, tok5: 9_000, tok30: 44_000, hoje: 190_000, ..Default::default() };
+    let agora_fx = 1_797_170_400i64;
+    let mut claude = ia_uso::Provedor {
+        nome: "Claude Code",
+        ultimo: agora_fx,
+        tok5: 42_000,
+        tok30: 185_000,
+        hoje: 640_000,
+        plano: Some("Max".into()),
+        custo_hoje_usd: 6.40,
+        custo_semana_usd: 38.20,
+        custo_mes_usd: 142.50,
+        economia_cache_usd: 19.80,
+        fonte: "T3 + CodexBar".into(),
+        status_ok: Some(true),
+        ..Default::default()
+    };
+    claude.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_5H, usado: 48.0, zera_em: agora_fx + 2 * 3600 + 18 * 60, janela_min: 300, ..Default::default() });
+    claude.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_SEMANA, usado: 62.0, zera_em: agora_fx + 3 * 86400 + 6 * 3600, janela_min: 10080, ..Default::default() });
+
+    let mut codex = ia_uso::Provedor {
+        nome: "Codex",
+        ultimo: agora_fx,
+        tok5: 28_000,
+        tok30: 120_000,
+        hoje: 410_000,
+        plano: Some("Pro".into()),
+        custo_hoje_usd: 3.52,
+        custo_semana_usd: 21.40,
+        custo_mes_usd: 74.10,
+        economia_cache_usd: 9.60,
+        fonte: "CodexBar · WSL".into(),
+        status_ok: Some(true),
+        ..Default::default()
+    };
+    codex.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_5H, usado: 32.0, zera_em: agora_fx + 3 * 3600 + 40 * 60, janela_min: 300, ..Default::default() });
+    codex.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_SEMANA, usado: 74.0, zera_em: agora_fx + 2 * 86400 + 11 * 3600, janela_min: 10080, ..Default::default() });
+
+    let mut antigravity = ia_uso::Provedor {
+        nome: "Antigravity",
+        ultimo: agora_fx,
+        tok5: 19_000,
+        tok30: 94_000,
+        hoje: 310_000,
+        plano: Some("T3 Code".into()),
+        custo_hoje_usd: 2.18,
+        custo_semana_usd: 14.90,
+        custo_mes_usd: 49.00,
+        economia_cache_usd: 4.10,
+        fonte: "T3 Code".into(),
+        status_ok: Some(true),
+        ..Default::default()
+    };
+    antigravity.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_5H, usado: 24.0, zera_em: agora_fx + 4 * 3600 + 5 * 60, janela_min: 300, ..Default::default() });
+
+    let mut gemini = ia_uso::Provedor {
+        nome: "CodexBar",
+        rotulo_dinamico: Some("Gemini".into()),
+        ultimo: agora_fx,
+        plano: Some("AI Ultra".into()),
+        custo_hoje_usd: 1.40,
+        custo_mes_usd: 22.80,
+        fonte: "CodexBar · WSL".into(),
+        status_ok: Some(true),
+        ..Default::default()
+    };
+    gemini.limites.push(ia_uso::Limite { rotulo: ia_uso::ROT_5H, usado: 18.0, zera_em: agora_fx + 3 * 3600 + 12 * 60, janela_min: 300, ..Default::default() });
+
+    let mut diario_91 = ia_uso::Diario91::default();
+    for d in 0..91 {
+        let wave = ((d * 19 + 7) % 11) as u64;
+        diario_91[d] = if d % 7 == 6 { wave * 12_000 } else { (wave + 2) * 48_000 };
+    }
     for h in 0..24 {
         claude.por_hora[h] = ((h as u64 * 17 + 7) % 10) * 12_000;
         codex.por_hora[h] = ((h as u64 * 13 + 3) % 8) * 9_000;
-        cursor.por_hora[h] = ((h as u64 * 7 + 5) % 6) * 5_000;
+        antigravity.por_hora[h] = ((h as u64 * 7 + 5) % 6) * 5_000;
     }
     vs.agents_summary = Some(Arc::new(ia_uso::Resumo {
-        agora: 100,
+        agora: agora_fx,
         claude: Some(claude),
         codex: Some(codex),
-        cursor: Some(cursor),
+        antigravity: Some(antigravity),
+        extras: vec![gemini],
+        t3_code: ia_uso::T3CodeEstado {
+            instalado: true,
+            rodando: true,
+            versao: "0.9.4".into(),
+            porta: 4123,
+            sessoes_t3: 3,
+            custo_hoje_usd: 12.10,
+            custo_semana_usd: 74.50,
+            custo_mes_usd: 265.60,
+            economia_cache_usd: 33.50,
+            tokens_hoje: 1_360_000,
+            tokens_semana: 8_400_000,
+            tokens_mes: 31_200_000,
+            diario_91,
+        },
+        codexbar_origem: Some("CodexBar · WSL".into()),
+        codexbar_atualizado_em: agora_fx,
         sessoes: vec![
             ia_uso::Sessao { provedor: "Claude Code", titulo: "Vorssaint Direct2D UX".into(), projeto: "wacOS".into(), tok5: 42_000, tok30: 185_000, ..Default::default() },
             ia_uso::Sessao { provedor: "Codex", titulo: "Core Audio Session Mixer".into(), projeto: "wacOS".into(), tok5: 28_000, tok30: 120_000, ..Default::default() },
-            ia_uso::Sessao { provedor: "Cursor", titulo: "Foto Contact Sheets".into(), projeto: "wacOS".into(), tok5: 9_000, tok30: 44_000, ..Default::default() },
+            ia_uso::Sessao { provedor: "Antigravity", titulo: "T3 Code + CodexBar Bridge".into(), projeto: "wacOS".into(), tok5: 19_000, tok30: 94_000, ..Default::default() },
         ],
         ..Default::default()
     }));
@@ -310,6 +395,22 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             vs.timer.mode = TimerMode::Pomodoro;
             vs.timer.running = true;
             vs.timer.remaining_ms = 18.0 * 60_000.0 + 42_000.0;
+        }
+        "agents-codexbar" => {
+            vs.open = true;
+            vs.active_module = VorsModule::Agents;
+            vs.agent_view_codexbar = true;
+        }
+        "agents-install" => {
+            vs.open = true;
+            vs.active_module = VorsModule::Agents;
+            vs.agent_view_codexbar = true;
+            if let Some(arc) = vs.agents_summary.as_mut() {
+                let mut cloned = (**arc).clone();
+                cloned.codexbar_origem = None;
+                cloned.extras.clear();
+                *arc = Arc::new(cloned);
+            }
         }
         other => {
             vs.open = true;

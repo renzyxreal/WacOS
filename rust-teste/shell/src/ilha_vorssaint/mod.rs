@@ -55,6 +55,10 @@ fn wake_ui() {
     super::post(super::WM_IL_VORS, 0, 0);
 }
 
+pub fn notify_host() {
+    wake_ui();
+}
+
 fn watch_cb(triggered: bool) {
     super::post(super::WM_IL_VORS, if triggered { 2 } else { 1 }, 0);
 }

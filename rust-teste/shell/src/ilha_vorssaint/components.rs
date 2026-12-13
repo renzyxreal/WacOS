@@ -62,6 +62,14 @@ pub fn agent_color(name: &str) -> Cor {
         C_AG_COPILOT
     } else if low.contains("cursor") {
         C_AG_CURSOR
+    } else if low.contains("gemini") {
+        C_BLUE
+    } else if low.contains("grok") {
+        col(0.86, 0.88, 0.92, 1.0)
+    } else if low.contains("kiro") {
+        C_ORANGE
+    } else if low.contains("t3") {
+        col(0.37, 0.61, 1.0, 1.0)
     } else {
         C_AG_ANTIGRAVITY
     }

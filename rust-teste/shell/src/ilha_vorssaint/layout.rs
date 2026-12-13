@@ -171,7 +171,10 @@ pub fn open_target_size(vs: &VorsState) -> (f32, f32) {
         }
         VorsModule::Tools => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(198.0) + BOTTOM_INSET),
         VorsModule::Notifications => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(204.0) + BOTTOM_INSET),
-        VorsModule::Agents => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(206.0) + BOTTOM_INSET),
+        VorsModule::Agents => {
+            let h = if vs.agent_view_codexbar { content_h.max(232.0) } else { content_h.max(210.0) };
+            (preset_w, top_pad + HEADER_HEIGHT + SPACING + h + BOTTOM_INSET)
+        }
         VorsModule::Watch => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h.max(198.0) + BOTTOM_INSET),
         _ => (preset_w, top_pad + HEADER_HEIGHT + SPACING + content_h + BOTTOM_INSET),
     }

@@ -446,6 +446,7 @@ pub fn handle_wheel(vs: &mut VorsState, delta: i32, p: Ponto) -> bool {
         VorsModule::Notifications => vs.notifs_scroll = (vs.notifs_scroll + scroll_delta).max(0.0),
         VorsModule::Downloads => vs.downloads_scroll = (vs.downloads_scroll + scroll_delta).max(0.0),
         VorsModule::Scratchpad => vs.pad.scroll = (vs.pad.scroll + scroll_delta).max(0.0),
+        VorsModule::Agents if vs.agent_view_codexbar => vs.agent_cb_scroll = (vs.agent_cb_scroll + scroll_delta).max(0.0),
         _ => return false,
     }
     true
@@ -955,10 +956,39 @@ pub fn handle_click(vs: &mut VorsState, hwnd: HWND, h: VorsHit, clips: &[String]
                 let _ = SetFocus(hwnd);
             }
         }
-        // Agentes
-        VorsHitId::AgentPeriod => vs.agent_period = (h.arg as u8).min(2),
+        // Agentes (T3 Code + complemento CodexBar)
+        VorsHitId::AgentPeriod => {
+            vs.agent_period = (h.arg as u8).min(2);
+            vs.agent_view_codexbar = false;
+            super::sync_targets(false);
+        }
+        VorsHitId::AgentViewToggle => {
+            vs.agent_view_codexbar = h.arg != 0;
+            vs.agent_cb_scroll = 0.0;
+            super::sync_targets(false);
+        }
+        VorsHitId::AgentOpenT3 => {
+            let _ = crate::ia_uso::abrir_t3_code();
+        }
+        VorsHitId::AgentCodexBarRefresh => {
+            crate::ia_uso::forcar_codexbar();
+        }
+        VorsHitId::AgentCodexBarAction => {
+            let fase = comum::codexbar::FASE.load(std::sync::atomic::Ordering::SeqCst);
+            if fase == 1 || fase == 2 {
+                comum::codexbar::CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
+            } else if comum::codexbar::instalado() {
+                shell::open_settings("ilha");
+            } else {
+                shell::set_setting("codexbar_ativo", "1");
+                comum::codexbar::baixa(|| {
+                    crate::ia_uso::forcar_codexbar();
+                    super::notify_host();
+                });
+            }
+        }
         VorsHitId::AgentOpenPanel => {
-            shell::open_settings("barra");
+            shell::open_settings("ilha");
         }
         // Vigia
         VorsHitId::WatchStart => {

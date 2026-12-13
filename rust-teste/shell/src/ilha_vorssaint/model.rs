@@ -847,6 +847,10 @@ pub enum VorsHitId {
     PadEditor,
     // Agentes
     AgentPeriod,
+    AgentViewToggle,
+    AgentOpenT3,
+    AgentCodexBarAction,
+    AgentCodexBarRefresh,
     AgentOpenPanel,
     // Vigia
     WatchStart,
@@ -974,6 +978,8 @@ pub struct VorsState {
 
     // Agentes
     pub agent_period: u8, // 0 = Hoje, 1 = Semana, 2 = Mês
+    pub agent_view_codexbar: bool,
+    pub agent_cb_scroll: f32,
     pub agents_summary: Option<std::sync::Arc<ia_uso::Resumo>>,
     pub agents_gen: u64,
 
@@ -1078,6 +1084,8 @@ impl Default for VorsState {
             downloads_scroll: 0.0,
             pad: VorsScratchpad::default(),
             agent_period: 0,
+            agent_view_codexbar: false,
+            agent_cb_scroll: 0.0,
             agents_summary: None,
             agents_gen: 0,
             watch_bmp: None,
