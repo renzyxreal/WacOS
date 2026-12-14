@@ -170,6 +170,10 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                         }
                         diag_barra(i);
                     } else {
+                        // idem no relógio: a filha dos botões do WinUI pode aparecer depois do attach
+                        if class_name(i.owner) == "WinUIDesktopWin32WindowClass" && botoes_winui(i.owner, true) {
+                            i.n_regiao += 1;
+                        }
                         sample_caption(i);
                     }
                     update_shadow(i);

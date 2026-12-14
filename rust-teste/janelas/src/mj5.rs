@@ -722,6 +722,12 @@ pub fn attach(h: HWND, mode: i32) {
             vigia_ordem_das_filhas();
         }
         if !i.custom {
+            // WinUI com barra própria de altura padrão (iCloud, 14/12/2026): a filha dos botões do Windows cobre a
+            // barra inteira (784x32 numa janela de 800) e desenha o título do app à esquerda e o fechar à direita,
+            // por cima dos semáforos e do título do Mac. Escondida como no modo 2; o detach devolve
+            if class_name(h) == "WinUIDesktopWin32WindowClass" {
+                let _ = botoes_winui(h, true);
+            }
             // sem título, ícone e botões do Windows (a barra fica só com a cor)
             let flags = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU;
             let o = WTA_OPTIONS { dwFlags: flags, dwMask: flags };
