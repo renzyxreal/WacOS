@@ -470,6 +470,41 @@ static KEY_CMDS: &[KeyCmd] = &[
     KeyCmd { id: 5132, label: "Iniciar Depuração", shortcut: "F5", keys: &[0x74] },
     KeyCmd { id: 5133, label: "Executar sem Depurar", shortcut: "Ctrl+F5", keys: &[CTRL, 0x74] },
     KeyCmd { id: 5134, label: "Barra Lateral", shortcut: "Ctrl+B", keys: &[CTRL, k(b'B')] },
+    // Zen Browser / Firefox (atalhos reais do Gecko no Windows)
+    KeyCmd { id: 5138, label: "Nova Janela Privativa", shortcut: "Ctrl+Shift+P", keys: &[CTRL, SHIFT, k(b'P')] },
+    KeyCmd { id: 5140, label: "Alternar Barra Lateral", shortcut: "Ctrl+Alt+S", keys: &[CTRL, ALT, k(b'S')] },
+    KeyCmd { id: 5141, label: "Divisão em Grade", shortcut: "Ctrl+Alt+G", keys: &[CTRL, ALT, k(b'G')] },
+    KeyCmd { id: 5142, label: "Divisão Vertical", shortcut: "Ctrl+Alt+V", keys: &[CTRL, ALT, k(b'V')] },
+    KeyCmd { id: 5143, label: "Divisão Horizontal", shortcut: "Ctrl+Alt+H", keys: &[CTRL, ALT, k(b'H')] },
+    KeyCmd { id: 5144, label: "Desfazer Divisão", shortcut: "Ctrl+Alt+U", keys: &[CTRL, ALT, k(b'U')] },
+    KeyCmd { id: 5145, label: "Próximo Espaço", shortcut: "Ctrl+Alt+→", keys: &[CTRL, ALT, 0x27] },
+    KeyCmd { id: 5146, label: "Espaço Anterior", shortcut: "Ctrl+Alt+←", keys: &[CTRL, ALT, 0x25] },
+    KeyCmd { id: 5150, label: "Mostrar Todo o Histórico", shortcut: "Ctrl+Shift+H", keys: &[CTRL, SHIFT, k(b'H')] },
+    KeyCmd { id: 5151, label: "Extensões e Temas", shortcut: "Ctrl+Shift+A", keys: &[CTRL, SHIFT, k(b'A')] },
+    // Zen Browser: trocar para o Espaço 1..10 (Alt+1..Alt+9, Alt+0)
+    KeyCmd { id: 5180, label: "Espaço 1", shortcut: "Alt+1", keys: &[ALT, k(b'1')] },
+    KeyCmd { id: 5181, label: "Espaço 2", shortcut: "Alt+2", keys: &[ALT, k(b'2')] },
+    KeyCmd { id: 5182, label: "Espaço 3", shortcut: "Alt+3", keys: &[ALT, k(b'3')] },
+    KeyCmd { id: 5183, label: "Espaço 4", shortcut: "Alt+4", keys: &[ALT, k(b'4')] },
+    KeyCmd { id: 5184, label: "Espaço 5", shortcut: "Alt+5", keys: &[ALT, k(b'5')] },
+    KeyCmd { id: 5185, label: "Espaço 6", shortcut: "Alt+6", keys: &[ALT, k(b'6')] },
+    KeyCmd { id: 5186, label: "Espaço 7", shortcut: "Alt+7", keys: &[ALT, k(b'7')] },
+    KeyCmd { id: 5187, label: "Espaço 8", shortcut: "Alt+8", keys: &[ALT, k(b'8')] },
+    KeyCmd { id: 5188, label: "Espaço 9", shortcut: "Alt+9", keys: &[ALT, k(b'9')] },
+    KeyCmd { id: 5189, label: "Espaço 10", shortcut: "Alt+0", keys: &[ALT, k(b'0')] },
+    // Figma
+    KeyCmd { id: 5160, label: "Novo Arquivo de Design", shortcut: "Ctrl+N", keys: &[CTRL, k(b'N')] },
+    KeyCmd { id: 5161, label: "Duplicar", shortcut: "Ctrl+D", keys: &[CTRL, k(b'D')] },
+    KeyCmd { id: 5162, label: "Agrupar Seleção", shortcut: "Ctrl+G", keys: &[CTRL, k(b'G')] },
+    KeyCmd { id: 5163, label: "Desagrupar Seleção", shortcut: "Ctrl+Shift+G", keys: &[CTRL, SHIFT, k(b'G')] },
+    KeyCmd { id: 5164, label: "Adicionar Layout Automático", shortcut: "Shift+A", keys: &[SHIFT, k(b'A')] },
+    KeyCmd { id: 5165, label: "Criar Componente", shortcut: "Ctrl+Alt+K", keys: &[CTRL, ALT, k(b'K')] },
+    KeyCmd { id: 5166, label: "Mostrar/Ocultar UI", shortcut: "Ctrl+\\", keys: &[CTRL, 0xDC] },
+    KeyCmd { id: 5167, label: "Grade de Pixels", shortcut: "Shift+'", keys: &[SHIFT, 0xDE] },
+    KeyCmd { id: 5168, label: "Ajustar Zoom", shortcut: "Shift+1", keys: &[SHIFT, k(b'1')] },
+    KeyCmd { id: 5169, label: "Trazer para a Frente", shortcut: "]", keys: &[0xDD] },
+    KeyCmd { id: 5170, label: "Enviar para Trás", shortcut: "[", keys: &[0xDB] },
+    KeyCmd { id: 5171, label: "Ações Rápidas…", shortcut: "Ctrl+/", keys: &[CTRL, 0xBF] },
 ];
 fn kc(id: i32) -> Item {
     KEY_CMDS.iter().find(|k| k.id == id).map(|k| Item::new(tr(k.label), id).shortcut(k.shortcut)).unwrap_or_default()
@@ -2428,7 +2463,7 @@ static BROWSER: &[MenuDef] = &[
     MenuDef { title: "Editar", ids: &[1010, 5070, 0, 1012, 1013, 1014, 1015, 0, 1016] },
     MenuDef { title: "Visualizar", ids: &[5010, 0, 5011, 5012, 5013, 0, 5014, 5015, 5016, 5017, 0, 5018, 5019] },
     MenuDef { title: "Histórico", ids: &[5020, 1040, 1041, 0, 5021, 5022] },
-    MenuDef { title: "Favoritos", ids: &[5030, 0, 5031, 5032] },
+    MenuDef { title: "Marcadores", ids: &[5030, 0, 5031, 5032] },
     MenuDef { title: "Aba", ids: &[5040, 5041] },
     MenuDef { title: "Janela", ids: &[5050, 5051] },
     MenuDef { title: "Ajuda", ids: &[5060] },
@@ -2455,6 +2490,36 @@ static SPOTIFY: &[MenuDef] = &[
     MenuDef { title: "Reprodução", ids: &[5101, 5102, 5103, 0, 5104, 5105, 0, 5106, 5107] },
     MenuDef { title: "Janela", ids: &[] },
     MenuDef { title: "Ajuda", ids: &[] },
+];
+static ZEN: &[MenuDef] = &[
+    MenuDef { title: "Arquivo", ids: &[1020, 1001, 5138, 0, 5003, 5004, 0, 5006, 5005, 5007, 0, 1005] },
+    MenuDef { title: "Editar", ids: &[1010, 1011, 0, 1012, 1013, 1014, 1015, 0, 1016] },
+    MenuDef { title: "Visualizar", ids: &[5140, 0, 5141, 5142, 5143, 5144, 0, 5011, 5012, 5013, 0, 5014, 5015, 5016, 5017] },
+    MenuDef { title: "Espaços", ids: &[5145, 5146, 0, 5180, 5181, 5182] },
+    MenuDef { title: "Histórico", ids: &[5020, 1040, 1041, 0, 5002, 0, 5150, 5022] },
+    MenuDef { title: "Marcadores", ids: &[5030, 0, 5031, 5032, 0, 5010] },
+    MenuDef { title: "Ferramentas", ids: &[5050, 5151, 0, 5018, 5019, 0, 1051] },
+    MenuDef { title: "Janela", ids: &[5040, 5041] },
+    MenuDef { title: "Ajuda", ids: &[5060] },
+];
+static FIREFOX: &[MenuDef] = &[
+    MenuDef { title: "Arquivo", ids: &[1020, 1001, 5138, 0, 5003, 5004, 0, 5006, 5005, 5007, 0, 1005] },
+    MenuDef { title: "Editar", ids: &[1010, 1011, 0, 1012, 1013, 1014, 1015, 0, 1016] },
+    MenuDef { title: "Visualizar", ids: &[5010, 0, 5011, 5012, 5013, 0, 5014, 5015, 5016, 5017] },
+    MenuDef { title: "Histórico", ids: &[5020, 1040, 1041, 0, 5002, 0, 5150, 5022] },
+    MenuDef { title: "Marcadores", ids: &[5030, 0, 5031, 5032] },
+    MenuDef { title: "Ferramentas", ids: &[5050, 5151, 0, 5018, 5019, 0, 1051] },
+    MenuDef { title: "Janela", ids: &[5040, 5041] },
+    MenuDef { title: "Ajuda", ids: &[5060] },
+];
+static FIGMA: &[MenuDef] = &[
+    MenuDef { title: "Arquivo", ids: &[5160, 1020, 0, 1004, 0, 5006] },
+    MenuDef { title: "Editar", ids: &[1010, 5070, 0, 1012, 1013, 1014, 5161, 1015, 0, 1016] },
+    MenuDef { title: "Visualizar", ids: &[5166, 5167, 0, 5168, 5015, 5016, 5017] },
+    MenuDef { title: "Objeto", ids: &[5162, 5163, 0, 5164, 5165] },
+    MenuDef { title: "Organizar", ids: &[5169, 5170] },
+    MenuDef { title: "Janela", ids: &[5040, 5041] },
+    MenuDef { title: "Ajuda", ids: &[5171] },
 ];
 static VSCODE: &[MenuDef] = &[
     MenuDef { title: "Arquivo", ids: &[5120, 5121, 0, 1002, 0, 1004, 5122, 0, 5123] },
@@ -2490,11 +2555,14 @@ fn app_menus(app: Option<&App>) -> Option<&'static [MenuDef]> {
     }
     let n = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
     match n.as_str() {
-        "chrome.exe" | "msedge.exe" | "brave.exe" | "vivaldi.exe" => Some(BROWSER),
+        "zen.exe" => Some(ZEN),
+        "firefox.exe" | "librewolf.exe" | "waterfox.exe" | "floorp.exe" => Some(FIREFOX),
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe" | "arc.exe" | "thorium.exe" | "helium.exe" | "whale.exe" => Some(BROWSER),
+        "figma.exe" => Some(FIGMA),
         "discord.exe" | "discordptb.exe" | "discordcanary.exe" => Some(DISCORD),
-        "claude.exe" => Some(ELECTRON),
+        "claude.exe" | "notion.exe" | "obsidian.exe" | "slack.exe" | "telegram.exe" | "orca.exe" => Some(ELECTRON),
         "spotify.exe" => Some(SPOTIFY),
-        "code.exe" | "cursor.exe" | "code - insiders.exe" => Some(VSCODE),
+        "code.exe" | "cursor.exe" | "code - insiders.exe" | "windsurf.exe" | "antigravity.exe" | "zed.exe" => Some(VSCODE),
         _ if n.contains("whatsapp") => Some(WHATSAPP),
         _ => None,
     }
@@ -2515,11 +2583,372 @@ fn finder_show_hidden() -> bool {
     let Ok(txt) = std::fs::read_to_string(format!("{dir}\\Arquivos\\opcoes.txt")) else { return false };
     txt.lines().find_map(|l| l.strip_prefix("ocultos=")).is_some_and(|v| v.trim() != "0")
 }
+/// Lê os Espaços reais do perfil ativo do Zen Browser (%APPDATA%\zen\Profiles\*\zen-sessions.jsonlz4)
+/// e o Espaço ativo em prefs.js (zen.workspaces.active), com cache por timestamp dos arquivos.
+mod zen_spaces {
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+    use comum::windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
+    use super::known_folder;
+    use comum::Global;
+
+    struct Cache {
+        dir: PathBuf,
+        sess_mt: Option<SystemTime>,
+        prefs_mt: Option<SystemTime>,
+        items: Vec<(String, bool)>,
+    }
+    static CACHE: Global<Option<Cache>> = Global::new(None);
+
+    pub(super) fn decompress_mozlz4(src: &[u8]) -> Option<Vec<u8>> {
+        if src.len() < 12 || &src[..8] != b"mozLz40\0" {
+            return None;
+        }
+        let dst_len = u32::from_le_bytes([src[8], src[9], src[10], src[11]]) as usize;
+        if dst_len == 0 || dst_len > 64 * 1024 * 1024 {
+            return None;
+        }
+        let mut dst = Vec::with_capacity(dst_len);
+        let mut ip = 12usize;
+        while ip < src.len() && dst.len() < dst_len {
+            let token = src[ip] as usize;
+            ip += 1;
+            let mut lit_len = token >> 4;
+            if lit_len == 15 {
+                while ip < src.len() {
+                    let b = src[ip] as usize;
+                    ip += 1;
+                    lit_len += b;
+                    if b != 255 {
+                        break;
+                    }
+                }
+            }
+            if ip.checked_add(lit_len)? > src.len() || dst.len().checked_add(lit_len)? > dst_len {
+                return None;
+            }
+            dst.extend_from_slice(&src[ip..ip + lit_len]);
+            ip += lit_len;
+            if ip >= src.len() || dst.len() >= dst_len {
+                break;
+            }
+            if ip + 2 > src.len() {
+                return None;
+            }
+            let offset = u16::from_le_bytes([src[ip], src[ip + 1]]) as usize;
+            ip += 2;
+            if offset == 0 || offset > dst.len() {
+                return None;
+            }
+            let mut match_len = (token & 0x0F) + 4;
+            if match_len == 19 {
+                while ip < src.len() {
+                    let b = src[ip] as usize;
+                    ip += 1;
+                    match_len += b;
+                    if b != 255 {
+                        break;
+                    }
+                }
+            }
+            let mut mp = dst.len() - offset;
+            for _ in 0..match_len {
+                if dst.len() >= dst_len {
+                    break;
+                }
+                let b = dst[mp];
+                dst.push(b);
+                mp += 1;
+            }
+        }
+        Some(dst)
+    }
+
+    fn skip_ws(b: &[u8], i: &mut usize) {
+        while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\r' | b'\n') {
+            *i += 1;
+        }
+    }
+
+    fn hex4(b: &[u8], i: usize) -> Option<u16> {
+        if i + 4 > b.len() {
+            return None;
+        }
+        let s = std::str::from_utf8(&b[i..i + 4]).ok()?;
+        u16::from_str_radix(s, 16).ok()
+    }
+
+    fn parse_str(b: &[u8], i: &mut usize) -> Option<String> {
+        skip_ws(b, i);
+        if *i >= b.len() || b[*i] != b'"' {
+            return None;
+        }
+        *i += 1;
+        let mut out = String::new();
+        while *i < b.len() {
+            let c = b[*i];
+            if c == b'"' {
+                *i += 1;
+                return Some(out);
+            }
+            if c == b'\\' {
+                *i += 1;
+                if *i >= b.len() {
+                    return None;
+                }
+                match b[*i] {
+                    b'"' => { out.push('"'); *i += 1; }
+                    b'\\' => { out.push('\\'); *i += 1; }
+                    b'/' => { out.push('/'); *i += 1; }
+                    b'b' => { out.push('\u{0008}'); *i += 1; }
+                    b'f' => { out.push('\u{000C}'); *i += 1; }
+                    b'n' => { out.push('\n'); *i += 1; }
+                    b'r' => { out.push('\r'); *i += 1; }
+                    b't' => { out.push('\t'); *i += 1; }
+                    b'u' => {
+                        *i += 1;
+                        let u = hex4(b, *i)?;
+                        *i += 4;
+                        if (0xD800..=0xDBFF).contains(&u) && *i + 6 <= b.len() && b[*i] == b'\\' && b[*i + 1] == b'u' {
+                            if let Some(lo) = hex4(b, *i + 2).filter(|l| (0xDC00..=0xDFFF).contains(l)) {
+                                *i += 6;
+                                let cp = 0x10000 + (((u as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
+                                if let Some(ch) = char::from_u32(cp) {
+                                    out.push(ch);
+                                }
+                                continue;
+                            }
+                        }
+                        if let Some(ch) = char::from_u32(u as u32) {
+                            out.push(ch);
+                        }
+                    }
+                    other => { out.push(other as char); *i += 1; }
+                }
+                continue;
+            }
+            // copia trecho UTF-8 até a próxima aspa ou barra invertida
+            let start = *i;
+            while *i < b.len() && b[*i] != b'"' && b[*i] != b'\\' {
+                *i += 1;
+            }
+            out.push_str(&String::from_utf8_lossy(&b[start..*i]));
+        }
+        None
+    }
+
+    fn skip_str(b: &[u8], i: &mut usize) -> bool {
+        if *i >= b.len() || b[*i] != b'"' {
+            return false;
+        }
+        *i += 1;
+        while *i < b.len() {
+            match b[*i] {
+                b'\\' => *i += 2,
+                b'"' => { *i += 1; return true; }
+                _ => *i += 1,
+            }
+        }
+        false
+    }
+
+    fn skip_value(b: &[u8], i: &mut usize) -> bool {
+        skip_ws(b, i);
+        if *i >= b.len() {
+            return false;
+        }
+        match b[*i] {
+            b'"' => skip_str(b, i),
+            b'{' | b'[' => {
+                let mut depth = 0usize;
+                while *i < b.len() {
+                    match b[*i] {
+                        b'"' => {
+                            if !skip_str(b, i) {
+                                return false;
+                            }
+                        }
+                        b'{' | b'[' => { depth += 1; *i += 1; }
+                        b'}' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            *i += 1;
+                            if depth == 0 {
+                                return true;
+                            }
+                        }
+                        _ => *i += 1,
+                    }
+                }
+                false
+            }
+            _ => {
+                while *i < b.len() && !matches!(b[*i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                    *i += 1;
+                }
+                true
+            }
+        }
+    }
+
+    /// Extrai pares (uuid, name) do array de topo `"spaces": [...]` de zen-sessions.jsonlz4
+    pub(super) fn extract_spaces(b: &[u8]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        skip_ws(b, &mut i);
+        if i >= b.len() || b[i] != b'{' {
+            return out;
+        }
+        i += 1;
+        loop {
+            skip_ws(b, &mut i);
+            if i >= b.len() || b[i] == b'}' {
+                break;
+            }
+            let Some(key) = parse_str(b, &mut i) else { break };
+            skip_ws(b, &mut i);
+            if i >= b.len() || b[i] != b':' {
+                break;
+            }
+            i += 1;
+            skip_ws(b, &mut i);
+            if key == "spaces" && i < b.len() && b[i] == b'[' {
+                i += 1;
+                loop {
+                    skip_ws(b, &mut i);
+                    if i >= b.len() || b[i] == b']' {
+                        break;
+                    }
+                    if b[i] == b'{' {
+                        i += 1;
+                        let (mut uuid, mut name) = (String::new(), String::new());
+                        loop {
+                            skip_ws(b, &mut i);
+                            if i >= b.len() || b[i] == b'}' {
+                                if i < b.len() { i += 1; }
+                                break;
+                            }
+                            let Some(k) = parse_str(b, &mut i) else { break };
+                            skip_ws(b, &mut i);
+                            if i >= b.len() || b[i] != b':' {
+                                break;
+                            }
+                            i += 1;
+                            skip_ws(b, &mut i);
+                            if k == "uuid" && i < b.len() && b[i] == b'"' {
+                                if let Some(v) = parse_str(b, &mut i) { uuid = v; }
+                            } else if k == "name" && i < b.len() && b[i] == b'"' {
+                                if let Some(v) = parse_str(b, &mut i) { name = v; }
+                            } else if !skip_value(b, &mut i) {
+                                break;
+                            }
+                            skip_ws(b, &mut i);
+                            if i < b.len() && b[i] == b',' {
+                                i += 1;
+                            }
+                        }
+                        if !name.trim().is_empty() {
+                            out.push((uuid, name));
+                        }
+                    } else if !skip_value(b, &mut i) {
+                        break;
+                    }
+                    skip_ws(b, &mut i);
+                    if i < b.len() && b[i] == b',' {
+                        i += 1;
+                    }
+                }
+                break;
+            }
+            if !skip_value(b, &mut i) {
+                break;
+            }
+            skip_ws(b, &mut i);
+            if i < b.len() && b[i] == b',' {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn read_active_uuid(prefs_path: &Path) -> Option<String> {
+        let txt = std::fs::read_to_string(prefs_path).ok()?;
+        for line in txt.lines() {
+            if let Some(rest) = line.trim().strip_prefix("user_pref(\"zen.workspaces.active\", \"") {
+                if let Some(end) = rest.find('"') {
+                    return Some(rest[..end].to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn find_active_profile() -> Option<(PathBuf, Option<SystemTime>)> {
+        let base = PathBuf::from(known_folder(&FOLDERID_RoamingAppData)).join("zen").join("Profiles");
+        let entries = std::fs::read_dir(base).ok()?;
+        let mut best: Option<(PathBuf, SystemTime)> = None;
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let sess = dir.join("zen-sessions.jsonlz4");
+            let Ok(mt) = std::fs::metadata(&sess).and_then(|m| m.modified()) else { continue };
+            if best.as_ref().is_none_or(|(_, bmt)| mt > *bmt) {
+                best = Some((dir, mt));
+            }
+        }
+        best.map(|(d, mt)| (d, Some(mt)))
+    }
+
+    pub(super) fn list() -> Vec<(String, bool)> {
+        let Some((dir, sess_mt)) = find_active_profile() else { return Vec::new() };
+        let prefs_path = dir.join("prefs.js");
+        let prefs_mt = std::fs::metadata(&prefs_path).and_then(|m| m.modified()).ok();
+        let slot = CACHE.get();
+        if let Some(c) = slot.as_ref() {
+            if c.dir == dir && c.sess_mt == sess_mt && c.prefs_mt == prefs_mt {
+                return c.items.clone();
+            }
+        }
+        let sess_path = dir.join("zen-sessions.jsonlz4");
+        let items = std::fs::read(&sess_path)
+            .ok()
+            .and_then(|raw| decompress_mozlz4(&raw))
+            .map(|json| {
+                let active = read_active_uuid(&prefs_path);
+                extract_spaces(&json)
+                    .into_iter()
+                    .map(|(uuid, name)| {
+                        let is_active = active.as_deref().is_some_and(|a| !a.is_empty() && a == uuid);
+                        (name, is_active)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        *slot = Some(Cache { dir, sess_mt, prefs_mt, items: items.clone() });
+        items
+    }
+}
+
 fn generic_menu(title: &str, app: Option<&App>) -> Vec<Item> {
     let mut pre: Vec<Item> = Vec::new(); // Janela: itens do app antes dos comuns
     if !s().finder_active {
         if let Some(defs) = app_menus(app) {
             if let Some(d) = defs.iter().find(|d| tr(d.title) == title) {
+                if std::ptr::eq(defs.as_ptr(), ZEN.as_ptr()) && d.title == "Espaços" {
+                    let mut v = vec![kc(5145), kc(5146), sep()];
+                    let spaces = zen_spaces::list();
+                    if spaces.is_empty() {
+                        v.extend([kc(5180), kc(5181), kc(5182)]);
+                    } else {
+                        for (idx, (name, active)) in spaces.into_iter().take(10).enumerate() {
+                            let id = 5180 + idx as i32;
+                            let sc = if idx < 9 { format!("Alt+{}", idx + 1) } else { "Alt+0".to_string() };
+                            v.push(Item::new(name, id).shortcut(&sc).checked(active));
+                        }
+                    }
+                    return v;
+                }
                 let mut v: Vec<Item> = d.ids.iter().map(|&id| if id != 0 { kc(id) } else { sep() }).collect();
                 if title != tr("Janela") {
                     if v.is_empty() {
