@@ -126,6 +126,32 @@ pub fn get_x_lparam(l: LPARAM) -> i32 {
 pub fn get_y_lparam(l: LPARAM) -> i32 {
     ((l.0 >> 16) & 0xFFFF) as i16 as i32
 }
+
+/// Limite de arraste do Windows em pixels da janela que recebeu o clique.
+pub struct DragStart {
+    at: POINT,
+    dx: u32,
+    dy: u32,
+}
+impl DragStart {
+    pub fn new(h: HWND, at: POINT) -> Self {
+        use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+        use windows::Win32::UI::WindowsAndMessaging::{SM_CXDRAG, SM_CYDRAG};
+        unsafe {
+            let dpi = GetDpiForWindow(h);
+            Self {
+                at,
+                dx: GetSystemMetricsForDpi(SM_CXDRAG, dpi).max(1) as u32,
+                dy: GetSystemMetricsForDpi(SM_CYDRAG, dpi).max(1) as u32,
+            }
+        }
+    }
+
+    pub fn moved(&self, p: POINT) -> bool {
+        p.x.abs_diff(self.at.x) >= self.dx || p.y.abs_diff(self.at.y) >= self.dy
+    }
+}
+
 #[inline]
 pub fn loword(v: usize) -> u32 {
     (v & 0xFFFF) as u32

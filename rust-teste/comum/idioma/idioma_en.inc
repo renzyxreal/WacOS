@@ -546,6 +546,7 @@
 { L"Fixar no Início", L"Pin to Start" },
 { L"Desafixar do Início", L"Unpin from Start" },
 { L"Pastas no Launchpad", L"Folders in Launchpad" },
+{ L"Usar agrupamento do Launchpad", L"Use Launchpad grouping" },
 { L"Segure um ícone do Launchpad e arraste-o sobre outro para criar uma pasta.", L"Hold an icon in Launchpad and drag it onto another to make a folder." },
 { L"Desfazer Pasta", L"Ungroup Folder" },
 { L"Tirar da Pasta", L"Remove from Folder" },

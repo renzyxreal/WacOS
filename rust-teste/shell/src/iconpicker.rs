@@ -54,6 +54,7 @@ enum Hit {
     None,
     Close,
     LocalBtn,
+    Original,
     EnableOnlineBtn,
     TabGitHub,
     TabMacOSicons,
@@ -76,6 +77,9 @@ struct PickerState {
     s: ui::GpuSurface,
     open_at: f64,
     app_name: String,
+    title_name: String,
+    original: Option<ui::Img>,
+    r_original: RectF,
     app_exe: String,
     online_enabled: bool,
     tab: SourceTab,
@@ -129,6 +133,9 @@ fn st() -> &'static mut PickerState {
         s: ui::GpuSurface::default(),
         open_at: 0.0,
         app_name: String::new(),
+        title_name: String::new(),
+        original: None,
+        r_original: rf(0.0, 0.0, 0.0, 0.0),
         app_exe: String::new(),
         online_enabled: false,
         tab: SourceTab::GitHub,
@@ -510,17 +517,28 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext) {
     let ink1 = if dark { col(1.0, 1.0, 1.0, 0.94) } else { col(0.0, 0.0, 0.0, 0.88) };
     let ink2 = if dark { col(1.0, 1.0, 1.0, 0.58) } else { col(0.0, 0.0, 0.0, 0.55) };
 
-    // Title
-    let title = format!("{} — {}", tr("Alterar Ícone…").trim_end_matches('…'), p.app_name);
-    let tf_title = ui::format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING);
-    br.SetColor(&ink1);
-    ui::text(&rt, &title, &tf_title, rf(44.0, 8.0, W - 150.0, HEADER_H), &br.cast().unwrap());
-
     // Local File... button in top-right (always instant)
     let local_lbl = tr_pick("Arquivo Local…", "Local File…");
     let lw = (ui::text_width(&ui::fmt(12.0, DWRITE_FONT_WEIGHT_MEDIUM), &local_lbl) + 26.0).max(106.0);
     p.r_local = rf(W - 18.0 - lw, 10.0, W - 18.0, 36.0);
     draw_pill(&dc, &br, p.r_local, &local_lbl, false, p.hover == Hit::LocalBtn, p.press == Hit::LocalBtn, dark);
+    let mut title_end = p.r_local.left - 10.0;
+    if let Some(img) = &p.original {
+        let label = tr("Restaurar Ícone Original");
+        let width = ui::text_width(&ui::fmt(12.0, DWRITE_FONT_WEIGHT_MEDIUM), &label) + 26.0;
+        p.r_original = rf(title_end - width, 10.0, title_end, 36.0);
+        draw_pill(&dc, &br, p.r_original, &label, false, p.hover == Hit::Original, p.press == Hit::Original, dark);
+        title_end -= width + 38.0;
+        if let Some(bmp) = ui::bitmap(&rt, img.w, img.h, &img.px) {
+            rt.DrawBitmap(&bmp, Some(&rf(title_end + 4.0, 9.0, title_end + 32.0, 37.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
+    }
+
+    // Title
+    let title = format!("{} — {}", tr("Alterar Ícone…").trim_end_matches('…'), p.title_name);
+    let tf_title = ui::format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    br.SetColor(&ink1);
+    ui::text(&rt, &title, &tf_title, rf(44.0, 8.0, title_end, HEADER_H), &br.cast().unwrap());
 
     // Header divider
     br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.08) });
@@ -849,6 +867,9 @@ fn hit_test(pt_: Ponto) -> Hit {
     if inside(p.r_close, pt_) {
         return Hit::Close;
     }
+    if p.original.is_some() && inside(p.r_original, pt_) {
+        return Hit::Original;
+    }
     if inside(p.r_local, pt_) {
         return Hit::LocalBtn;
     }
@@ -916,6 +937,11 @@ fn on_click(what: Hit, pos: Ponto, shift: bool) {
     let p = st();
     match what {
         Hit::Close => close(),
+        Hit::Original => {
+            let name = p.app_name.clone();
+            close();
+            apps::restore_icon(&name, "");
+        }
         Hit::LocalBtn => {
             let (name, exe) = (p.app_name.clone(), p.app_exe.clone());
             close();
@@ -1203,7 +1229,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 if was != Hit::None && was == ht {
                     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                     on_click(ht, pos, shift);
-                    if ht == Hit::Close || ht == Hit::LocalBtn {
+                    if matches!(ht, Hit::Close | Hit::LocalBtn | Hit::Original) {
                         return LRESULT(0);
                     }
                 }
@@ -1278,13 +1304,23 @@ pub fn create(hi: HINSTANCE) -> bool {
     true
 }
 
+pub fn show_folder(key: &str, label: &str, icon: &str) -> bool {
+    show_inner(key, "", label, Some(icon))
+}
+
 pub fn show(name: &str, exe: &str) -> bool {
+    show_inner(name, exe, name, None)
+}
+
+fn show_inner(name: &str, exe: &str, label: &str, folder_icon: Option<&str>) -> bool {
     if !CREATED.load(Ordering::Relaxed) {
         return false;
     }
     let p = st();
     p.gen = p.gen.wrapping_add(1);
     p.app_name = name.to_string();
+    p.title_name = label.to_string();
+    p.original = folder_icon.and_then(crate::dock::pack_image);
     p.app_exe = exe.to_string();
     shell::espera_ajustes();
     p.online_enabled = icones_online::enabled();
@@ -1295,7 +1331,7 @@ pub fn show(name: &str, exe: &str) -> bool {
         p.loaded_url = cur_url;
     }
     p.tab = SourceTab::GitHub;
-    p.search.set_text(name, true);
+    p.search.set_text(folder_icon.unwrap_or(label), true);
     p.search_focused = p.online_enabled;
     p.scroll_y = 0.0;
     p.hover = Hit::None;

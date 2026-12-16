@@ -420,6 +420,9 @@ struct S {
     down_pt: Ponto,
     drag_pt: Ponto,
     cell_at: HashMap<String, Ponto>,
+    folders: HashMap<String, Vec<Res>>,
+    open_folder: Option<String>,
+    rename: Option<launchpad::EdicaoPasta>,
     fpress: i32,
     file_drag: bool,
     reveal: bool,
@@ -514,6 +517,9 @@ fn s() -> &'static mut S {
         down_pt: pt(0.0, 0.0),
         drag_pt: pt(0.0, 0.0),
         cell_at: HashMap::new(),
+        folders: HashMap::new(),
+        open_folder: None,
+        rename: None,
         fpress: -1,
         file_drag: false,
         reveal: false,
@@ -986,6 +992,7 @@ fn load_apps() {
                     let Some(item) = it[0].take() else { break };
                     let (Ok(name), Ok(parse)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) else { continue };
                     let (n, p) = (from_w(name.as_wide()), from_w(parse.as_wide()));
+                    let n = apps::app_label(n, &p);
                     CoTaskMemFree(Some(name.0 as *const c_void));
                     CoTaskMemFree(Some(parse.0 as *const c_void));
                     // atalho do Menu Iniciar para um programa que não existe mais: fica de fora
@@ -1419,8 +1426,8 @@ fn imagem_do_app(r: &Res, px: i32) -> Option<(ui::Img, bool)> {
 /// a imagem do app, se é pequena e se é um ícone no formato do Mac (pacote ou ícone próprio, GitHub #69)
 fn imagem_do_app_mac(r: &Res, px: i32) -> Option<(ui::Img, bool, bool)> {
     let exe = if r.target.to_ascii_lowercase().ends_with(".exe") { r.target.clone() } else { String::new() };
-    let icon_exe = if exe.is_empty() { apps::apps_folder_icon_exe(&r.target) } else { String::new() };
-    let png = apps::launcher_icon_path(&r.name, &exe, &icon_exe);
+    let (icon_exe, dir) = if exe.is_empty() { apps::apps_folder_icon(&r.target) } else { Default::default() };
+    let png = apps::launcher_icon_path(&r.name, &exe, &icon_exe, dir);
     if let Some(mut i) = if png.is_empty() { None } else { ui::load_png(&png) } {
         if apps::is_custom_icon_path(&png) {
             ui::normalize_mac_icon(&mut i);
@@ -1682,6 +1689,9 @@ fn chips() -> Vec<String> {
         return Vec::new();
     }
     if st.mode == 1 {
+        if let Some(key) = &st.open_folder {
+            return vec![format!("‹ {}  /  {}", tr("Aplicativos"), key.trim_start_matches("pasta:"))];
+        }
         (1..launchpad::category_count()).map(launchpad::category_name).collect()
     } else if st.mode == 2 || (st.mode == 0 && liquid::golden()) {
         ["Documentos", "Pastas", "Imagens", "Músicas e Filmes", "Outros"].iter().map(|x| tr(x)).collect()
@@ -1803,9 +1813,110 @@ fn recent_by_date(max: usize) -> Vec<Res> {
 fn split_bar(t: &str) -> Vec<String> {
     t.split('|').filter(|x| !x.is_empty()).map(String::from).collect()
 }
+// Os favoritos do Golden Gate repetem apps da grade. Só o original participa da ordem.
+fn grid_key(r: &Res) -> &str {
+    if r.target.starts_with("pasta:") { &r.target } else { &r.name }
+}
+
+fn group_apps(apps: &mut Vec<Res>, groups: Vec<(String, Vec<String>)>) -> HashMap<String, Vec<Res>> {
+    launchpad::agrupar_apps(apps, groups, |r| &r.target, |key, name| res(Kind::App, &name, &key, "", 0))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GridDrop {
+    None,
+    Merge(usize),
+    Move(usize, bool), // índice do alvo e lado direito
+}
+
+fn grid_drop(st: &S, src: usize, p: Ponto, top: f32, icon: f32, groups: bool) -> GridDrop {
+    let Some(source) = st.rows.get(src).filter(|r| r.res >= 0 && r.sect != 7 && r.ty == RowType::App) else { return GridDrop::None };
+    if p.y < top || p.y >= st.h {
+        return GridDrop::None;
+    }
+    let y = p.y - top + st.scroll_now;
+    for (i, dst) in st.rows.iter().enumerate() {
+        if i == src || dst.ty != RowType::App || dst.sect == 7 || dst.res < 0 || !inside(&dst.r, pt(p.x, y)) {
+            continue;
+        }
+        let dx = p.x - (dst.r.left + dst.r.right) / 2.0;
+        let dy = y - (dst.r.top + APP_ICON_TOP + APP_ICON / 2.0);
+        if groups && !st.folders.contains_key(&st.res[source.res as usize].target) && dx.hypot(dy) <= icon * 0.43 {
+            return GridDrop::Merge(i);
+        }
+        return GridDrop::Move(i, dx >= 0.0);
+    }
+    GridDrop::None
+}
+
+fn finish_grid_drop(src: usize, drop: GridDrop) {
+    let st = s();
+    match drop {
+        GridDrop::Merge(i) => {
+            let from = &st.res[st.rows[src].res as usize];
+            let to = &st.res[st.rows[i].res as usize];
+            if let Some(key) = launchpad::juntar_apps(&from.target, &to.target, &to.name) {
+                if !st.folders.contains_key(&to.target) {
+                    st.rename = Some(launchpad::EdicaoPasta::nova(key.clone()));
+                }
+                st.res[st.rows[i].res as usize].target = key;
+                st.rows.remove(src);
+                save_order();
+            }
+        }
+        GridDrop::Move(i, right) => {
+            let dest = i + usize::from(right) - usize::from(src < i);
+            if src != dest {
+                let item = st.rows.remove(src);
+                st.rows.insert(dest, item);
+                save_order();
+            }
+        }
+        GridDrop::None => {}
+    }
+}
+
+fn finish_rename(save: bool) {
+    if let Some(editor) = s().rename.take().filter(|_| save) {
+        editor.confirmar();
+        rebuild_keep();
+    } else {
+        paint();
+    }
+}
+
+fn show_folder(key: Option<String>) {
+    let st = s();
+    st.open_folder = key;
+    st.edit = false;
+    st.scroll_now = 0.0;
+    st.rola = None;
+    refresh();
+}
+
+unsafe fn draw_grid_icon(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, r: &Res, bx: RectF, p: &Pal, m: &grade::Medida, k: f32, free: bool, down: bool) {
+    let Some(members) = s().folders.get(&r.target) else {
+        return grade::desenha(dc, br, r, bx, p, m, k, free, down);
+    };
+    let side = bx.right - bx.left;
+    let pad = side * 0.08;
+    let rect = rf(bx.left + pad, bx.top + pad, bx.right - pad, bx.bottom - pad);
+    let tile = comum::rr(rect, side * 0.2, side * 0.2);
+    br.SetColor(&if down { p.hi } else { col(0.58, 0.65, 0.74, 0.52) });
+    dc.FillRoundedRectangle(&tile, br);
+    br.SetColor(&col(1.0, 1.0, 1.0, 0.35));
+    dc.DrawRoundedRectangle(&tile, br, 1.0, None);
+    let cell = side * 0.36;
+    for (i, app) in members.iter().take(4).enumerate() {
+        let x = bx.left + side * 0.14 + (i % 2) as f32 * cell;
+        let y = bx.top + side * 0.14 + (i / 2) as f32 * cell;
+        grade::desenha(dc, br, app, rf(x, y, x + cell, y + cell), p, m, k, true, false);
+    }
+}
+
 fn can_arrange() -> bool {
     let st = s();
-    st.mode == 1 && !st.apps_list && st.chip == 0 && fold(&st.query).is_empty()
+    st.open_folder.is_none() && st.mode == 1 && !st.apps_list && st.chip == 0 && fold(&st.query).is_empty()
 }
 fn push_res(r: Res, ty: RowType) -> i32 {
     let st = s();
@@ -1820,13 +1931,21 @@ fn build_mode() {
         1 => {
             let mut v: Vec<Res> = with_dados(|d| d.apps.iter().filter(|a| chip_allows(Kind::App, &a.name) && !launchpad::escondido(&a.name, &a.parsing)).map(|a| res(Kind::App, &a.name, &a.parsing, "", a.usage)).collect());
             v.sort_by_key(|a| a.name.to_lowercase());
-            let ord = split_bar(&shell::setting("apps_ordem", ""));
-            if !ord.is_empty() {
-                let rank: HashMap<&String, usize> = ord.iter().enumerate().map(|(k, n)| (n, k)).collect();
-                v.sort_by_key(|r| rank.get(&r.name).copied().unwrap_or(1 << 30));
+            if !st.apps_list && st.chip == 0 && launchpad::pastas_on() {
+                st.folders = group_apps(&mut v, launchpad::pastas_painel());
+            }
+            if let Some(members) = st.open_folder.as_ref().and_then(|key| st.folders.get(key)) {
+                v = members.clone();
+            } else {
+                st.open_folder = None;
+                let ord = split_bar(&shell::setting("apps_ordem", ""));
+                if !ord.is_empty() {
+                    let rank: HashMap<_, _> = ord.iter().enumerate().map(|(k, n)| (n.as_str(), k)).collect();
+                    v.sort_by_key(|r| rank.get(grid_key(r)).copied().unwrap_or(1 << 30));
+                }
             }
             // macOS 27 (Apps.png): a primeira fileira são os 7 mais usados, separada por uma linha fina
-            if liquid::golden() && !st.apps_list && st.chip == 0 && v.len() > 14 {
+            if liquid::golden() && st.open_folder.is_none() && !st.apps_list && st.chip == 0 && v.len() > 14 {
                 let mut top = v.clone();
                 top.sort_by(|a, b| b.score.cmp(&a.score));
                 for r in top.into_iter().take(7) {
@@ -1878,7 +1997,13 @@ fn build_mode() {
         let m = grade::medida(sc());
         // a fila serve o último pedido primeiro: de trás para a frente, a primeira fileira chega antes
         for r in pedidos.iter().rev() {
-            grade::pede(r, &m);
+            if let Some(members) = st.folders.get(&r.target) {
+                for app in members.iter().take(4) {
+                    grade::pede(app, &m);
+                }
+            } else {
+                grade::pede(r, &m);
+            }
         }
         return;
     }
@@ -2137,6 +2262,19 @@ fn kill_enter(rowi: i32) {
 }
 fn rebuild() {
     let st = s();
+    // Os índices de uma grade anterior não podem apontar para novos resultados.
+    if st.press >= 0 {
+        st.press = -1;
+        st.dragging = false;
+        st.edit = false;
+        unsafe {
+            let _ = KillTimer(st.wnd, T_HOLD);
+            if GetCapture() == st.wnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+    st.folders.clear();
     st.res.clear();
     st.rows.clear();
     st.can_more.clear();
@@ -3116,7 +3254,29 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         dc.DrawLine(pt(mx, my + 5.0), pt(mx, my + 10.0), &br, 1.6, None);
         dc.DrawLine(pt(mx - 4.0, my + 10.5), pt(mx + 4.0, my + 10.5), &br, 1.6, None);
     }
-    if let (true, Some(k)) = (st.query.is_empty(), st.kw.as_ref()) {
+    if let Some(edit) = &mut st.rename {
+        let label = tr("Renomear Pasta");
+        let done = tr("Concluir");
+        let label_tf = ui::format(14.0, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        let done_tf = ui::format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = label_tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = done_tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let right = field.right;
+        let left = field.left + (ui::text_width(&label_tf, &label) + 16.0).min((right - field.left) * 0.4);
+        let btn = rf(right - ui::text_width(&done_tf, &done) - 30.0, fh * 0.5 - 15.0, right, fh * 0.5 + 15.0);
+        text(&rt, &label, &label_tf, rf(field.left, 0.0, left - 8.0, fh), &br, pf.text2);
+        br.SetColor(&col(0.06, 0.45, 0.94, 1.0));
+        dc.FillRoundedRectangle(&comum::rr(btn, 15.0, 15.0), &br);
+        text(&rt, &done, &done_tf, btn, &br, col(1.0, 1.0, 1.0, 1.0));
+        let input = rf(left, 5.0, btn.left - 14.0, fh - 5.0);
+        st.campo_x = if gg { fx0 + 18.0 } else { 0.0 };
+        st.campo_tf = Some(tf_f.clone());
+        if let Ok(sel) = dc.CreateSolidColorBrush(&col(0.1, 0.49, 1.0, 0.45), None) {
+            br.SetColor(&pf.text);
+            let ink: ID2D1Brush = br.cast().unwrap();
+            edit.campo.draw(&rt, ui::dw(), &tf_f, input, &ink, &sel.cast().unwrap(), &ink, true, false);
+        }
+    } else if let (true, Some(k)) = (st.query.is_empty(), st.kw.as_ref()) {
         text(&rt, &kw_placeholder(k), &tf_f, field, &br, pf.place);
     } else if st.query.is_empty() {
         text(&rt, &mode_name(st.mode), &tf_f, field, &br, pf.place);
@@ -3166,7 +3326,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             dc.FillRectangle(&rf(cx + 0.5, fh / 2.0 - 16.0, cx + 2.5, fh / 2.0 + 16.0), &br);
         }
     }
-    if mode_panel() && st.query.is_empty() && st.mode == 1 {
+    if st.rename.is_none() && mode_panel() && st.query.is_empty() && st.mode == 1 {
         // botão ⋯ (grade ou lista)
         let mr = if gg { fpw - 48.0 } else { w_ - 20.0 };
         st.more_r = rf(mr - 30.0, fh / 2.0 - 15.0, mr, fh / 2.0 + 15.0);
@@ -3254,6 +3414,11 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         let oy = lt - if liquid::on() { (st.scroll_now * k_).round() / k_ } else { st.scroll_now };
         let (ai, at_) = (app_icon(), app_icon_top());
         let med = if st.mode == 1 { Some(grade::medida(k_)) } else { None };
+        let preview = if st.dragging {
+            grid_drop(st, st.press as usize, st.drag_pt, lt, ai, launchpad::pastas_on())
+        } else {
+            GridDrop::None
+        };
         // destaque que desliza entre as linhas
         if st.sel >= 0 && st.rows[st.sel as usize].ty == RowType::Row && st.sel_bot > st.sel_top {
             br.SetColor(&if gg {
@@ -3328,7 +3493,19 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                     }
                 }
                 let edit = st.edit && can_arrange() && rw.sect != 7;
-                if sel && !edit && (!gg || st.key_nav) {
+                match preview {
+                    GridDrop::Merge(target) if target == i => {
+                        br.SetColor(&col(0.18, 0.53, 1.0, 0.45));
+                        dc.FillRoundedRectangle(&comum::rr(rf(r.left + 2.0, r.top, r.right - 2.0, r.bottom), 18.0, 18.0), &br);
+                    }
+                    GridDrop::Move(target, right) if target == i => {
+                        let x = if right { r.right } else { r.left };
+                        br.SetColor(&col(0.12, 0.50, 1.0, 1.0));
+                        dc.FillRectangle(&rf(x - 1.5, r.top + 6.0, x + 1.5, r.bottom - 6.0), &br);
+                    }
+                    _ => {}
+                }
+                if st.rename.as_ref().is_some_and(|e| e.chave == rs.target) || (sel && !edit && (!gg || st.key_nav)) {
                     br.SetColor(&p.hi);
                     dc.FillRoundedRectangle(&comum::rr(rf(r.left + 6.0, r.top + 4.0, r.right - 6.0, r.bottom - 4.0), 16.0, 16.0), &br);
                 }
@@ -3343,9 +3520,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                     dc.SetTransform(&mat::mul(&mat::rot(ang, cx, (ir.top + ir.bottom) / 2.0), &b0));
                 }
                 if let Some(m) = &med {
-                    grade::desenha(dc, &br, &rs, ir, &p, m, k_, edit, i as i32 == st.press && !edit);
+                    draw_grid_icon(dc, &br, &rs, ir, &p, m, k_, edit, i as i32 == st.press && !edit);
                 }
-                if edit {
+                if edit && !st.folders.contains_key(&rs.target) {
                     let xc = pt(ir.left + 7.0, ir.top + 7.0);
                     br.SetColor(&col(0.30, 0.30, 0.32, 0.95));
                     dc.FillEllipse(&ell(xc, 10.0, 10.0), &br);
@@ -3467,10 +3644,10 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             }
         }
         if st.dragging && st.press >= 0 && (st.press as usize) < st.rows.len() && st.rows[st.press as usize].res >= 0 {
-            let kk = ai * 1.12;
-            let rs = st.res[st.rows[st.press as usize].res as usize].clone();
+            let kk = if matches!(preview, GridDrop::Merge(_)) { ai * 0.68 } else { ai * 1.08 };
+            let rs = &st.res[st.rows[st.press as usize].res as usize];
             if let Some(m) = &med {
-                grade::desenha(dc, &br, &rs, rf(st.drag_pt.x - kk / 2.0, st.drag_pt.y - kk / 2.0, st.drag_pt.x + kk / 2.0, st.drag_pt.y + kk / 2.0), &p, m, k_, true, false);
+                draw_grid_icon(dc, &br, rs, rf(st.drag_pt.x - kk / 2.0, st.drag_pt.y - kk / 2.0, st.drag_pt.x + kk / 2.0, st.drag_pt.y + kk / 2.0), &p, m, k_, true, false);
             }
         }
         if edge {
@@ -3630,6 +3807,13 @@ fn step() -> bool {
     moving |= now - st.list_in < 260.0;
     let target_h = panel_h();
     let list_h = (target_h - list_top()).max(0.0);
+    if st.dragging {
+        let y = st.drag_pt.y - list_top();
+        let speed = if y < 24.0 { -600.0 } else if y > list_h - 24.0 { 600.0 } else { 0.0 };
+        let max_scroll = (st.rows.last().map_or(0.0, |r| r.r.bottom) + 8.0 - list_h).max(0.0);
+        st.scroll = (st.scroll + speed * dt).clamp(0.0, max_scroll);
+        roda = true;
+    }
     if liquid::golden() {
         // macOS 27: o painel não cresce; aparece do tamanho final, esmaecido, em ~140 ms
         if st.h <= fh + 1.5 && target_h > fh + 1.5 {
@@ -3743,6 +3927,8 @@ fn refresh() {
 }
 fn query_changed() {
     let st = s();
+    st.rename = None;
+    st.open_folder = None;
     st.files.clear();
     st.more.clear();
     GEN.fetch_add(1, Ordering::Relaxed);
@@ -3776,6 +3962,9 @@ fn close(restore: bool) {
     if !st.open {
         return;
     }
+    if let Some(editor) = st.rename.take() {
+        editor.confirmar();
+    }
     if voz::ouvindo() {
         voz::parar();
     }
@@ -3790,6 +3979,8 @@ fn close(restore: bool) {
     st.dragging = false;
     st.press = -1;
     st.cell_at.clear();
+    st.open_folder = None;
+    st.folders.clear();
     st.falta.clear();
     COMMIT_PENDENTE.store(false, Ordering::Release);
     *LAST_FADE.get() = (-1.0, -1.0, -1.0, -1.0);
@@ -3847,6 +4038,10 @@ fn open_row(rowi: i32, reveal: bool) {
         return;
     }
     let r = st.res[st.rows[rowi as usize].res as usize].clone();
+    if st.folders.contains_key(&r.target) {
+        show_folder(Some(r.target));
+        return;
+    }
     if r.kind == Kind::App && !reveal {
         // aprende: este texto leva a este app
         let q = fold(&st.query).trim_end().to_string();
@@ -4063,13 +4258,14 @@ unsafe fn cursor_pt(h: HWND) -> Ponto {
     let k = sc();
     pt(c.x as f32 / k, c.y as f32 / k)
 }
-fn atualizar_arraste(h: HWND, p: Ponto, dt: f32) {
+fn atualizar_arraste(h: HWND, p: Ponto) {
     let st = s();
     if !st.dragging {
         if (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
             return;
         }
         st.dragging = true;
+        st.rola = None;
         unsafe {
             let _ = KillTimer(h, T_HOLD);
         }
@@ -4077,45 +4273,9 @@ fn atualizar_arraste(h: HWND, p: Ponto, dt: f32) {
             start_edit();
         }
     }
+    // A ordem só muda ao soltar. O alvo central precisa continuar sob o cursor
+    // para a criação de pasta e o destaque usarem a mesma célula.
     st.drag_pt = p;
-    let list_h = panel_h() - list_top();
-    let passo = (480.0 * dt).clamp(2.0, 24.0);
-    if p.y < list_top() + 24.0 {
-        st.scroll = (st.scroll - passo).max(0.0);
-    } else if p.y > list_top() + list_h - 24.0 {
-        st.scroll = (layout() - list_h).max(0.0).min(st.scroll + passo);
-    }
-    let y = p.y - list_top() + st.scroll;
-    let t = st
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.ty == RowType::App && r.sect != 7)
-        .min_by(|a, b| {
-            let da = (p.x - (a.1.r.left + a.1.r.right) / 2.0).powi(2) + (y - (a.1.r.top + a.1.r.bottom) / 2.0).powi(2);
-            let db = (p.x - (b.1.r.left + b.1.r.right) / 2.0).powi(2) + (y - (b.1.r.top + b.1.r.bottom) / 2.0).powi(2);
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|x| x.0 as i32);
-    if let Some(t) = t {
-        if t != st.press && (st.press as usize) < st.rows.len() {
-            let had_sep = st.rows.iter().any(|r| r.sect == 8);
-            let moved = st.rows.remove(st.press as usize);
-            st.rows.insert(t as usize, moved);
-            st.press = t;
-            if had_sep {
-                for r in st.rows.iter_mut() {
-                    if r.sect == 8 {
-                        r.sect = 0;
-                    }
-                }
-                if let Some(first) = st.rows.iter_mut().find(|r| r.ty == RowType::App && r.sect != 7) {
-                    first.sect = 8;
-                }
-            }
-            layout();
-        }
-    }
 }
 /// linha/miniatura embaixo do ponto (coordenadas da janela)
 fn row_at(p: Ponto) -> i32 {
@@ -4123,7 +4283,7 @@ fn row_at(p: Ponto) -> i32 {
     if p.y <= list_top() {
         return -1;
     }
-    let y = p.y - list_top() + st.scroll;
+    let y = p.y - list_top() + st.scroll_now;
     st.rows.iter().position(|r| r.res >= 0 && p.x >= r.r.left && p.x < r.r.right && y >= r.r.top && y < r.r.bottom).map(|x| x as i32).unwrap_or(-1)
 }
 /// Um clique abre o app, como no Mac (antes o primeiro só selecionava). Arquivos e pastas: o primeiro seleciona
@@ -4150,7 +4310,7 @@ fn end_edit() {
 }
 fn save_order() {
     let st = s();
-    let v: Vec<String> = st.rows.iter().filter(|r| r.ty == RowType::App && r.res >= 0 && r.sect != 7).map(|r| st.res[r.res as usize].name.clone()).collect();
+    let v: Vec<_> = st.rows.iter().filter(|r| r.ty == RowType::App && r.res >= 0 && r.sect != 7).map(|r| grid_key(&st.res[r.res as usize])).collect();
     shell::set_setting("apps_ordem", &v.join("|"));
     log!("spotlight: ordem dos apps guardada ({})", v.len());
 }
@@ -4238,6 +4398,10 @@ fn win_v() {
 }
 fn set_mode(m: i32) {
     let st = s();
+    if let Some(editor) = st.rename.take() {
+        editor.confirmar();
+    }
+    st.open_folder = None;
     st.kw = None;
     st.mode = m;
     st.chip = 0;
@@ -4256,6 +4420,27 @@ fn row_menu(h: HWND, l: LPARAM, i: i32) {
     animate();
     paint();
     let r = st.res[st.rows[i as usize].res as usize].clone();
+    let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+    unsafe {
+        let _ = comum::windows::Win32::Graphics::Gdi::ClientToScreen(h, &mut sp);
+    }
+    if st.folders.contains_key(&r.target) {
+        let id = ctxmenu::show_items(h, sp, &[MItem::new(tr("Abrir"), 1), MItem::new(tr("Renomear Pasta"), 3), MItem::sep(), MItem::new(tr("Desfazer Pasta"), 2)]);
+        match id {
+            1 => show_folder(Some(r.target)),
+            3 => {
+                st.edit = false;
+                st.rename = Some(launchpad::EdicaoPasta::nova(r.target));
+                paint();
+            }
+            2 => {
+                launchpad::tirar_app_painel(&r.target, None);
+                rebuild_keep();
+            }
+            _ => {}
+        }
+        return;
+    }
     let (folder, path);
     if r.kind == Kind::App {
         if r.target.contains(":\\") {
@@ -4276,10 +4461,6 @@ fn row_menu(h: HWND, l: LPARAM, i: i32) {
     } else {
         return; // conta, Google, ajustes: sem menu
     }
-    let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
-    unsafe {
-        let _ = comum::windows::Win32::Graphics::Gdi::ClientToScreen(h, &mut sp);
-    }
     // "Mostrar no Finder" (abrir o local do arquivo), como no menu do Spotlight do Mac
     let on_disk = path.contains(":\\");
     let mut extra = Vec::new();
@@ -4287,6 +4468,9 @@ fn row_menu(h: HWND, l: LPARAM, i: i32) {
         extra.push(MItem::new(tr("Mostrar no Finder"), 1).shortcut("Ctrl+Enter").icon(0xE838));
     }
     if r.kind == Kind::App && st.mode == 1 {
+        if st.open_folder.is_some() {
+            extra.push(MItem::new(tr("Tirar da Pasta"), 3));
+        }
         extra.push(MItem::new(tr("Ocultar do Launchpad"), 2).icon(0xED1A)); // painel Apps
     }
     if !extra.is_empty() {
@@ -4299,6 +4483,12 @@ fn row_menu(h: HWND, l: LPARAM, i: i32) {
     match res.extra {
         1 => open_row(i, true),
         2 => hide_app(i),
+        3 => {
+            if let Some(key) = &st.open_folder {
+                launchpad::tirar_app_painel(key, Some(r.target));
+                show_folder(None);
+            }
+        }
         _ if res.chosen => close(false),
         _ => {}
     }
@@ -4323,7 +4513,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             if AQUECER.load(Ordering::Relaxed) {
                 grade::aquece(); // app novo, ou a lista que ainda não estava pronta
             }
-            if st.open && (!st.query.is_empty() || mode_panel()) {
+            if st.open && st.press < 0 && (!st.query.is_empty() || mode_panel()) {
                 refresh();
             }
             return LRESULT(0);
@@ -4357,9 +4547,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 }
             }
             if st.press >= 0 && (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 {
-                let dt = ((anim::now() - st.last_frame) / 1000.0).clamp(0.001, 0.05) as f32;
-                let cp = cursor_pt(h);
-                atualizar_arraste(h, cp, dt);
+                atualizar_arraste(h, cursor_pt(h));
             }
             let mexia = st.mexeu;
             if !step() {
@@ -4480,6 +4668,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_IME_SETCONTEXT => l = LPARAM(l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize)),
+        // Enquanto o nome está em edição o IME envia o resultado por WM_CHAR.
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION if st.rename.is_some() => {
+            return DefWindowProcW(h, m, w, l);
+        }
         WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
             let mut mudou = false;
             if m == WM_IME_STARTCOMPOSITION {
@@ -4500,6 +4692,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 return LRESULT(0);
             }
         }
+        WM_CHAR if st.rename.is_some() => {
+            if let Some(editor) = &mut st.rename {
+                editor.campo.on_char(w.0 as u16);
+            }
+            paint();
+            return LRESULT(0);
+        }
         WM_CHAR => {
             let Some(c) = char::from_u32(w.0 as u32) else { return LRESULT(0) };
             if (c as u32) < 32 || c as u32 == 127 {
@@ -4516,10 +4715,29 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 close(false); // a tecla Windows com o Spotlight aberto: fecha (o Iniciar não abre)
                 return LRESULT(0);
             }
+            if let Some(editor) = &mut st.rename {
+                match VIRTUAL_KEY(vk) {
+                    VK_RETURN => finish_rename(true),
+                    VK_ESCAPE => finish_rename(false),
+                    _ => {
+                        editor.campo.on_key(vk, GetKeyState(VK_SHIFT.0 as i32) < 0, ctrl);
+                        paint();
+                    }
+                }
+                return LRESULT(0);
+            }
             match VIRTUAL_KEY(vk) {
                 VK_ESCAPE => {
                     if st.edit {
+                        st.press = -1;
+                        st.dragging = false;
+                        let _ = KillTimer(h, T_HOLD);
+                        if GetCapture() == h {
+                            let _ = ReleaseCapture();
+                        }
                         end_edit();
+                    } else if st.open_folder.is_some() {
+                        show_folder(None);
                     } else if !st.query.is_empty() {
                         st.query.clear();
                         st.sel_all = false;
@@ -4534,6 +4752,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                         refresh();
                     } else {
                         close(true);
+                    }
+                }
+                VK_F2 if st.sel >= 0 => {
+                    if let Some(r) = st.rows.get(st.sel as usize).and_then(|row| st.res.get(row.res as usize)) {
+                        if st.folders.contains_key(&r.target) {
+                            st.rename = Some(launchpad::EdicaoPasta::nova(r.target.clone()));
+                            paint();
+                        }
                     }
                 }
                 VK_RETURN => open_row(st.sel, ctrl),
@@ -4657,6 +4883,18 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if !st.open => return LRESULT(0),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let p = lp_pt(l);
+            if let Some(editor) = &mut st.rename {
+                let local = pt(p.x - st.campo_x, p.y);
+                if inside(&editor.campo.last_rect, local) {
+                    if let Some(tf) = &st.campo_tf {
+                        editor.campo.click(ui::dw(), tf, local, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        paint();
+                    }
+                } else {
+                    finish_rename(true);
+                }
+                return LRESULT(0);
+            }
             if compact() && st.reveal {
                 // Tahoe: os círculos ao lado da cápsula
                 for i in 0..4 {
@@ -4683,6 +4921,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 return LRESULT(0);
             }
             if st.more_r.right > st.more_r.left && inside(&st.more_r, p) {
+                st.open_folder = None;
                 st.apps_list = !st.apps_list;
                 st.scroll = 0.0;
                 mode_changed();
@@ -4718,6 +4957,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             }
             if has_chips() && p.y > st.field_h && p.y < list_top() {
                 if let Some(c) = st.chip_r.iter().position(|r| inside(r, p)) {
+                    if st.open_folder.is_some() {
+                        show_folder(None);
+                        return LRESULT(0);
+                    }
                     st.chip = if st.chip == c as i32 + 1 { 0 } else { c as i32 + 1 };
                     st.scroll = 0.0;
                     mode_changed();
@@ -4814,6 +5057,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 }
                 st.arrasta_texto = false;
             }
+            if st.dragging {
+                st.drag_pt = p;
+                return LRESULT(0);
+            }
             if liquid::on() && st.open {
                 let was = st.sp_hover.y >= 0.0 && st.sp_hover.y < st.field_h;
                 let now = p.y < st.field_h;
@@ -4846,15 +5093,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             if st.press < 0 || w.0 & 1 == 0 {
                 return LRESULT(0);
             }
-            if !st.dragging {
-                if (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
-                    return LRESULT(0);
-                }
-                atualizar_arraste(h, p, 0.016);
-            } else {
-                st.drag_pt = p;
+            atualizar_arraste(h, p);
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE if st.press >= 0 => {
+            let _ = KillTimer(h, T_HOLD);
+            st.press = -1;
+            st.dragging = false;
+            if m == WM_CANCELMODE && GetCapture() == h {
+                let _ = ReleaseCapture();
             }
-            ui::frame_clock(h, WM_SP_FRAME, true);
+            end_edit();
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
@@ -4881,16 +5130,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 return LRESULT(0);
             }
             let _ = KillTimer(h, T_HOLD);
+            let i = std::mem::replace(&mut st.press, -1);
             if GetCapture() == h {
                 let _ = ReleaseCapture();
             }
-            let i = st.press;
-            st.press = -1;
-            if st.dragging {
-                st.dragging = false;
-                save_order();
-                animate();
-                paint();
+            if std::mem::take(&mut st.dragging) {
+                let action = if can_arrange() {
+                    grid_drop(st, i as usize, p, list_top(), app_icon(), launchpad::pastas_on())
+                } else {
+                    GridDrop::None
+                };
+                finish_grid_drop(i as usize, action);
+                st.edit = false;
+                rebuild_keep();
                 return LRESULT(0);
             }
             if st.edit {
@@ -4899,7 +5151,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     let rr = st.rows[i as usize].r;
                     let cx = (rr.left + rr.right) / 2.0;
                     let (xx, xy, y) = (cx - app_icon() / 2.0 + 7.0, rr.top + app_icon_top() + 7.0, p.y - list_top() + st.scroll);
-                    if (p.x - xx).powi(2) + (y - xy).powi(2) <= 196.0 {
+                    if !st.folders.contains_key(&st.res[st.rows[i as usize].res as usize].target) && (p.x - xx).powi(2) + (y - xy).powi(2) <= 196.0 {
                         hide_app(i);
                     }
                 }
@@ -4910,6 +5162,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             } else {
                 paint(); // soltou fora: o ícone volta a clarear
             }
+            return LRESULT(0);
+        }
+        WM_RBUTTONUP if st.rename.is_some() => {
+            finish_rename(true);
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
@@ -5347,6 +5603,128 @@ pub fn foto_repinta() {
 /// por cima do Launchpad e do Spotlight
 pub fn e_iniciar_windows(exe: &str) -> bool {
     exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe") || exe.ends_with("searchapp.exe")
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    use std::{env, fs, process, thread, time::Duration};
+
+    #[test]
+    fn drag_and_restore_folder() {
+        // Estado do Shell, pasta e ordem do Launchpad isolados do perfil real.
+        let Some(root) = env::var_os("WACOS_TEST_GRID") else {
+            let tmp = env::temp_dir().join(format!("wacos-grid-{}", process::id()));
+            fs::create_dir(&tmp).unwrap();
+            for phase in ["drag", "reload"] {
+                let status = process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", "spotlight::grid_tests::drag_and_restore_folder", "--nocapture"])
+                    .env("APPDATA", &tmp).env("WACOS_TEST_GRID", &tmp).env("GRID_PHASE", phase).status().unwrap();
+                assert!(status.success());
+            }
+            fs::remove_dir_all(tmp).unwrap();
+            return;
+        };
+        assert_eq!(env::var_os("APPDATA").as_ref(), Some(&root));
+        shell::set_foto();
+        shell::set_setting("launchpad_pastas", "1");
+        let apps: Vec<_> = (0..275).map(|i| res(Kind::App, &format!("App {i}"), &format!("id{i}"), "", 0)).collect();
+        if env::var("GRID_PHASE").unwrap() == "reload" {
+            let mut rows = apps;
+            let map = group_apps(&mut rows, launchpad::pastas_painel());
+            assert_eq!(rows.len(), 273);
+            let key = map.keys().next().unwrap();
+            assert_eq!(key, "pasta:Мои программы");
+            assert_eq!(map[key].iter().map(|r| r.target.as_str()).collect::<Vec<_>>(), ["id1", "id0", "id2"]);
+            launchpad::tirar_app_painel(key, Some("id0".into()));
+            assert_eq!(launchpad::pastas_painel()[0].1, ["id1", "id2"]);
+            launchpad::tirar_app_painel(key, None);
+            assert!(launchpad::pastas_painel().is_empty());
+            return;
+        }
+        let st = s();
+        st.mode = 1;
+        st.open = true;
+        st.foto = Some((0.0, 0.0));
+        st.h = 520.0;
+        for app in apps {
+            push_res(app, RowType::App);
+        }
+        layout();
+        let top = list_top();
+        let r = st.rows[1].r;
+        let center = pt((r.left + r.right) / 2.0, top + r.top + APP_ICON_TOP + APP_ICON / 2.0);
+        let hit = |p, enabled| grid_drop(s(), 0, p, top, APP_ICON, enabled);
+        assert_eq!(hit(center, true), GridDrop::Merge(1));
+        assert!(matches!(hit(center, false), GridDrop::Move(1, _)));
+        assert_eq!(hit(pt(r.right - 1.0, center.y), true), GridDrop::Move(1, true));
+        assert_eq!(hit(pt(center.x, top - 1.0), true), GridDrop::None);
+        st.scroll_now = APP_CELL_H;
+        assert_eq!(hit(center, true), GridDrop::Merge(8));
+        st.scroll_now = 0.0;
+        st.press = 0;
+        st.down_pt = pt(0.0, 0.0);
+        // A amostragem por quadro não pode deslocar o alvo antes de soltar.
+        for _ in 0..3 {
+            atualizar_arraste(HWND::default(), center);
+            assert_eq!(st.press, 0);
+            assert_eq!(st.rows[1].res, 1);
+            assert_eq!(hit(st.drag_pt, true), GridDrop::Merge(1));
+        }
+        unsafe { proc_(HWND::default(), WM_CANCELMODE, WPARAM(0), LPARAM(0)); }
+        assert!(!st.dragging && !st.edit && st.press == -1);
+        assert!(launchpad::pastas_painel().is_empty());
+        st.press = 0;
+        let start = std::time::Instant::now();
+        for x in 0..10_000 {
+            unsafe { proc_(HWND::default(), WM_MOUSEMOVE, WPARAM(1), LPARAM((150 << 16) | (x % 700))); }
+        }
+        println!("10k mouse moves: {:?}", start.elapsed());
+        assert!(st.dragging);
+        assert_eq!(st.press, 0);
+        assert!(launchpad::pastas_painel().is_empty());
+        assert_eq!(st.rows[0].res, 0);
+        // O ponto de soltura, mesmo sem um quadro intermediário, decide o alvo.
+        unsafe {
+            proc_(HWND::default(), WM_LBUTTONUP, WPARAM(0), LPARAM(((center.y as isize) << 16) | center.x as isize));
+        }
+        assert!(!st.dragging && !st.edit);
+        assert!(st.rename.is_some());
+        unsafe {
+            for c in "Мои программы".encode_utf16() {
+                proc_(HWND::default(), WM_CHAR, WPARAM(c as usize), LPARAM(0));
+            }
+            proc_(HWND::default(), WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0));
+        }
+        assert!(st.rename.is_none() && st.query.is_empty());
+        let (name, members) = launchpad::pastas_painel().pop().unwrap();
+        assert_eq!(name, "Мои программы");
+        assert_eq!(members, ["id1", "id0"]);
+        let key = launchpad::chave_pasta(&name);
+        let mut editor = launchpad::EdicaoPasta::nova(key.clone());
+        editor.campo.set_text("   ", false);
+        editor.confirmar();
+        assert_eq!(launchpad::pastas_painel()[0].0, name);
+        st.rename = Some(launchpad::EdicaoPasta::nova(key.clone()));
+        unsafe {
+            proc_(HWND::default(), WM_CHAR, WPARAM('Z' as usize), LPARAM(0));
+            proc_(HWND::default(), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0));
+        }
+        assert!(st.rename.is_none());
+        assert_eq!(launchpad::pastas_painel()[0].0, name);
+        assert!(shell::setting("apps_ordem", "").starts_with(&format!("{key}|App 2|")));
+        assert_eq!(launchpad::juntar_apps("id2", &key, &name), Some(key.clone()));
+        assert!(launchpad::juntar_apps("id2", &key, &name).is_none());
+        assert!(launchpad::juntar_apps(&key, "id3", "App 3").is_none());
+        let expected = format!("{name}\tid1\tid0\tid2\n");
+        for _ in 0..200 {
+            if fs::read_to_string(data_path("launchpad-pastas.txt")).unwrap_or_default() == expected {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("pasta não gravada");
+    }
 }
 
 #[cfg(test)]

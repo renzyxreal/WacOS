@@ -1181,21 +1181,34 @@ fn icon_exe_from_metadata(parsing: &str, target: &str) -> String {
     String::new() // não mistura apps empacotados ou atalhos que compartilham um navegador
 }
 
+/// Alguns atalhos de pastas no Menu Iniciar têm apenas ".lnk" como nome.
+pub(crate) fn app_label(name: String, parsing: &str) -> String {
+    if name.trim().is_empty() || name.trim().eq_ignore_ascii_case(".lnk") {
+        if let Some(leaf) = parsing.rsplit('\\').next().filter(|s| !s.is_empty()) {
+            return leaf.to_owned();
+        }
+    }
+    name
+}
+
 /// Resolve só o alvo registrado para esta entrada; nunca tenta adivinhar pelo nome do app.
 /// Chamado nas threads de leitura de ícones, com COM inicializado.
-pub(crate) fn apps_folder_icon_exe(parsing: &str) -> String {
+pub(crate) fn apps_folder_icon(parsing: &str) -> (String, bool) {
     if parsing.to_ascii_lowercase().ends_with(".exe") || parsing.is_empty() || parsing.contains('!') {
-        return icon_exe_from_metadata(parsing, "");
+        return (icon_exe_from_metadata(parsing, ""), false);
     }
     let full = wz(&format!("shell:AppsFolder\\{parsing}"));
     let target = unsafe {
-        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(pc(&full), None) else { return String::new() };
-        let Ok(raw) = item.GetString(&PKEY_Link_TargetParsingPath) else { return String::new() };
+        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(pc(&full), None) else { return Default::default() };
+        let Ok(raw) = item.GetString(&PKEY_Link_TargetParsingPath) else { return Default::default() };
         let target = from_w(raw.as_wide());
         CoTaskMemFree(Some(raw.0 as *const c_void));
         target
     };
-    icon_exe_from_metadata(parsing, &expand_known_folder(&target))
+    let target = expand_known_folder(&target);
+    let exe = icon_exe_from_metadata(parsing, &target);
+    let dir = exe.is_empty() && target.as_bytes().get(1..3) == Some(b":\\") && std::path::Path::new(&target).is_dir();
+    (exe, dir)
 }
 
 pub fn custom_icon(name: &str, exe: &str) -> String {
@@ -1572,14 +1585,15 @@ pub fn pack_icon_by_name(name: &str, exe: &str) -> String {
     pack_icon_for(&App { name: name.into(), exe: exe.into(), ..Default::default() })
 }
 /// Resolução extra só para a escolha do usuário; os fallbacks antigos do tema continuam iguais.
-pub(crate) fn launcher_icon_path(name: &str, legacy_exe: &str, icon_exe: &str) -> String {
+pub(crate) fn launcher_icon_path(name: &str, legacy_exe: &str, icon_exe: &str, dir: bool) -> String {
     if !icon_exe.is_empty() && icon_exe != legacy_exe {
         let own = custom_icon(name, icon_exe);
         if !own.is_empty() {
             return own;
         }
     }
-    pack_icon_by_name(name, legacy_exe)
+    let png = pack_icon_by_name(name, legacy_exe);
+    if dir && png.is_empty() { ui::pack_icon("folder default") } else { png }
 }
 pub fn ensure_icon(a: &mut App, px: i32) {
     if !a.icon.is_empty() && (a.mac || a.iw.max(a.ih) as i32 >= px) {
@@ -2388,6 +2402,36 @@ pub fn is_hidden(h: HWND) -> bool {
     }
     true
 }
+/// Durante o arraste OLE, só revelar o destino. Não simular um clique no
+/// Dock, trocar a captura do mouse ou passar o arquivo antes de soltar.
+pub(crate) fn show_for_drop(a: &mut App) {
+    if shell::foto() {
+        return;
+    }
+    unsafe {
+        let target = a.wins.iter().map(|w| w.hwnd)
+            .filter(|&h| IsWindow(h).as_bool() && IsWindowVisible(h).as_bool())
+            .min_by_key(|&h| IsIconic(h).as_bool());
+        let Some(h) = target else {
+            // Inclui os apps recolhidos à bandeja. Não repetir durante a partida.
+            if a.aberto_em == 0 || GetTickCount().wrapping_sub(a.aberto_em) >= 3000 {
+                launch(a, "");
+            }
+            return;
+        };
+        cancel_launch_focus();
+        s().hidden.remove(&(h.0 as isize));
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        } else if na_frente(h) {
+            return;
+        }
+        // Sem animação modal nem teclas sintéticas: o usuário ainda está arrastando.
+        let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
 /// traz todas as janelas para frente (ou abre)
 pub fn activate(a: &mut App) {
     if a.wins.is_empty() {

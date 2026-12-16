@@ -149,10 +149,23 @@ pub fn open_new_window(folder: &str) {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     shell_open(&exe, Some(&format!("\"{folder}\"")));
 }
+fn pin_folders(paths: &[String]) {
+    match dock_pastas::fixar(paths, None, false) {
+        Ok(0) => flash(&tr("Já está no Dock")),
+        Ok(_) => {
+            dock_pastas::avisar();
+            flash(&tr("Adicionado ao Dock"));
+        }
+        Err(e) => flash(&format!("{} ({e})", tr("Não foi possível concluir a ação"))),
+    }
+}
 /// clique direito num item da barra lateral
 fn show_sidebar_menu(k: usize, screen: POINT) {
     let e = s().side[k].clone();
     let mut items = vec![Item::new(tr("Abrir"), 1), Item::new(tr("Abrir em Nova Aba"), 6), Item::new(tr("Abrir em Nova Janela"), 2), Item::sep()];
+    if std::path::Path::new(&e.path).is_absolute() && is_dir(&e.path) {
+        items.push(Item::new(tr("Adicionar ao Dock"), 7));
+    }
     if e.fav >= 0 {
         items.push(Item::new(tr("Remover da Barra Lateral"), 3));
         items.push(Item::sep());
@@ -165,6 +178,7 @@ fn show_sidebar_menu(k: usize, screen: POINT) {
         1 => navigate(&e.path, true, "", false),
         2 => open_new_window(&e.path),
         6 => new_tab(&e.path),
+        7 => pin_folders(&[e.path]),
         3 => crate::lateral::remove_favorite(e.fav),
         4 => get_info(vec![e.path.clone()]),
         5 => {
@@ -780,10 +794,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         M_WALLPAPER => usar_como_mesa(&paths[0]),
         M_TAGNONE => set_tag(paths, -1, false),
         M_NEWFOLDER => new_folder(),
-        M_DOCK => {
-            let n = comum::novoarq::fixar_no_dock(paths);
-            flash(&if n > 0 { tr("Adicionado ao Dock") } else { tr("Já está no Dock") });
-        }
+        M_DOCK => pin_folders(paths),
         M_LAUNCHPAD => match comum::novoarq::fixar_no_launchpad(paths) {
             Ok(n) => flash(&if n > 0 { tr("Adicionado ao Launchpad") } else { tr("Já está no Launchpad") }),
             Err(e) => flash(&format!("{} ({e})", tr("Não foi possível adicionar ao Launchpad"))),

@@ -189,41 +189,6 @@ pub fn criar(pasta: &str, t: &Tipo) -> Result<String, String> {
     .map_err(|e| format!("{e}"))
 }
 
-/// Fixar pastas no Dock (issue #469) de fora do Shell (Finder): entram no fim do %APPDATA%\Shell\dock-pastas.txt (sem
-/// repetir) e o Shell é avisado (ShellDockPastas) para reler. Devolve quantas entraram.
-pub fn fixar_no_dock(pastas: &[String]) -> usize {
-    let dir = format!("{}\\Shell", std::env::var("APPDATA").unwrap_or_default());
-    let _ = std::fs::create_dir_all(&dir);
-    let arq = format!("{dir}\\dock-pastas.txt");
-    let atual = std::fs::read_to_string(&arq).unwrap_or_default();
-    let mut linhas: Vec<String> = atual.trim_start_matches('\u{feff}').lines().map(|l| l.to_string()).filter(|l| !l.trim().is_empty()).collect();
-    let mut n = 0;
-    for p in pastas {
-        let p = p.trim_end_matches('\\').to_string();
-        let p = if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p };
-        if !std::path::Path::new(&p).is_dir() || linhas.iter().any(|l| l.trim().eq_ignore_ascii_case(&p)) {
-            continue;
-        }
-        linhas.push(p);
-        n += 1;
-    }
-    if n > 0 {
-        let s: String = linhas.iter().map(|l| format!("{l}\n")).collect();
-        let tmp = format!("{arq}.tmp");
-        if std::fs::write(&tmp, format!("\u{feff}{s}")).is_ok() && std::fs::rename(&tmp, &arq).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::*;
-            let msg = RegisterWindowMessageW(windows::core::w!("ShellDockPastas"));
-            if let Ok(h) = FindWindowW(windows::core::w!("ShellMensagens"), None) {
-                let _ = PostMessageW(h, msg, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
-    n
-}
-
 /// Itens que podem ser adicionados ao Launchpad pelo menu de contexto (programas, atalhos e pastas).
 pub fn is_launchpad_item(path: &str) -> bool {
     let p = std::path::Path::new(path);

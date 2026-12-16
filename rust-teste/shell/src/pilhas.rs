@@ -4,6 +4,7 @@
 //! pilha_ver). Clicar num arquivo abre; Esc ou clique fora fecha. No Leopard há também a pilha Aplicativos (Grade).
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -16,6 +17,7 @@ use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use comum::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -24,11 +26,12 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
 use crate::quicklook;
-use crate::{anim, apps, backdrop, dock, liquid, log, menubar, shell, ui};
+use crate::{anim, apps, backdrop, dock, launchpad, liquid, log, menubar, shell, ui};
 
 const WM_PL_ICON: u32 = WM_APP + 81;
 const WM_PL_FRAME: u32 = WM_APP + 82;
 const WM_PL_REFOCO: u32 = WM_APP + 83;
+const WM_PL_PASTA: u32 = WM_APP + 84;
 const COLS: usize = 6;
 const CELL_W: f32 = 78.0;
 const CELL_H: f32 = 86.0;
@@ -56,6 +59,8 @@ const FAN_BOTTOM: f32 = 18.0;
 /// -1 = botão do rodapé / "Abrir no Finder"; -2 = nada
 const H_BTN: i32 = -1;
 const H_NONE: i32 = -2;
+const H_PREV: i32 = -3;
+const H_NEXT: i32 = -4;
 
 #[derive(Default)]
 struct File {
@@ -65,6 +70,7 @@ struct File {
     img: Option<ui::Img>,
     bmp: Option<ID2D1Bitmap>,
     dir: bool,
+    preview: Vec<File>,
 }
 /// miniaturas já lidas (caminho|px|tema -> tamanho, data, imagem): reabrir a pilha mostra os ícones na hora, sem o
 /// quadrado azul de espera de cada um (o vídeo da pilha piscando em azul ao reabrir)
@@ -97,6 +103,28 @@ fn cache_put(k: String, p: &str, img: &ui::Img, app: &str) {
     }
     m.insert(k, Cache { len, modi, img: copia(img), app: app.into(), when: std::time::Instant::now() });
 }
+struct Parent {
+    title: String,
+    items: Vec<String>,
+    page: usize,
+}
+
+struct Press {
+    hit: i32,
+    path: String,
+    start: DragStart,
+}
+
+impl Press {
+    fn click(&self, hit: i32, path: &str, at: POINT) -> bool {
+        self.hit == hit && self.path == path && !self.start.moved(at)
+    }
+
+    fn can_drag(&self, apps: bool, at: POINT) -> bool {
+        !apps && self.hit >= 0 && !self.path.is_empty() && self.start.moved(at)
+    }
+}
+
 #[derive(Default)]
 struct S {
     wnd: HWND,
@@ -109,6 +137,7 @@ struct S {
     closing: bool,
     close_at: f64,
     hover: i32,
+    press: Option<Press>,
     in_glass: bool,
     arrow_x: f32,
     /// Dock à esquerda (1) ou à direita (2): a Grade abre ao lado, sem setinha
@@ -116,6 +145,14 @@ struct S {
     fan: bool,
     /// Leopard: a pasta Aplicativos como Pilha em Grade (os atalhos do Menu Iniciar)
     apps: bool,
+    /// Caminho real das pastas fixadas. Vazio nos itens nativos.
+    folder: String,
+    catalog: HashMap<String, String>,
+    groups: HashMap<String, Vec<String>>,
+    parent: Option<Parent>,
+    pages: Vec<String>,
+    page: usize,
+    wheel: i32,
     maxn: usize,
     tf: Option<[IDWriteTextFormat; 4]>,
     foto: bool,
@@ -127,6 +164,8 @@ struct S {
     pedidos: usize,
     /// a pasta como estava na última leitura (caminho, tamanho, data)
     sig: Vec<(String, u64, std::time::SystemTime)>,
+    leitura: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    lista_aguardando: Option<(POINT, HWND)>,
     /// modo foto: a largura da tela em px (a borda direita)
     foto_w: i32,
 }
@@ -163,7 +202,8 @@ fn n_files() -> usize {
     COUNT.load(Ordering::Relaxed)
 }
 fn rows() -> usize {
-    n_files().div_ceil(COLS).max(1)
+    // A última página mantém a posição das setas e do botão do Finder.
+    s().pages.len().min(s().maxn).max(n_files()).div_ceil(COLS).max(1)
 }
 fn pw() -> f32 {
     pad() * 2.0 + COLS as f32 * CELL_W
@@ -238,6 +278,7 @@ fn tfs() -> &'static [IDWriteTextFormat; 4] {
     })
 }
 fn hide(restore: bool) {
+    take_press();
     let st = s();
     if !st.open || st.closing {
         return;
@@ -252,7 +293,10 @@ fn hide(restore: bool) {
     ui::frame_clock(st.wnd, WM_PL_FRAME, true);
 }
 fn hide_now() {
+    take_press();
     let st = s();
+    st.leitura = None;
+    st.lista_aguardando = None;
     st.open = false;
     st.closing = false;
     ui::frame_clock(st.wnd, WM_PL_FRAME, false);
@@ -310,6 +354,11 @@ unsafe fn draw_icon(dc: &ID2D1DeviceContext, f: &mut File, cx: f32, cy: f32, siz
             dc.DrawRoundedRectangle(&rr(pg, size * 0.05, size * 0.05), &br, 1.0, None);
         }
     }
+    for (i, app) in f.preview.iter_mut().enumerate() {
+        let x = cx + (i % 2) as f32 * size * 0.26 - size * 0.13;
+        let y = cy + (i / 2) as f32 * size * 0.26 - size * 0.065;
+        draw_icon(dc, app, x, y, size * 0.23, ir);
+    }
 }
 unsafe fn txt(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, tf: &IDWriteTextFormat, r: RectF) {
     dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
@@ -343,10 +392,273 @@ unsafe fn arrow_shape(body: f32, rr_: f32, with_body: bool) -> Option<ID2D1PathG
     sk.Close().ok()?;
     Some(g)
 }
+fn total_pages() -> usize {
+    s().pages.len().div_ceil(s().maxn.max(1)).max(1)
+}
+fn page_files(files: Vec<String>) -> Vec<String> {
+    if s().fan { return files; }
+    s().pages = files;
+    s().page = s().page.min(total_pages() - 1);
+    visible_page(&s().pages, s().page, s().maxn)
+}
+fn visible_page(items: &[String], page: usize, n: usize) -> Vec<String> {
+    items.iter().skip(page * n).take(n).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_click_and_drag_are_exclusive_and_keep_the_original_file() {
+        let at = POINT { x: 180, y: 120 };
+        let away = POINT { x: -250, y: 120 };
+        let mut press = Press {
+            hit: 3, path: r"C:\test\one.txt".to_owned(),
+            start: DragStart::new(unsafe { GetDesktopWindow() }, at),
+        };
+        assert!(press.click(3, &press.path, at));
+        assert!(!press.click(3, r"C:\test\two.txt", at));
+        assert!(!press.click(2, &press.path, at));
+        assert!(!press.can_drag(false, at));
+        assert!(press.can_drag(false, away));
+        assert!(!press.click(3, &press.path, away));
+        assert!(!press.can_drag(true, away));
+        for id in [H_BTN, H_NEXT, H_PREV, H_NONE] {
+            press.hit = id;
+            assert!(!press.can_drag(false, away));
+        }
+        assert!(drag_object("launchpad:folder").is_none());
+    }
+
+    #[test]
+    fn shell_drag_exports_a_real_file_and_copies_it_to_a_folder() {
+        use comum::windows::Win32::System::Ole::{IDropTarget, OleInitialize, OleUninitialize};
+        use comum::windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON};
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("wacos-pilha-ole-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dest = root.join("Destino");
+        fs::create_dir(&dest).unwrap();
+        let name = "Проверка & Drag (1).txt";
+        let src = root.join(name);
+        fs::write(&src, b"stack test").unwrap();
+        unsafe {
+            OleInitialize(None).unwrap();
+            {
+                let path = src.to_str().unwrap();
+                let (item, obj) = drag_object(path).unwrap();
+                drag_image(&item, &obj, 48);
+                assert_eq!(dock::files_of(Some(&obj)), [path]);
+                assert!(dock_pastas::caminho(&obj).is_none());
+                let target: IDropTarget = ctxmenu::get_ui_object(HWND::default(), &[dest.to_str().unwrap().to_owned()]).unwrap();
+                let mut effect = DROPEFFECT_COPY;
+                let pt = POINTL::default();
+                target.DragEnter(&obj, MK_LBUTTON | MK_CONTROL, pt, &mut effect).unwrap();
+                assert_eq!(effect, DROPEFFECT_COPY);
+                target.DragLeave().unwrap();
+                assert!(!dest.join(name).exists());
+                target.DragEnter(&obj, MK_LBUTTON | MK_CONTROL, pt, &mut effect).unwrap();
+                target.Drop(&obj, MK_CONTROL, pt, &mut effect).unwrap();
+            }
+            OleUninitialize();
+        }
+        assert_eq!(fs::read(&src).unwrap(), b"stack test");
+        assert_eq!(fs::read(dest.join(name)).unwrap(), b"stack test");
+        fs::remove_file(dest.join(name)).unwrap();
+        fs::remove_file(src).unwrap();
+        fs::remove_dir(dest).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn grid_reaches_last_application_without_overlap() {
+        let paths: Vec<_> = (0..169).map(|i| format!("app{i}")).collect();
+        let pages: Vec<_> = (0..5).flat_map(|i| visible_page(&paths, i, 42)).collect();
+        assert_eq!(paths, pages);
+        assert_eq!(visible_page(&paths, 4, 42), ["app168"]);
+        assert!(visible_page(&[], 0, 42).is_empty());
+    }
+    #[test]
+    fn dock_uses_launchpad_order_and_returns_to_same_page() {
+        let mut st = S { maxn: 2, ..Default::default() };
+        let mut ids = Vec::new();
+        for (id, name) in [("a", "Alpha"), ("b", "Beta"), ("c", "Clock"), ("d", "Delta"), ("e", "Echo"), ("f", "Foxtrot")] {
+            st.catalog.insert(id.into(), name.into());
+            ids.push(id.to_owned());
+        }
+        let groups = vec![
+            ("Утилиты".into(), vec!["D".into(), "c".into(), "hidden".into(), "C".into(), "a".into()]),
+            ("Empty".into(), vec!["unknown".into(), "d".into()]),
+        ];
+        let key = launchpad::chave_pasta("Утилиты");
+        st.group_apps(&mut ids, groups, &["Foxtrot".into(), "Echo".into(), key.clone()], true);
+        assert_eq!(ids, ["f", "e", "pasta:Утилиты", "b"]);
+        assert_eq!(st.groups.len(), 1);
+        st.pages = ids.clone();
+        st.page = 1;
+        assert!(!st.enter_group("b"));
+        assert!(st.enter_group(&key));
+        assert_eq!(st.page, 0);
+        assert_eq!(st.parent.as_ref().unwrap().title, "Утилиты");
+        assert_eq!(st.pages, ["d", "c", "a"]);
+        assert!(!st.enter_group(&key));
+        assert_eq!(visible_page(&st.pages, 1, st.maxn), ["a"]);
+        assert!(st.leave_group());
+        assert_eq!((st.page, &st.pages), (1, &ids));
+        assert!(!st.leave_group());
+    }
+
+    #[test]
+    fn dock_classic_uses_launchpad_ids_and_keeps_real_shortcuts() {
+        let mut st = S::default();
+        st.catalog = [("1", "Alpha"), ("2", "Delta"), ("3", "Doc"), ("4", "Echo")].into_iter()
+            .map(|(id, name)| (id.into(), name.into())).collect();
+        let mut ids: Vec<_> = st.catalog.keys().cloned().collect();
+        st.group_apps(&mut ids, vec![("Tools".into(), vec!["1".into(), "4".into()])], &["2".into()], false);
+        assert_eq!(ids, ["2", "3", "pasta:Tools"]);
+        assert!(!st.enter_group("3"));
+        assert_eq!(apps::app_label(".lnk".into(), r"{Folder}\ATOL\Drivers8\Doc"), "Doc");
+        assert_eq!(apps::app_label("Named shortcut".into(), r"{Folder}\Something"), "Named shortcut");
+    }
+
+    #[test]
+    fn folder_settings_stay_separate() {
+        assert_eq!(key("", "ver"), "pilha_ver");
+        assert_ne!(key(r"D:\A", "ver"), key(r"C:\A", "ver"));
+        assert_eq!(key(r"D:\A", "ver"), key(r"d:\a\", "ver"));
+        assert_ne!(key(r"D:\A", "ver"), key(r"D:\A", "ordem"));
+    }
+    #[test]
+    fn dock_folder_menu_keeps_three_independent_choices() {
+        // A foto não grava preferências. O processo filho isola o idioma e o mapa global do Shell.
+        if std::env::var_os("WACOS_TEST_FOLDER_MENU").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "pilhas::tests::dock_folder_menu_keeps_three_independent_choices"])
+                .env("WACOS_TEST_FOLDER_MENU", "1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        shell::set_foto();
+        idioma::set(idioma::from_code("ru"));
+        let checked = |p: &str| menu_pasta(p, true, false).into_iter()
+            .filter(|item| item.checked).map(|item| item.id).collect::<Vec<_>>();
+        let pasta = r"D:\Work";
+        for id in [101, 400, 200] {
+            assert!(opcao_pasta("", id));
+        }
+        let menu = menu_pasta("", true, false);
+        assert_eq!(menu.iter().filter(|m| m.header).map(|m| m.label.as_str()).collect::<Vec<_>>(),
+            ["Сортировать по", "Отображать", "Показывать содержимое как"]);
+        assert_eq!(menu.iter().filter(|m| m.checked).map(|m| m.label.as_str()).collect::<Vec<_>>(),
+            ["Дате добавления", "Папкой", "Веер"]);
+        assert_eq!(menu.iter().filter(|m| !m.sub.is_empty()).count(), 1);
+        assert_eq!(menu.last().unwrap().label, "Открыть «Загрузки»");
+        assert_eq!(checked(""), [101, 400, 200]);
+        assert!(opcao_pasta(pasta, 401));
+        assert!(!ativa(pasta));
+        for ord in 100..=104 {
+            assert!(opcao_pasta(pasta, ord));
+            for ex in [400, 401] {
+                assert!(opcao_pasta(pasta, ex));
+                for ver in 200..=203 {
+                    assert!(opcao_pasta(pasta, ver));
+                    assert_eq!(checked(pasta), [ord, ex, ver]);
+                    assert!(ativa(pasta));
+                }
+            }
+        }
+        assert_eq!(checked(""), [101, 400, 200]);
+        assert!(opcao_pasta(pasta, 402) && !ativa(pasta));
+        assert!(opcao_pasta(pasta, 400) && !ativa(pasta));
+        assert!(opcao_pasta(pasta, 200) && ativa(pasta));
+        assert_eq!(checked(pasta), [104, 400, 200]);
+        idioma::set(idioma::from_code("en"));
+        let menu = menu_pasta(pasta, true, true);
+        assert_eq!(menu[0].label, "Sort By");
+        assert_eq!(menu.last().unwrap().label, "Open “Work”");
+        assert!(menu.iter().any(|m| m.sub.iter().any(|opt| opt.id == 4)));
+    }
+    #[test]
+    fn ordinary_folders_include_tmp_files_and_sort_by_name() {
+        let dir = std::env::temp_dir().join(format!("wacos-pilha-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let p = dir.to_str().unwrap();
+        let a = dir.join("A.tmp");
+        let b = dir.join("b.txt");
+        std::fs::write(&b, b"B").unwrap();
+        std::fs::write(&a, b"A").unwrap();
+        let all = folder_files(p, "nome", 5, false);
+        let downloads = folder_files(p, "nome", 5, true);
+        std::fs::remove_file(&b).unwrap();
+        std::fs::remove_file(&a).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(all, [a.to_str().unwrap(), b.to_str().unwrap()]);
+        assert_eq!(downloads, [b.to_str().unwrap()]);
+    }
+}
+impl S {
+    fn enter_group(&mut self, key: &str) -> bool {
+        let Some(members) = self.groups.get(key) else { return false };
+        if self.parent.is_some() { return false; }
+        self.parent = Some(Parent {
+            title: self.catalog[key].clone(),
+            items: std::mem::replace(&mut self.pages, members.clone()),
+            page: std::mem::take(&mut self.page),
+        });
+        true
+    }
+
+    fn leave_group(&mut self) -> bool {
+        let Some(parent) = self.parent.take() else { return false };
+        self.pages = parent.items;
+        self.page = parent.page;
+        true
+    }
+}
+
+fn redraw_group() {
+    let st = s();
+    st.wheel = 0;
+    st.hover = H_NONE;
+    let files = visible_page(&st.pages, st.page, st.maxn);
+    load_files(&files, (ICON * sc()).round() as i32, false);
+    place(st.anchor);
+    paint();
+}
+
+fn footer() -> String {
+    if s().parent.is_some() { format!("‹  {}", tr("Aplicativos")) } else { format!("{}  ›", tr("Abrir no Finder")) }
+}
+
+fn change_page(delta: i32) {
+    let st = s();
+    let next = st.page.saturating_add_signed(delta as isize).min(total_pages() - 1);
+    if next == st.page { return; }
+    st.page = next;
+    st.hover = H_NONE;
+    let files = visible_page(&st.pages, st.page, st.maxn);
+    load_files(&files, (ICON * sc()).round() as i32, false);
+    if !st.apps { st.sig = assinaturas(&files); }
+    paint();
+}
+unsafe fn draw_header(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, tf: &IDWriteTextFormat) {
+    let st = s();
+    let title = grid_title();
+    let pages = total_pages();
+    if pages > 1 {
+        txt(dc, br, &format!("{}   {}/{}", title, st.page + 1, pages), tf, rf(42.0, 7.0, pw() - 42.0, HEAD));
+        if st.page > 0 { txt(dc, br, "◀", tf, rf(0.0, 7.0, 42.0, HEAD)); }
+        if st.page + 1 < pages { txt(dc, br, "▶", tf, rf(pw() - 42.0, 7.0, pw(), HEAD)); }
+    } else {
+        txt(dc, br, &title, tf, rf(0.0, 7.0, pw(), HEAD));
+    }
+}
 /// Mac OS X Leopard: a Pilha em Grade do 10.5 — painel preto translúcido (sem desfoque) de cantos redondos com o fio
 /// claro em volta, o nome da pasta em branco, ícones com o nome em branco e o botão escuro "Abrir no Finder ›"
 fn grid_title() -> String {
     let st = s();
+    if let Some(parent) = &st.parent { return parent.title.clone(); }
     if st.apps { return tr("Aplicativos"); }
     if st.hover >= 0 {
         let files = FILES.lock().unwrap();
@@ -354,7 +666,7 @@ fn grid_title() -> String {
             return format!("{}{}", tr("Abrir com "), f.app);
         }
     }
-    "Downloads".into()
+    if st.folder.is_empty() { "Downloads".into() } else { dock::folder_name(&st.folder) }
 }
 
 unsafe fn paint_leopard_on(dc: &ID2D1DeviceContext) {
@@ -369,7 +681,7 @@ unsafe fn paint_leopard_on(dc: &ID2D1DeviceContext) {
         dc.DrawGeometry(&shape, &br, 1.2, None);
     }
     br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
-    txt(dc, &br, &grid_title(), &tf[0], rf(0.0, 7.0, pw(), HEAD));
+    draw_header(dc, &br, &tf[0]);
     let mut files = FILES.lock().unwrap();
     if files.is_empty() {
         br.SetColor(&col(1.0, 1.0, 1.0, 0.6));
@@ -391,7 +703,7 @@ unsafe fn paint_leopard_on(dc: &ID2D1DeviceContext) {
     drop(files);
     // "Abrir no Finder ›" numa pílula escura com fio claro
     let b = btn_rect();
-    let btn = format!("{}  ›", tr("Abrir no Finder"));
+    let btn = footer();
     let tw = ui::text_width(&tf[2], &btn) + 24.0;
     let bc = (b.left + b.right) / 2.0;
     let pill = rf(bc - tw / 2.0, (b.top + b.bottom) / 2.0 - 10.0, bc + tw / 2.0, (b.top + b.bottom) / 2.0 + 10.0);
@@ -433,7 +745,7 @@ unsafe fn paint_grid_on(dc: &ID2D1DeviceContext) {
     }
     let text = if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.85) };
     br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) }); // título pequeno, cinza, no meio
-    txt(dc, &br, &grid_title(), &tf[0], rf(0.0, 7.0, pw(), HEAD));
+    draw_header(dc, &br, &tf[0]);
     let mut files = FILES.lock().unwrap();
     if files.is_empty() {
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.5) } else { col(0.0, 0.0, 0.0, 0.45) });
@@ -461,7 +773,7 @@ unsafe fn paint_grid_on(dc: &ID2D1DeviceContext) {
         col(0.0, 0.0, 0.0, 0.55)
     });
     let _ = tf[2].SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    txt(dc, &br, &format!("{}  \u{203A}", tr("Abrir no Finder")), &tf[2], btn_rect());
+    txt(dc, &br, &footer(), &tf[2], btn_rect());
 }
 fn paint() {
     let st = s();
@@ -622,16 +934,25 @@ fn hit_at(l: LPARAM) -> i32 {
         }
         return H_NONE;
     }
+    if y < HEAD && total_pages() > 1 {
+        if x < 42.0 { return H_PREV; }
+        if x > pw() - 42.0 { return H_NEXT; }
+    }
     if in_rect(&btn_rect(), x, y) {
         return H_BTN;
     }
     (0..files.len()).find(|&i| in_rect(&cell_rect(i), x, y)).map(|i| i as i32).unwrap_or(H_NONE)
 }
 fn open_in_finder() {
-    let finder = format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER);
-    shell::abrir(Some("open"), &finder, if s().apps { "shell:Programs" } else { "shell:Downloads" }, "", SW_SHOWNORMAL);
+    let arg = if !s().folder.is_empty() { s().folder.as_str() }
+        else if s().apps { "shell:Programs" } else { "shell:Downloads" };
+    dock::open_finder(arg);
 }
 fn open_file(p: &str) {
+    if s().apps && s().catalog.contains_key(p) {
+        launchpad::pilha_abrir(p);
+        return;
+    }
     if !p.is_empty() && !std::path::Path::new(p).exists() {
         log!("pilha: {p} não existe mais (apagado ou renomeado com a pilha aberta)");
         return;
@@ -656,6 +977,74 @@ fn open_file(p: &str) {
 fn path_at(i: i32) -> String {
     FILES.lock().unwrap().get(i.max(0) as usize).map(|f| f.path.clone()).filter(|_| i >= 0).unwrap_or_default()
 }
+
+fn take_press() -> Option<Press> {
+    let press = s().press.take()?;
+    unsafe {
+        if GetCapture() == s().wnd {
+            let _ = ReleaseCapture();
+        }
+    }
+    Some(press)
+}
+
+fn point(l: LPARAM) -> POINT {
+    POINT { x: get_x_lparam(l), y: get_y_lparam(l) }
+}
+
+// O objeto do arquivo inclui CF_HDROP e os formatos do Explorer. Uma pasta
+// virtual do Launchpad, um botão ou uma referência da barra lateral não serve.
+fn drag_object(path: &str) -> Option<(IShellItem, IDataObject)> {
+    if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
+        return None;
+    }
+    unsafe {
+        let item = SHCreateItemFromParsingName::<_, _, IShellItem>(pc(&wz(path)), None).ok()?;
+        let data = item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject).ok()?;
+        Some((item, data))
+    }
+}
+
+// A miniatura é opcional. Não esperar por um gerador de prévias ou baixar um arquivo da nuvem.
+unsafe fn drag_image(item: &IShellItem, data: &IDataObject, px: i32) {
+    let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) else { return };
+    let Ok(factory) = item.cast::<IShellItemImageFactory>() else { return };
+    let size = SIZE { cx: px, cy: px };
+    let Ok(hb) = factory.GetImage(size, SIIGBF_INCACHEONLY).or_else(|_| factory.GetImage(size, SIIGBF_ICONONLY | SIIGBF_MEMORYONLY)) else { return };
+    let mut bm = BITMAP::default();
+    GetObjectW(hb, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
+    let size = SIZE { cx: bm.bmWidth, cy: bm.bmHeight.abs() };
+    let image = SHDRAGIMAGE {
+        sizeDragImage: size, ptOffset: POINT { x: size.cx / 2, y: size.cy / 2 },
+        hbmpDragImage: hb, crColorKey: COLORREF(0xFFFFFFFF),
+    };
+    if size.cx <= 0 || size.cy <= 0 || helper.InitializeFromBitmap(&image, data).is_err() {
+        let _ = DeleteObject(hb);
+    }
+}
+
+fn drag_file(path: &str) {
+    if shell::foto() || s().apps {
+        return;
+    }
+    let h = s().wnd;
+    let px = (FAN_ICON * sc()).round() as i32;
+    // O painel e o vidro não podem tapar o destino durante o laço modal do OLE.
+    if s().open {
+        hide_now();
+    }
+    let Some((item, data)) = drag_object(path) else { return };
+    unsafe {
+        drag_image(&item, &data, px);
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 {
+            return;
+        }
+        crate::mesa::arrastando(true);
+        let _ = SHDoDragDrop(h, &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+        crate::mesa::arrastando(false);
+    }
+}
+
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     match m {
@@ -669,6 +1058,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_PL_ICON => {
             if w_.0 as i32 == GEN.load(Ordering::Relaxed) {
                 paint();
+            }
+            LRESULT(0)
+        }
+        WM_PL_PASTA => {
+            if let Some(rx) = &st.leitura {
+                if let Ok(files) = rx.try_recv() {
+                    st.leitura = None;
+                    if let Some((anchor, fg)) = st.lista_aguardando.take() {
+                        if fg == GetForegroundWindow() { show_list(anchor, files); }
+                    } else if st.open && !st.closing {
+                        atualiza_pasta(files);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -706,7 +1108,31 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN if st.open && !st.closing => {
+            let hit = hit_at(l);
+            st.press = Some(Press { hit, path: path_at(hit), start: DragStart::new(h, point(l)) });
+            SetCapture(h);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            st.press = None;
+            LRESULT(0)
+        }
+        WM_CANCELMODE => {
+            take_press();
+            DefWindowProcW(h, m, w_, l)
+        }
         WM_MOUSEMOVE => {
+            if let Some(press) = &st.press {
+                if w_.0 & 1 == 0 || GetCapture() != h {
+                    take_press();
+                } else if press.can_drag(st.apps, point(l)) {
+                    if let Some(press) = take_press() {
+                        drag_file(&press.path);
+                    }
+                }
+                return LRESULT(0);
+            }
             let hv = hit_at(l);
             if hv != st.hover {
                 st.hover = hv;
@@ -723,27 +1149,58 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL if !st.fan && total_pages() > 1 => {
+            if st.press.is_some() { return LRESULT(0); }
+            st.wheel += (w_.0 >> 16) as i16 as i32;
+            let steps = st.wheel / 120;
+            st.wheel %= 120;
+            if steps != 0 { change_page(-steps); }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
-            match hit_at(l) {
+            let Some(press) = take_press() else { return LRESULT(0) };
+            if !is_open() || !press.click(hit_at(l), &path_at(press.hit), point(l)) {
+                return LRESULT(0);
+            }
+            match press.hit {
+                H_PREV => change_page(-1),
+                H_NEXT => change_page(1),
+                H_BTN if st.leave_group() => redraw_group(),
                 H_BTN => {
                     hide(false);
                     open_in_finder();
                 }
                 H_NONE => hide(true), // clique no vazio do painel: fecha e volta para a janela de antes
-                i => {
-                    let p = path_at(i);
-                    hide(false);
-                    open_file(&p);
+                _ => {
+                    let p = press.path;
+                    if st.enter_group(&p) {
+                        redraw_group();
+                    } else {
+                        hide(false);
+                        open_file(&p);
+                    }
                 }
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
             let vk = VIRTUAL_KEY(w_.0 as u16);
+            if st.press.is_some() {
+                if vk == VK_ESCAPE { take_press(); }
+                return LRESULT(0);
+            }
+            if (vk == VK_ESCAPE || vk == VK_BACK) && st.leave_group() {
+                redraw_group();
+                return LRESULT(0);
+            }
             if vk == VK_ESCAPE {
                 hide(true);
             }
-            if vk == VK_SPACE && st.hover >= 0 {
+            if !st.fan && total_pages() > 1 {
+                if vk == VK_LEFT || vk == VK_PRIOR { change_page(-1); }
+                if vk == VK_RIGHT || vk == VK_NEXT { change_page(1); }
+            }
+            if vk == VK_SPACE && st.hover >= 0 && !st.apps {
                 // Quick Look do arquivo sob o mouse, como no Mac
                 let p = path_at(st.hover);
                 hide(false);
@@ -871,15 +1328,52 @@ fn list_apps(max: usize) -> Vec<String> {
     v.sort_by_key(|a| a.0.to_lowercase());
     v.into_iter().take(max).map(|x| x.1).collect()
 }
-/// os arquivos de Downloads na ordem do botão direito (Data de Adição: o mais novo primeiro, como no Mac)
-fn list(max: usize) -> Vec<String> {
-    if s().apps {
-        return list_apps(max);
+impl S {
+    fn group_apps(&mut self, paths: &mut Vec<String>, groups: Vec<(String, Vec<String>)>, order: &[String], by_name: bool) {
+        self.groups = launchpad::agrupar_apps(paths, groups, |p| p, |key, name| {
+            self.catalog.insert(key.clone(), name);
+            key
+        });
+        // O painel guarda nomes em apps_ordem, a grade clássica guarda os IDs.
+        let rank: HashMap<_, _> = order.iter().enumerate().map(|(i, k)| (k.to_ascii_lowercase(), i)).collect();
+        paths.sort_by_cached_key(|p| {
+            let key = if by_name && !self.groups.contains_key(p) { &self.catalog[p] } else { p };
+            (rank.get(&key.to_ascii_lowercase()).copied().unwrap_or(usize::MAX), self.catalog[p].to_lowercase())
+        });
     }
+}
+
+fn list(max: usize) -> Vec<String> {
+    let st = s();
+    st.groups.clear();
+    st.parent = None;
+    if st.apps {
+        let apps = launchpad::pilha_apps();
+        if apps.is_empty() {
+            return list_apps(max);
+        }
+        let mut paths: Vec<_> = apps.iter().map(|a| a.0.clone()).collect();
+        st.catalog = apps.into_iter().collect();
+        if agrupamento() {
+            st.group_apps(&mut paths, launchpad::pastas_painel(), &launchpad::ordem_pilha(), launchpad::usa_spotlight());
+        }
+        paths.truncate(max);
+        return paths;
+    }
+    if !s().folder.is_empty() {
+        let p = s().folder.clone();
+        return folder_files(&p, &order_for(&p), max, false);
+    }
+    downloads(max)
+}
+fn downloads(max: usize) -> Vec<String> {
     // modo foto: --ajuste=pilha_pasta_teste=<pasta> fotografa outra pasta (nomes longos, muitos arquivos)
     let teste = if shell::foto() { shell::setting("pilha_pasta_teste", "") } else { String::new() };
     let d = if teste.is_empty() { menubar::known_folder(&FOLDERID_Downloads) } else { teste };
     let order = shell::setting("pilha_ordem", "adicao");
+    folder_files(&d, &order, max, true)
+}
+pub(crate) fn folder_files(d: &str, order: &str, max: usize, downloads: bool) -> Vec<String> {
     struct E {
         path: String,
         name: String,
@@ -897,17 +1391,17 @@ fn list(max: usize) -> Vec<String> {
                 continue; // escondidos e do sistema
             }
             let low = name.to_lowercase();
-            if !md.is_dir() && PARCIAIS.iter().any(|x| low.ends_with(x)) {
+            if downloads && !md.is_dir() && PARCIAIS.iter().any(|x| low.ends_with(x)) {
                 continue; // ainda baixando: entra quando terminar (a pilha relê a pasta)
             }
             let ext = if md.is_dir() { String::new() } else { name.rfind('.').map(|i| name[i..].to_lowercase()).unwrap_or_default() };
             let made = md.created().unwrap_or(std::time::UNIX_EPOCH);
             let modi = md.modified().unwrap_or(std::time::UNIX_EPOCH);
-            v.push(E { path: format!("{d}\\{name}"), name, ext, made, modi });
+            v.push(E { path: e.path().to_string_lossy().into_owned(), name, ext, made, modi });
         }
     }
-    match order.as_str() {
-        "nome" => v.sort_by_key(|a| a.name.to_lowercase()),
+    match order {
+        "nome" => v.sort_by_cached_key(|a| a.name.to_lowercase()),
         "modificacao" => v.sort_by(|a, b| b.modi.cmp(&a.modi)),
         "tipo" => v.sort_by(|a, b| a.ext.cmp(&b.ext).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))),
         _ => v.sort_by(|a, b| b.made.cmp(&a.made)), // adição / criação
@@ -923,8 +1417,7 @@ fn menu_pt(anchor: POINT, hpx: i32) -> POINT {
     }
 }
 /// Lista: um menu com os nomes (como o "Lista" do Mac)
-fn show_list(anchor: POINT) {
-    let files = list(14);
+fn show_list(anchor: POINT, files: Vec<String>) {
     let mut m: Vec<MItem> = files.iter().enumerate().map(|(k, f)| MItem::new(f.rsplit('\\').next().unwrap_or(""), 5000 + k as i32)).collect();
     if m.is_empty() {
         m.push(MItem::new(tr("Nenhum item"), 0).disabled(true));
@@ -936,68 +1429,145 @@ fn show_list(anchor: POINT) {
         let _ = SetForegroundWindow(s().wnd);
     }
     let pt_ = menu_pt(anchor, ((m.len() as f32 * 22.0 + 14.0) * sc()).round() as i32);
-    let id = ctxmenu::show_items(s().wnd, pt_, &m);
+    let ids = if s().apps { 0..0 } else { 5000..5000 + files.len() as u32 };
+    let (id, dragged) = ctxmenu::show_items_with_drag(s().wnd, pt_, &m, ids);
     if id == 30 {
         open_in_finder();
     } else if id >= 5000 && ((id - 5000) as usize) < files.len() {
-        open_file(&files[(id - 5000) as usize]);
+        let path = &files[(id - 5000) as usize];
+        if dragged { drag_file(path); } else { open_file(path); }
     }
 }
-/// botão direito em Downloads (como no Mac): ordenar, como ver o conteúdo e abrir a pasta
-/// o menu da pasta Downloads no Dock; devolve 1 (Alterar Ícone…) ou 2 (Restaurar Ícone Original) para o Dock
-/// cuidar, 0 no resto
-pub fn menu(anchor: POINT) -> i32 {
-    if !ready() {
-        return 0;
+const ORDENS: [&str; 5] = ["nome", "adicao", "modificacao", "criacao", "tipo"];
+const VISTAS: [&str; 4] = ["leque", "grade", "lista", "auto"];
+fn key(p: &str, name: &str) -> String {
+    if p.is_empty() { return format!("pilha_{name}"); }
+    let h = dock_pastas::chave(p).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    format!("pilha_{name}_{h:016x}")
+}
+fn pref(p: &str, name: &str, fallback: &str) -> String {
+    shell::setting(&key(p, name), fallback)
+}
+pub fn nova_pasta(p: &str) {
+    if pref(p, "abrir", "").is_empty() {
+        shell::set_setting(&key(p, "abrir"), "1");
     }
-    let ord = shell::setting("pilha_ordem", "adicao");
-    let ver = shell::setting("pilha_ver", "auto");
-    let ex = shell::setting("pilha_exibir", "pilha");
-    let ord_k = ["nome", "adicao", "modificacao", "criacao", "tipo"];
-    let ord_n = ["Nome", "Data de Adição", "Data de Modificação", "Data de Criação", "Tipo"];
-    let ver_k = ["leque", "grade", "lista", "auto"];
-    let ver_n = ["Leque", "Grade", "Lista", "Automático"];
-    let sort_by = MItem::new(tr("Ordenar por"), 0).sub((0..5).map(|i| MItem::new(tr(ord_n[i]), 100 + i as i32).checked(ord == ord_k[i])).collect());
-    let view = MItem::new(tr("Ver conteúdo como"), 0).sub((0..4).map(|i| MItem::new(tr(ver_n[i]), 200 + i as i32).checked(ver == ver_k[i])).collect());
-    // Exibir como: Pasta (o ícone da pasta) ou Pilha (os arquivos mais novos empilhados, o padrão do Mac)
-    let show = MItem::new(tr("Exibir como"), 0).sub(vec![MItem::new(tr("Pasta"), 400).checked(ex == "pasta"), MItem::new(tr("Pilha"), 401).checked(ex != "pasta")]);
-    // Opções > Alterar Ícone… (pedido no Discord, como o do Launchpad); vale no ícone de Pasta
-    let mut opts = MItem::new(tr("Opções"), 0).sub(vec![MItem::new(tr("Alterar Ícone…"), 500)]);
-    if !crate::apps::custom_icon("Downloads", "").is_empty() {
-        opts.sub.push(MItem::new(tr("Restaurar Ícone Original"), 501));
+}
+pub fn ativa(p: &str) -> bool {
+    pref(p, "abrir", "0") == "1"
+}
+pub fn empilhada(p: &str) -> bool {
+    pref(p, "exibir", if p.is_empty() { "pilha" } else { "pasta" }) == "pilha"
+}
+pub fn order_for(p: &str) -> String {
+    pref(p, "ordem", if p.is_empty() { "adicao" } else { "nome" })
+}
+fn agrupamento() -> bool {
+    shell::setting("pilha_agrupar_launchpad", "0") == "1"
+}
+
+pub(crate) fn menu_agrupamento() -> MItem {
+    MItem::new(tr("Usar agrupamento do Launchpad"), 403).checked(agrupamento())
+}
+
+// A flexão depende do título da seção em alguns idiomas. Os demais usam o dicionário comum.
+fn rotulo(texto: &str) -> String {
+    idioma::lookup(&format!("Dock|{texto}")).map(str::to_owned).unwrap_or_else(|| tr(texto))
+}
+
+pub fn menu_pasta(p: &str, pode_editar: bool, personalizado: bool) -> Vec<MItem> {
+    let mut menu = Vec::new();
+    let mut opts = Vec::new();
+    let downloads = p.is_empty();
+    if !downloads && dock::programas(p) {
+        // Aplicativos usa a grade do Launchpad, sem a ordenação dos arquivos.
+        menu.push(MItem::new(tr("Pilha"), 402).checked(ativa(p)));
+        menu.push(menu_agrupamento());
+    } else {
+        let ord = order_for(p);
+        let ver = pref(p, "ver", "auto");
+        let ex = empilhada(p);
+        menu.push(MItem::header(tr("Ordenar por")));
+        let nomes = ["Nome", "Data de Adição", "Data de Modificação", "Data de Criação", "Tipo"];
+        for (i, nome) in nomes.iter().enumerate() {
+            menu.push(MItem::new(rotulo(nome), 100 + i as i32).checked(ord == ORDENS[i]));
+        }
+        menu.push(MItem::sep());
+        menu.push(MItem::header(rotulo("Exibir como")));
+        menu.push(MItem::new(rotulo("Pasta"), 400).checked(!ex));
+        menu.push(MItem::new(rotulo("Pilha"), 401).checked(ex));
+        menu.push(MItem::sep());
+        menu.push(MItem::header(tr("Ver conteúdo como")));
+        for (i, nome) in ["Leque", "Grade", "Lista", "Automático"].iter().enumerate() {
+            menu.push(MItem::new(rotulo(nome), 200 + i as i32).checked(ver == VISTAS[i]));
+        }
+        if !downloads {
+            opts.push(MItem::new(tr_pick("Abrir sempre no Finder", "Always Open in Finder"), 402).checked(!ativa(p)));
+        }
     }
-    let m = vec![sort_by, show, view, MItem::sep(), opts, MItem::sep(), MItem::new(tr("Abrir \u{201C}Downloads\u{201D}"), 300)];
-    ctxmenu::plain_next();
-    unsafe {
-        let _ = SetForegroundWindow(s().wnd);
+    if pode_editar {
+        opts.push(MItem::new(tr("Alterar Ícone…"), 3));
+        if personalizado {
+            opts.push(MItem::new(tr("Restaurar Ícone Original"), 4));
+        }
     }
-    let pt_ = menu_pt(anchor, (120.0 * sc()).round() as i32);
-    let id = ctxmenu::show_items(s().wnd, pt_, &m);
-    match id {
-        100..=104 => shell::set_setting("pilha_ordem", ord_k[(id - 100) as usize]),
-        200..=203 => shell::set_setting("pilha_ver", ver_k[(id - 200) as usize]),
-        300 => open_in_finder(),
-        400 | 401 => shell::set_setting("pilha_exibir", if id == 400 { "pasta" } else { "pilha" }),
-        500 => return 1,
-        501 => return 2,
-        _ => {}
+    if !downloads {
+        if !opts.is_empty() {
+            opts.push(MItem::sep());
+        }
+        opts.push(MItem::new(tr("Remover do Dock"), 2));
     }
-    0
+    if !opts.is_empty() {
+        menu.push(MItem::sep());
+        menu.push(MItem::new(tr("Opções"), 0).sub(opts));
+    }
+    menu.push(MItem::sep());
+    let abrir = if downloads {
+        rotulo("Abrir “Downloads”")
+    } else {
+        let nome = dock::folder_name(p);
+        match idioma::lookup("Dock|Abrir “%s”") {
+            Some(fmt) => fmt.replace("%s", &nome),
+            None => format!("{} “{}”", tr("Abrir"), nome),
+        }
+    };
+    menu.push(MItem::new(abrir, 1));
+    menu
+}
+pub fn opcao_pasta(p: &str, id: i32) -> bool {
+    let (name, value) = match id {
+        100..=104 => ("ordem", ORDENS[(id - 100) as usize]),
+        200..=203 => ("ver", VISTAS[(id - 200) as usize]),
+        400 | 401 => ("exibir", if id == 400 { "pasta" } else { "pilha" }),
+        402 => ("abrir", if ativa(p) { "0" } else { "1" }),
+        403 if p.is_empty() || dock::programas(p) => {
+            let on = !agrupamento();
+            shell::set_setting("pilha_agrupar_launchpad", if on { "1" } else { "0" });
+            if on && !p.is_empty() && !ativa(p) {
+                shell::set_setting(&key(p, "abrir"), "1");
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    shell::set_setting(&key(p, name), value);
+    if !p.is_empty() && (200..=203).contains(&id) && !ativa(p) {
+        shell::set_setting(&key(p, "abrir"), "1");
+    }
+    true
 }
 /// os primeiros arquivos de Downloads na ordem escolhida (a pilha no Dock)
 pub fn recentes(max: usize) -> Vec<String> {
-    let st = s();
-    let a = st.apps;
-    st.apps = false;
-    let v = list(max);
-    st.apps = a;
-    v
+    downloads(max)
 }
 pub fn show(anchor: POINT) {
-    show_stack(anchor, false);
+    show_stack(anchor, false, "");
 }
 pub fn show_apps(anchor: POINT) {
-    show_stack(anchor, true);
+    show_stack(anchor, true, "");
+}
+pub fn show_folder(anchor: POINT, path: &str) {
+    show_stack(anchor, dock::programas(path), path);
 }
 pub fn is_open() -> bool {
     s().open && !s().closing
@@ -1009,8 +1579,15 @@ fn load_files(files: &[String], px: i32, manter: bool) {
     let apps_icons = st.apps;
     let leo = liquid::leopard();
     let version = comum::abrircom::versao();
-    let chave = move |p: &str| format!("{p}|{px}|{version:?}|{}{}", leo as u8, apps_icons as u8);
-    let mut falta: Vec<(usize, String)> = Vec::new();
+    let theme = (leo as u8, liquid::golden() as u8, liquid::on() as u8);
+    let chave = move |p: &str| format!("{p}|{px}|{version:?}|{theme:?}|{}", apps_icons as u8);
+    let mut falta: Vec<(usize, String, bool)> = Vec::new();
+    let folder = if files.iter().any(|p| st.groups.contains_key(p)) {
+        dock::pack_image("folder default").map(|mut img| {
+            ui::downscale(&mut img, px.max(1) as u32);
+            img
+        })
+    } else { None };
     {
         let mut v = FILES.lock().unwrap();
         // a pasta mudou com a pilha aberta: os ícones que já estavam desenhados continuam (sem piscar)
@@ -1020,6 +1597,16 @@ fn load_files(files: &[String], px: i32, manter: bool) {
             velhos.clear();
         }
         for (i, p) in files.iter().take(st.maxn).enumerate() {
+            if let Some(members) = st.groups.get(p) {
+                let preview = members.iter().filter_map(|id| launchpad::pilha_icone(id)).take(4)
+                    .map(|img| File { img: Some(img), ..Default::default() }).collect();
+                v.push(File { path: p.clone(), name: st.catalog[p].clone(), img: folder.as_ref().map(copia), dir: true, preview, ..Default::default() });
+                continue;
+            }
+            if let Some(name) = st.catalog.get(p) {
+                v.push(File { path: p.clone(), name: name.clone(), img: launchpad::pilha_icone(p), ..Default::default() });
+                continue;
+            }
             let mut name = p.rsplit('\\').next().unwrap_or("").to_string();
             if st.apps && name.to_lowercase().ends_with(".lnk") {
                 name.truncate(name.len() - 4); // Aplicativos: sem o ".lnk"
@@ -1035,7 +1622,7 @@ fn load_files(files: &[String], px: i32, manter: bool) {
                         None => f.img = Some(img),
                     }
                 }
-                None => falta.push((i, p.clone())),
+                None => falta.push((i, p.clone(), dir)),
             }
             v.push(f);
         }
@@ -1045,10 +1632,10 @@ fn load_files(files: &[String], px: i32, manter: bool) {
         return;
     }
     let job = move || {
-        for (i, p) in falta.iter() {
+        for (i, p, dir) in falta.iter() {
             let (i, p) = (*i, p);
-            let mut img = None;
-            if apps_icons {
+            let mut img = if *dir { dock::pack_image(dock::folder_icon(p)) } else { None };
+            if img.is_none() && apps_icons {
                 // Aplicativos: o ícone do tema quando o pacote conhece o app
                 let nm = p.rsplit('\\').next().unwrap_or("");
                 let nm = &nm[..nm.len().saturating_sub(4)];
@@ -1064,12 +1651,14 @@ fn load_files(files: &[String], px: i32, manter: bool) {
                     img = Some(icon);
                 }
             }
-            if !apps_icons && leo && app.is_empty() {
-                // Leopard: pasta azul ou documento do Aqua sem app associado.
-                let nm = if std::path::Path::new(p).is_dir() { "folder default" } else { comum::leopard::doc_icon(p) };
+            if !apps_icons && leo && !*dir && app.is_empty() {
+                let nm = comum::leopard::doc_icon(p);
                 if !nm.is_empty() {
                     img = ui::load_png(&ui::pack_icon(nm)).or(img);
                 }
+            }
+            if let Some(icon) = img.as_mut().filter(|_| *dir) {
+                ui::downscale(icon, px.max(1) as u32);
             }
             let Some(img) = img else { continue };
             cache_put(chave(p), p, &img, &app);
@@ -1101,12 +1690,12 @@ fn load_files(files: &[String], px: i32, manter: bool) {
         });
     }
 }
-fn show_stack(anchor: POINT, apps_: bool) {
+fn show_stack(anchor: POINT, apps_: bool, folder: &str) {
     let st = s();
-    log!("pilha: abrir {} (aberta={} fechando={})", if apps_ { "Aplicativos" } else { "Downloads" }, st.open as i32, st.closing as i32);
+    log!("pilha: abrir {} (aberta={} fechando={})", if apps_ { "Aplicativos" } else if folder.is_empty() { "Downloads" } else { folder }, st.open as i32, st.closing as i32);
     let agora = anim::now();
     if st.open && !st.closing {
-        let same = st.apps == apps_;
+        let same = st.apps == apps_ && st.folder == folder;
         if same && agora - st.open_at < 350.0 {
             // o segundo clique de um duplo clique no ícone: antes fechava o leque logo depois de abrir
             log!("pilha: clique duplo no ícone; continua aberta");
@@ -1118,7 +1707,7 @@ fn show_stack(anchor: POINT, apps_: bool) {
         }
         hide_now();
     }
-    if st.closing && st.apps == apps_ && agora - st.close_at < 500.0 {
+    if st.closing && st.apps == apps_ && st.folder == folder && agora - st.close_at < 500.0 {
         // o clique no ícone já fechou a pilha ao apertar (a janela perdeu o foco): soltar não pode abrir de novo,
         // senão ela some e volta (o log mostrava "aberta=1 fechando=1" e a pilha reaparecendo)
         if st.close_at - st.open_at < 350.0 {
@@ -1139,15 +1728,37 @@ fn show_stack(anchor: POINT, apps_: bool) {
         return;
     }
     st.apps = apps_;
-    st.maxn = if apps_ { 42 } else { 18 };
-    let ver = if apps_ { "grade".to_string() } else { shell::setting("pilha_ver", "auto") }; // Aplicativos: sempre a Grade
+    st.leitura = None;
+    st.lista_aguardando = None;
+    st.folder = folder.to_owned();
+    st.catalog.clear();
+    st.pages.clear();
+    st.page = 0;
+    st.wheel = 0;
+    let work = area(anchor);
+    let height = (work.bottom - work.top) as f32 / sc() - HEAD - FOOT - ARROW - 16.0;
+    let rows = ((height / CELL_H) as usize).clamp(1, if apps_ { 7 } else { 3 });
+    st.maxn = COLS * rows;
+    let ver = if apps_ { "grade".into() } else if folder.is_empty() { shell::setting("pilha_ver", "auto") }
+        else { pref(folder, "ver", "auto") };
     if ver == "lista" {
-        show_list(anchor);
+        if folder.is_empty() {
+            show_list(anchor, list(14));
+        } else {
+            st.lista_aguardando = Some((anchor, unsafe { GetForegroundWindow() }));
+            ler_em_fundo(14);
+        }
         return;
     }
     st.fan = ver != "grade" && dock::posicao() == 0; // Automático: o Leque; Dock do lado: a Grade (no Mac também)
     st.pedidos = if st.fan { fan_cabe(anchor) } else { st.maxn };
-    let files = list(st.pedidos);
+    let max = if st.fan { st.pedidos } else { usize::MAX };
+    let files = if apps_ || folder.is_empty() {
+        page_files(list(max))
+    } else {
+        ler_em_fundo(max);
+        Vec::new()
+    };
     unsafe {
         // quem estava na frente (não o Shell): volta para ela ao fechar sem abrir nada
         let fg = GetForegroundWindow();
@@ -1159,7 +1770,7 @@ fn show_stack(anchor: POINT, apps_: bool) {
     }
     let k = sc();
     load_files(&files, (ICON * k).round() as i32, false);
-    st.sig = assinaturas(&files);
+    st.sig = if apps_ { Vec::new() } else { assinaturas(&files) };
     st.anchor = anchor;
     place(anchor);
     let (wpx, hpx) = (((if st.fan { fan_w() } else { pw() }) * k).round() as i32, ((if st.fan { fan_h() } else { ph() }) * k).round() as i32);
@@ -1192,7 +1803,7 @@ fn show_stack(anchor: POINT, apps_: bool) {
 /// janela que não é nossa veio para a frente depois de abrir. Os primeiros 300 ms não contam (o próprio clique de abrir)
 fn fora_fecha() -> bool {
     let st = s();
-    if !st.open || st.closing || anim::now() - st.open_at < 300.0 {
+    if !st.open || st.closing || st.press.is_some() || anim::now() - st.open_at < 300.0 {
         return false;
     }
     unsafe {
@@ -1263,14 +1874,41 @@ fn fan_cabe(anchor: POINT) -> usize {
 }
 /// a pasta mudou com a pilha aberta (download terminou, arquivo apagado ou trocado): relê e redesenha sem animar
 /// de novo; os ícones que não mudaram continuam
+// Cada abertura tem seu próprio receptor. A resposta de uma pasta lenta
+// nunca substitui o conteúdo da pasta para a qual a pessoa já mudou.
+fn ler_em_fundo(max: usize) {
+    let st = s();
+    if st.leitura.is_some() { return; }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = st.folder.clone();
+    let order = order_for(&p);
+    let wnd = st.wnd.0 as isize;
+    st.leitura = Some(rx);
+    std::thread::spawn(move || {
+        if tx.send(folder_files(&p, &order, max, false)).is_ok() {
+            unsafe { let _ = PostMessageW(HWND(wnd as *mut _), WM_PL_PASTA, WPARAM(0), LPARAM(0)); }
+        }
+    });
+}
 fn rele_pasta() {
     let st = s();
-    if !st.open || st.closing || st.apps {
+    if !st.open || st.closing || st.apps || st.press.is_some() {
         return;
     }
-    let files = list(st.pedidos);
+    let max = if st.fan { st.pedidos } else { usize::MAX };
+    if st.folder.is_empty() {
+        atualiza_pasta(list(max));
+    } else {
+        ler_em_fundo(max);
+    }
+}
+fn atualiza_pasta(files: Vec<String>) {
+    let st = s();
+    if st.press.is_some() { return; }
+    let pages = total_pages();
+    let files = page_files(files);
     let sig = assinaturas(&files);
-    if sig == st.sig {
+    if sig == st.sig && pages == total_pages() {
         return;
     }
     log!("pilha: a pasta mudou com a pilha aberta ({} -> {} itens); relendo", st.sig.len(), sig.len());
@@ -1327,6 +1965,10 @@ pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {
     let st = s();
     st.foto = true;
     st.apps = modo == "apps";
+    st.folder = shell::setting("pilha_pasta_fixa", "");
+    st.pages.clear();
+    st.catalog.clear();
+    st.page = 0;
     st.maxn = if st.apps { 42 } else { 18 };
     st.fan = modo != "grade" && !st.apps;
     let k = ui::foto_scale();
@@ -1334,7 +1976,11 @@ pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {
     // o ícone de Downloads fica perto da ponta direita do Dock, antes da Lixeira
     let anchor = POINT { x: (tela_w * 0.86 * k) as i32, y: ((tela_h - 78.0) * k) as i32 };
     st.pedidos = if st.fan { FAN_MAX } else { st.maxn };
-    let files = list(st.pedidos);
+    let mut files = page_files(list(if st.fan { st.pedidos } else { usize::MAX }));
+    let group = shell::setting("pilha_grupo_foto", "");
+    if !group.is_empty() && st.enter_group(&launchpad::chave_pasta(&group)) {
+        files = visible_page(&st.pages, st.page, st.maxn);
+    }
     st.hover = shell::setting("pilha_hover_foto", "").parse().unwrap_or(H_NONE);
     load_files(&files, (ICON * k).round() as i32, false);
     // --ajuste=pilha_foto_x=0.97: o ícone perto da borda direita da tela (o arco fecha para caber)

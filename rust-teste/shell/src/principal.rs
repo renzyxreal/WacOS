@@ -2685,7 +2685,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
     }
     if m == reg_msg("ShellDockPastas") {
         // o Finder fixou pastas no Dock (issue #469): relê o dock-pastas.txt
-        dock::reload_settings();
+        dock::pastas_mudaram();
         log!("dock: pastas fixadas pelo Finder");
         return LRESULT(0);
     }

@@ -287,7 +287,7 @@ fn decode_raw(c: &Cand) -> Option<ui::Img> {
 }
 
 /// PNG e JPEG 2000 pelo WIC (o JPEG 2000 só abre se houver um codec instalado; senão vale a próxima imagem)
-fn decode_wic(b: &[u8]) -> Option<ui::Img> {
+pub(crate) fn decode_wic(b: &[u8]) -> Option<ui::Img> {
     unsafe {
         let st = SHCreateMemStream(Some(b))?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
