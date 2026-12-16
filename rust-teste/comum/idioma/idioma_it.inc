@@ -326,6 +326,7 @@
 { L"Adicionar", L"Aggiungi" },
 { L"O nome ", L"Il nome " },
 { L" já está sendo usado. Escolha outro nome.", L" è già in uso. Scegli un altro nome." },
+{ L"Expandir pastas na lista", L"Espandi cartelle in elenco" },
 { L"Lembrar a visão de cada pasta", L"Ricorda la vista di ogni cartella" },
 { L"Lembrar a visão de cada pasta no Finder", L"Ricorda la vista di ogni cartella nel Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Icone, elenco, colonne o galleria, per cartella. Le cartelle senza scelta si aprono nella vista predefinita." },

@@ -2304,6 +2304,7 @@
 { L"Adicionar", L"Pridať" },
 { L"O nome ", L"Názov " },
 { L" já está sendo usado. Escolha outro nome.", L" je už obsadený. Zvoľte iný." },
+{ L"Expandir pastas na lista", L"Rozbaliť priečinky v zozname" },
 { L"Lembrar a visão de cada pasta", L"Pamätať si zobrazenie každého priečinka" },
 { L"Lembrar a visão de cada pasta no Finder", L"Pamätať si vo Finderi zobrazenie každého priečinka" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Ikony, zoznam, stĺpce alebo galéria pre každý priečinok. Priečinky bez voľby sa otvoria v predvolenom zobrazení." },

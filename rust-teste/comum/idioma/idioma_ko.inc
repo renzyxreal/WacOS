@@ -326,6 +326,7 @@
 { L"Adicionar", L"추가" },
 { L"O nome ", L"이름 " },
 { L" já está sendo usado. Escolha outro nome.", L" 이름은 이미 사용 중입니다. 다른 이름을 선택하십시오." },
+{ L"Expandir pastas na lista", L"목록에서 폴더 펼치기" },
 { L"Lembrar a visão de cada pasta", L"폴더마다 보기 방식 기억" },
 { L"Lembrar a visão de cada pasta no Finder", L"Finder에서 폴더마다 보기 방식 기억" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"폴더마다 아이콘, 목록, 열 또는 갤러리. 선택하지 않은 폴더는 기본 보기로 열립니다." },

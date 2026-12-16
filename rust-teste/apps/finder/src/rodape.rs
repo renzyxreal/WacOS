@@ -86,7 +86,8 @@ pub unsafe fn draw_rename_field(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1
         let tf = s().f.rename.clone();
         let caret = s().caret_on;
         let mut f = std::mem::take(&mut s().rename);
-        f.draw(rt, app2d::dw(), &tf, rf(r.left + 4.0, r.top, r.right - 4.0, r.bottom), &txt, &sel, &txt, caret, true);
+        let center = s().view != View::List;
+        f.draw(rt, app2d::dw(), &tf, rf(r.left + 4.0, r.top, r.right - 4.0, r.bottom), &txt, &sel, &txt, caret, center);
         s().rename = f;
     }
 }

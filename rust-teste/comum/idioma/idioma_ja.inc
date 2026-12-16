@@ -326,6 +326,7 @@
 { L"Adicionar", L"追加" },
 { L"O nome ", L"名前 " },
 { L" já está sendo usado. Escolha outro nome.", L" はすでに使用されています。別の名前を選択してください。" },
+{ L"Expandir pastas na lista", L"リストでフォルダを展開" },
 { L"Lembrar a visão de cada pasta", L"フォルダごとに表示を記憶" },
 { L"Lembrar a visão de cada pasta no Finder", L"Finderでフォルダごとに表示を記憶" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"アイコン、リスト、カラム、ギャラリーをフォルダごとに。選択していないフォルダはデフォルトの表示で開きます。" },

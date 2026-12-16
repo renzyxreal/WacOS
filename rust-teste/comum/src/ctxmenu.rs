@@ -506,7 +506,7 @@ unsafe fn pidl(p: &str) -> Option<*mut ITEMIDLIST> {
     SHParseDisplayName(pc(&w_), None, &mut id, 0, None).ok()?;
     Some(id)
 }
-/// objeto de interface do shell para vários itens da mesma pasta (IDataObject para arrastar, IDropTarget para soltar...)
+/// Objeto do shell para uma seleção (IDataObject para arrastar, IDropTarget para soltar...).
 pub fn get_ui_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
     if paths.is_empty() {
         return Err(E_INVALIDARG.into());
@@ -520,7 +520,15 @@ pub fn get_ui_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
                 None => break,
             }
         }
-        if abs.len() == paths.len() {
+        // Na lista do Finder a seleção pode atravessar várias pastas. O último ID
+        // só vale dentro do seu pai. Usar o do primeiro item para todos pode
+        // atingir um homônimo na pasta errada.
+        let parent_path = std::path::Path::new(&paths[0]).parent();
+        let mixed = paths.iter().skip(1).any(|p| std::path::Path::new(p).parent() != parent_path);
+        if abs.len() == paths.len() && mixed {
+            let ids: Vec<_> = abs.iter().map(|p| *p as *const ITEMIDLIST).collect();
+            res = SHGetDesktopFolder().and_then(|desktop| desktop.GetUIObjectOf(owner, &ids, None));
+        } else if abs.len() == paths.len() {
             let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
             if let Ok(parent) = SHBindToParent::<IShellFolder>(abs[0], Some(&mut child as *mut _ as *mut *mut ITEMIDLIST)) {
                 let kids: Vec<*const ITEMIDLIST> = abs.iter().map(|a| ILFindLastID(*a) as *const ITEMIDLIST).collect();
@@ -2501,7 +2509,7 @@ unsafe fn invoke_cmd(owner: HWND, cm: &IContextMenu, cmd: u32, p: POINT, folder:
         Err(e) => e.code(),
     }
 }
-/// Menu dos itens `paths` (todos da mesma pasta) ou, com `paths` vazio, do fundo de `folder`, no visual do macOS
+/// Menu dos itens `paths` ou, com `paths` vazio, do fundo de `folder`, no visual do macOS
 /// (as extensões do Windows reorganizadas em até 3 grupos). full = todas as opções na ordem do Windows (Shift).
 pub fn show(owner: HWND, p: POINT, folder: &str, paths: &[String], full: bool) -> Resultado {
     let mut res = Resultado::default();

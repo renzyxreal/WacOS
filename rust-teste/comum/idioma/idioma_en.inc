@@ -525,6 +525,7 @@
 { L"Adicionar", L"Add" },
 { L"O nome ", L"The name " },
 { L" já está sendo usado. Escolha outro nome.", L" is already taken. Please choose a different name." },
+{ L"Expandir pastas na lista", L"Expand folders in list view" },
 { L"Lembrar a visão de cada pasta", L"Remember the view of each folder" },
 { L"Lembrar a visão de cada pasta no Finder", L"Remember the view of each folder in Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Icons, list, columns or gallery, per folder. Folders without a choice open in the default view." },

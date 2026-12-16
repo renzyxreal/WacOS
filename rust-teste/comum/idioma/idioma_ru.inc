@@ -326,6 +326,7 @@
 { L"Adicionar", L"Добавить" },
 { L"O nome ", L"Имя " },
 { L" já está sendo usado. Escolha outro nome.", L" уже используется. Выберите другое имя." },
+{ L"Expandir pastas na lista", L"Раскрывать папки в списке" },
 { L"Lembrar a visão de cada pasta", L"Запоминать вид каждой папки" },
 { L"Lembrar a visão de cada pasta no Finder", L"Запоминать вид каждой папки в Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Значки, список, колонки или галерея — для каждой папки. Папки без выбора открываются в виде по умолчанию." },

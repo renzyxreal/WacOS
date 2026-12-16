@@ -326,6 +326,7 @@
 { L"Adicionar", L"Ajouter" },
 { L"O nome ", L"Le nom " },
 { L" já está sendo usado. Escolha outro nome.", L" est déjà utilisé. Choisissez un autre nom." },
+{ L"Expandir pastas na lista", L"Déplier les dossiers dans la liste" },
 { L"Lembrar a visão de cada pasta", L"Mémoriser la présentation de chaque dossier" },
 { L"Lembrar a visão de cada pasta no Finder", L"Mémoriser la présentation de chaque dossier dans le Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Icônes, liste, colonnes ou galerie, par dossier. Les dossiers sans choix s'ouvrent dans la présentation par défaut." },

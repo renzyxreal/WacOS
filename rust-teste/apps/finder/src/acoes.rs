@@ -34,7 +34,7 @@ fn ext_lower(p: &str) -> String {
     std::path::Path::new(p).extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
 pub fn run_verb(verb: &str) {
-    let mut paths = selected_paths();
+    let mut paths = if matches!(verb, "copy" | "cut" | "delete") { operation_paths() } else { selected_paths() };
     if paths.is_empty() {
         return;
     }
@@ -42,7 +42,7 @@ pub fn run_verb(verb: &str) {
         trash_clipboard(&paths, verb == "cut");
         return;
     }
-    let folder = if s().folder.is_empty() { parent(&paths[0]) } else { s().folder.clone() };
+    let folder = parent(&paths[0]);
     if s().folder.is_empty() {
         paths = same_folder_as(&paths);
     }
@@ -112,7 +112,7 @@ pub fn set_tag(paths: &[String], t: i32, on: bool) {
             fails += 1;
             continue;
         }
-        for e in s().items.iter_mut().chain(s().all.iter_mut()) {
+        for e in s().items.iter_mut().chain(s().all.iter_mut()).chain(s().tree.children_mut()) {
             if same_path(&e.path, p) {
                 e.tags = m;
             }
@@ -355,8 +355,8 @@ pub fn on_zip_done(code: usize, z: String) {
         flash(&tr("Não foi possível comprimir"));
         return;
     }
-    if same_path(&parent(&z), &s().folder) {
-        s().select_after_reload = file_name(&z);
+    if same_path(&parent(&z), &s().folder) || s().tree.branches.contains_key(&parent(&z)) {
+        s().select_after_reload = z;
         reload();
     }
 }
@@ -381,7 +381,7 @@ fn duplicate_items(paths: &[String]) {
         }
         let _ = op.PerformOperations();
         if paths.len() == 1 {
-            s().select_after_reload = last;
+            s().select_after_reload = join(&parent(&paths[0]), &last);
         }
     }
     reload();
@@ -405,7 +405,7 @@ fn make_alias(paths: &[String]) {
         }
     }
     if paths.len() == 1 {
-        s().select_after_reload = last;
+        s().select_after_reload = join(&parent(&paths[0]), &last);
     }
     reload();
 }
@@ -793,7 +793,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
                 Ok(c) => {
                     // já com o nome em edição, como o Nova Pasta
                     s().search.set_text("", false);
-                    s().select_after_reload = file_name(&c);
+                    s().select_after_reload = c;
                     s().rename_after_reload = true;
                     reload();
                 }
@@ -930,6 +930,8 @@ pub fn show_context_menu(mut screen: POINT, keyboard: bool, keep_point: bool) {
         }
         folder = parent(&paths[0]);
         paths = same_folder_as(&paths);
+    } else if !paths.is_empty() && crate::arvore::active() {
+        folder = parent(&paths[0]);
     }
     crate::render_now();
     let shift = unsafe { GetKeyState(0x10) } < 0;
@@ -1099,8 +1101,7 @@ pub fn path_seg_menu(path: &str, screen: POINT) {
         1 if !same_path(path, &s().folder) => navigate(path, true, "", false),
         2 => new_tab(path),
         3 => {
-            s().select_after_reload = file_name(path);
-            navigate(&up, true, "", false);
+            navigate(&up, true, &file_name(path), false);
         }
         4 => get_info(vec![path.to_string()]),
         5 => copy_pathnames(&[path.to_string()]),

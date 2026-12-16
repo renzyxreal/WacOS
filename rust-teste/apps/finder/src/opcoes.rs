@@ -6,6 +6,7 @@ use comum::ctxmenu::Item;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
+#[cfg(not(test))]
 use comum::windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -32,6 +33,7 @@ pub const OPT_COLS_ICONS: i32 = 14;
 pub const OPT_COLS_PREVIEW: i32 = 15;
 pub const OPT_DEFAULT_VIEW: i32 = 16;
 pub const OPT_PER_FOLDER: i32 = 17;
+pub const OPT_LIST_TREE: i32 = 18;
 
 // ---- visão lembrada por pasta (pedido no Discord, 04/12). Ajuste finder_vista_por_pasta, desligado por padrão
 // (funcionalidade nova). Ligado: a visão escolhida numa pasta fica em %APPDATA%\Arquivos\vistas-pastas.txt
@@ -82,7 +84,10 @@ pub fn apply_folder_view() {
     set_view_ex(v, false);
 }
 
-fn options_file() -> std::path::PathBuf {
+pub(crate) fn options_file() -> std::path::PathBuf {
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join(format!("wacos-finder-test-{}", std::process::id()));
+    #[cfg(not(test))]
     let dir = std::path::PathBuf::from(known_folder(&FOLDERID_RoamingAppData)).join("Arquivos");
     let _ = std::fs::create_dir_all(&dir);
     dir.join("opcoes.txt")
@@ -152,6 +157,7 @@ pub fn save_options() {
         format!("textoLista={}", s.row_text_size),
         format!("previa={}", b(s.show_thumbs)),
         format!("listaGrande={}", b(s.list_large)),
+        format!("listaArvore={}", b(s.list_tree)),
         format!("colTamanho={}", b(s.col_size)),
         format!("colTipo={}", b(s.col_kind)),
         format!("colData={}", b(s.col_date)),
@@ -250,6 +256,7 @@ pub fn load_options() {
                 s.side_width_set = true
             }
             "listaGrande" => s.list_large = v != 0.0,
+            "listaArvore" => s.list_tree = v != 0.0,
             "colTamanho" => s.col_size = v != 0.0,
             "colTipo" => s.col_kind = v != 0.0,
             "colData" => s.col_date = v != 0.0,
@@ -310,16 +317,8 @@ pub fn set_icon_size_from_slider(x: f32) {
 /// reordena depois de trocar coluna, sentido ou grupo, mantendo a seleção
 pub fn resort() {
     note_group_choice();
-    sort_items();
-    s().rows_dirty = true;
-    s().focus = -1;
-    s().anchor = -1;
-    if let Some(i) = s().items.iter().position(|e| e.sel) {
-        s().focus = i as i32;
-        s().anchor = i as i32;
-    }
-    s().scroll = s().scroll.min(max_scroll());
-    s().scroll_target = s().scroll;
+    crate::arvore::resort();
+    apply_filter();
     crate::invalidate();
     save_options();
 }
@@ -351,6 +350,7 @@ fn set_view_ex(mut v: View, pessoa: bool) {
     if s().rename_idx >= 0 {
         crate::vistas::end_rename(true);
     }
+    let was_list = s().view == View::List;
     s().view = v;
     if !pessoa {
         // visão da pasta: não mexe na padrão
@@ -363,6 +363,9 @@ fn set_view_ex(mut v: View, pessoa: bool) {
     s().rows_dirty = true;
     s().col_trail.clear(); // as colunas começam na pasta aberta
     s().child_path.clear();
+    if pessoa && (was_list || v == View::List) {
+        apply_filter();
+    }
     if v == View::Gallery && s().focus < 0 && !s().items.is_empty() {
         select_only(0); // a galeria sempre mostra um item
     }
@@ -387,11 +390,12 @@ pub unsafe fn draw_view_options(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1
     rows += per_folder as i32; // "Lembrar a visão de cada pasta"
     rows += match s().view {
         View::Icons => 2,
-        View::List => 7,
+        View::List => 7 + per_folder as i32,
         View::Columns => 2,
         View::Gallery => 1,
     };
-    let row_h = 30.0;
+    let available = client_dip().1 - s().lay.toolbar_h - 80.0;
+    let row_h = (available / rows as f32).clamp(22.0, 30.0);
     let h = 14.0 + rows as f32 * row_h + 46.0;
     let r = panel(h);
     s().opt_ctls.clear();
@@ -491,6 +495,9 @@ pub unsafe fn draw_view_options(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1
             radio(OPT_LIST_SMALL, &tr("Pequenos"), !s().list_large, 70.0, y, &mut ctls);
             radio(OPT_LIST_LARGE, &tr("Grandes"), s().list_large, 165.0, y, &mut ctls);
             y += row_h;
+            if !s().pick.on {
+                checkbox(OPT_LIST_TREE, &tr("Expandir pastas na lista"), s().list_tree, 0.0, &mut y, &mut ctls);
+            }
             label(&tr("Mostrar colunas:"), 0.0, y);
             y += row_h;
             checkbox(OPT_COL_SIZE, &tr("Tamanho"), s().col_size, 12.0, &mut y, &mut ctls);
@@ -584,6 +591,10 @@ pub fn view_opts_click(p: Ponto) -> bool {
         OPT_THUMBS => s().show_thumbs = !s().show_thumbs,
         OPT_LIST_SMALL => s().list_large = false,
         OPT_LIST_LARGE => s().list_large = true,
+        OPT_LIST_TREE => {
+            s().list_tree = !s().list_tree;
+            apply_filter();
+        }
         OPT_COL_SIZE => s().col_size = !s().col_size,
         OPT_COL_KIND => s().col_kind = !s().col_kind,
         OPT_COL_DATE => s().col_date = !s().col_date,

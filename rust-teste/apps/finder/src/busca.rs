@@ -107,6 +107,7 @@ pub fn enter_search() {
         crate::vistas::end_rename(true);
     }
     s().search_home = s().folder.clone();
+    s().tree = Default::default();
     s().searching = true;
     s().folder.clear();
     s().col_trail.clear();

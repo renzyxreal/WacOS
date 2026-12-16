@@ -324,6 +324,7 @@
 { L"Adicionar", L"Ekle" },
 { L"O nome ", L"" },
 { L" já está sendo usado. Escolha outro nome.", L" adı zaten kullanılıyor. Lütfen başka bir ad seçin." },
+{ L"Expandir pastas na lista", L"Listede klasörleri genişlet" },
 { L"Lembrar a visão de cada pasta", L"Her klasörün görünümünü hatırla" },
 { L"Lembrar a visão de cada pasta no Finder", L"Finder'da her klasörün görünümünü hatırla" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Klasör başına simgeler, liste, sütunlar veya galeri. Seçim yapılmamış klasörler varsayılan görünümde açılır." },

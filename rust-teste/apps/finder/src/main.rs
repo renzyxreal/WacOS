@@ -19,6 +19,7 @@
 
 use comum::abrircom; // Escolha compartilhada com as pilhas do Dock (issue #478)
 mod acoes;
+mod arvore;
 mod base;
 mod busca;
 mod conflito; // GitLab #6: o alerta de nome repetido do Finder
@@ -93,6 +94,7 @@ pub const T_TAHOE: usize = 10;
 pub const T_DRIVES: usize = 11;
 pub const T_FRENTE: usize = 12;
 pub const T_ZIP: usize = 13; // redesenha o progresso do Comprimir/Expandir
+const T_TREE: usize = 14;
 pub const WM_APP_THUMB: u32 = WM_APP + 1;
 pub const WM_APP_CHANGE: u32 = WM_APP + 2;
 pub const WM_APP_SEARCH: u32 = WM_APP + 3;
@@ -1004,6 +1006,9 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
         opcoes::set_view(opcoes::view_from((vk as u8 - b'1') as i32));
         return true;
     }
+    if !ctrl && !alt && !shift && (v == VK_LEFT || v == VK_RIGHT) && arvore::arrow_key(v == VK_RIGHT) {
+        return true;
+    }
     if s().view == View::Columns && !ctrl && !alt && (v == VK_LEFT || v == VK_RIGHT) {
         // ← volta uma coluna; → entra na pasta
         if v == VK_LEFT {
@@ -1233,6 +1238,9 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     if !s_pronto() {
         return DefWindowProcW(h, m, w, l);
     }
+    if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_KEYDOWN | WM_SYSKEYDOWN | WM_MOUSEWHEEL) {
+        s().tree.restoring_tab = false;
+    }
     match m {
         WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => {
             if let Some(r) = shellmenu::forward_owner_msg(m, w, l) {
@@ -1438,6 +1446,9 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 return LRESULT(0);
             }
             let i = hit_item(p);
+            if arvore::hit(i, p) {
+                return LRESULT(0); // o primeiro clique já mudou a seta
+            }
             // PR #481 (Jop3r): o 2º Shift+clique rápido chega como duplo clique; é outro Shift+clique, não abrir
             if w.0 & (MK_SHIFT.0 | MK_CONTROL.0) as usize == MK_SHIFT.0 as usize && hit_item_ex(p, true) >= 0 {
                 return SendMessageW(h, WM_LBUTTONDOWN, w, l);
@@ -1649,6 +1660,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             return LRESULT(0);
         }
         WM_DESTROY => {
+            s().tree.branches.clear();
             if let Some(sh) = SOMBRA.get().as_mut() {
                 sh.destroy();
             }
@@ -1666,7 +1678,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 }
 fn apply_tags(r: &[(String, u32)]) {
     let m: std::collections::HashMap<&str, u32> = r.iter().map(|(p, t)| (p.as_str(), *t)).collect();
-    for e in s().all.iter_mut().chain(s().items.iter_mut()).chain(s().child_items.iter_mut()) {
+    for e in s().all.iter_mut().chain(s().items.iter_mut()).chain(s().child_items.iter_mut()).chain(s().tree.children_mut()) {
         if let Some(t) = m.get(e.path.as_str()) {
             e.tags = *t;
         }
@@ -2004,6 +2016,10 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
     }
     let _ = KillTimer(h, T_SLOWRENAME);
     if i >= 0 {
+        if arvore::hit(i, p) {
+            arvore::toggle(i as usize);
+            return;
+        }
         if shift {
             extend_click_selection(i);
             s().drag = Drag::None;
@@ -2245,6 +2261,9 @@ unsafe fn on_timer(h: HWND, id: usize) {
                 s().dark = is_dark_mode();
                 s().pack_bmps.clear();
                 apply_window_theme();
+                if s().view == View::List || !s().tree.branches.is_empty() {
+                    apply_filter();
+                }
                 lateral::build_sidebar();
                 invalidate();
             }
@@ -2273,7 +2292,11 @@ unsafe fn on_timer(h: HWND, id: usize) {
             }
             update_band(p);
         }
+        T_TREE => arvore::tick(),
         T_RELOAD => {
+            if s().drag != Drag::None || !s().drag_paths.is_empty() {
+                return; // os índices ainda pertencem à seleção sendo arrastada
+            }
             let _ = KillTimer(h, T_RELOAD);
             reload();
         }

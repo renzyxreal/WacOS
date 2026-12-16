@@ -82,7 +82,7 @@ pub fn drop_spot_at(px: POINT) -> DropSpot {
         if !inr(&seg.rect, p) {
             continue;
         }
-        if s().own_drag && crate::base::same_path(&seg.path, &s().folder) {
+        if crate::base::same_path(&seg.path, &s().folder) && !can_drop_in_root() {
             return d; // na própria pasta de origem não faz nada
         }
         d.kind = SpotKind::Folder;
@@ -95,8 +95,9 @@ pub fn drop_spot_at(px: POINT) -> DropSpot {
     }
     let i = hit_item(p);
     if i >= 0 && s().items[i as usize].dir {
-        if s().own_drag && s().items[i as usize].sel {
-            return d; // pasta sobre ela mesma
+        let target = std::path::Path::new(&s().items[i as usize].path);
+        if s().drag_paths.iter().any(|path| target.starts_with(path)) {
+            return d; // pasta sobre ela mesma ou em um de seus filhos
         }
         d.kind = SpotKind::Folder;
         d.path = s().items[i as usize].path.clone();
@@ -116,11 +117,15 @@ pub fn drop_spot_at(px: POINT) -> DropSpot {
             return d;
         }
     }
-    if !s().own_drag && !s().folder.is_empty() {
+    if !s().folder.is_empty() && can_drop_in_root() {
         d.kind = SpotKind::Folder;
         d.path = s().folder.clone(); // na própria pasta de origem não faz nada
     }
     d
+}
+fn can_drop_in_root() -> bool {
+    let root = std::path::Path::new(&s().folder);
+    s().drag_paths.iter().all(|p| std::path::Path::new(p).parent() != Some(root))
 }
 pub fn set_drop_feedback(sp: &DropSpot) {
     let insert = if sp.kind == SpotKind::SidebarInsert { sp.index } else { -1 };
@@ -154,7 +159,7 @@ pub fn spring_load(path: &str) {
         let _ = UpdateWindow(s().hwnd);
     }
 }
-fn paths_of(d: &IDataObject) -> Vec<String> {
+pub(crate) fn paths_of(d: &IDataObject) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
         let fe = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
@@ -459,7 +464,7 @@ fn attach_drag_image(d: &IDataObject, path: &str) {
     }
 }
 pub fn start_drag_out() {
-    let paths = selected_paths();
+    let paths = operation_paths();
     if paths.is_empty() {
         return;
     }
@@ -471,9 +476,9 @@ pub fn start_drag_out() {
         let _ = ReleaseCapture();
         s().drag = Drag::None;
         attach_drag_image(&d, &paths[0]);
-        s().own_drag = true;
+        s().drag_paths = paths;
         let _ = SHDoDragDrop(s().hwnd, &d, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
-        s().own_drag = false;
+        s().drag_paths.clear();
     }
     set_drop_feedback(&spot());
 }

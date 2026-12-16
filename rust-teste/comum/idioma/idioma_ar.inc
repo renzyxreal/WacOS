@@ -514,6 +514,7 @@
 { L"Adicionar", L"إضافة" },
 { L"O nome ", L"الاسم " },
 { L" já está sendo usado. Escolha outro nome.", L" مستخدم بالفعل. يُرجى اختيار اسم آخر." },
+{ L"Expandir pastas na lista", L"توسيع المجلدات في القائمة" },
 { L"Lembrar a visão de cada pasta", L"تذكر عرض كل مجلد" },
 { L"Lembrar a visão de cada pasta no Finder", L"تذكر عرض كل مجلد في Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"الأيقونات أو القائمة أو الأعمدة أو المعرض، لكل مجلد. المجلدات بلا اختيار تُفتح بالعرض الافتراضي." },

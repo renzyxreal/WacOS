@@ -28,6 +28,8 @@ pub struct Entry {
     /// o que aparece: atalhos sem ".lnk", como no Windows
     pub label: String,
     pub dir: bool,
+    /// Nível na lista aberta. A pasta da janela começa em zero.
+    pub depth: usize,
     pub hidden: bool,
     pub drive_type: u32,
     /// símbolo gravado na pasta (Mesa, Documentos...)
@@ -455,12 +457,6 @@ impl PartialEq for WindowsSortName {
 
 impl Eq for WindowsSortName {}
 
-/// Ordena items na ordem em que aparecem (grupo, depois a coluna escolhida).
-pub fn sort_items() {
-    let items = std::mem::take(&mut s().items);
-    s().items = sort_entries(items, group_by());
-    s().child_path.clear(); // a ordem pode ter mudado: a coluna da direita é lida de novo, na ordem nova
-}
 /// Verifica se o barramento físico do volume (ex.: "I") é externo (USB, FireWire, SD, MMC) ou mídia removível.
 /// HDs/SSDs externos USB costumam responder DRIVE_FIXED no GetDriveTypeW; IOCTL_STORAGE_QUERY_PROPERTY diferencia.
 fn is_external_drive_bus(letter: char) -> bool {
@@ -638,6 +634,7 @@ mod sorting_tests {
 
     #[test]
     fn finder_sorting_keeps_windows_name_order_and_sort_preferences() {
+        let _guard = TEST_UI.lock().unwrap_or_else(|e| e.into_inner());
         assert!(app2d::init());
         let (fonts, ui, icons, body) = crate::create_formats();
         crate::estado::init(fonts, ui, icons, body);
@@ -1002,7 +999,7 @@ pub fn icon_doc(i: usize) -> RectF {
     let cy = (r.top + r.bottom) / 2.0;
     match s().view {
         View::List => {
-            let x = cols().name_l;
+            let x = list_icon_x(i);
             let li = list_icon();
             rf(x, cy - li / 2.0, x + li, cy + li / 2.0)
         }
@@ -1023,12 +1020,18 @@ pub fn gallery_preview_doc() -> RectF {
     let bottom = strip_top_doc() - 64.0;
     rf(c.left + 24.0, 20.0, c.right - 24.0, bottom.max(60.0))
 }
+fn list_icon_x(i: usize) -> f32 {
+    let k = cols();
+    // Reserve espaço para o nome mesmo nas pastas muito profundas.
+    let recuo = (s().items[i].depth as f32 * 16.0).min((k.name_r - k.name_l - list_icon() - 88.0).max(0.0));
+    k.name_l + recuo
+}
 pub fn label_doc(i: usize) -> RectF {
     let r = cell_doc(i);
     match s().view {
         View::List => {
             let k = cols();
-            rf(k.name_l + list_icon() + 8.0, r.top, k.name_r, r.bottom)
+            rf(list_icon_x(i) + list_icon() + 8.0, r.top, k.name_r, r.bottom)
         }
         View::Columns => rf(r.left + if s().col_icons { 12.0 + col_lay::ICON + 7.0 } else { 14.0 }, r.top, r.right - 22.0, r.bottom),
         View::Gallery => {

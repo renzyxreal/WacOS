@@ -61,10 +61,15 @@ fn load_tab(i: usize) {
     s().back = t.back;
     s().fwd = t.fwd;
     s().rows_dirty = true;
-    s().scroll = t.scroll.min(max_scroll());
-    s().scroll_target = s().scroll;
+    // Os filhos vêm em segundo plano. Repita a seleção quando todos chegarem,
+    // a menos que a pessoa já tenha interagido com a aba.
+    s().tree.restoring_tab = !s().tree.branches.is_empty();
+    restore_selection(&t.sel, t.scroll);
+}
+pub fn restore_selection(paths: &[String], scroll: f32) {
+    set_scroll(scroll);
     for e in s().items.iter_mut() {
-        e.sel = t.sel.iter().any(|p| same_path(p, &e.path));
+        e.sel = paths.iter().any(|p| same_path(p, &e.path));
     }
     if let Some(k) = s().items.iter().position(|e| e.sel) {
         s().focus = k as i32;

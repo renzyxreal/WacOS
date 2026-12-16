@@ -290,6 +290,7 @@
 { L"Adicionar", L"Thêm" },
 { L"O nome ", L"Tên " },
 { L" já está sendo usado. Escolha outro nome.", L" đã được sử dụng. Vui lòng chọn tên khác." },
+{ L"Expandir pastas na lista", L"Mở rộng thư mục trong danh sách" },
 { L"Lembrar a visão de cada pasta", L"Ghi nhớ kiểu xem của từng thư mục" },
 { L"Lembrar a visão de cada pasta no Finder", L"Ghi nhớ kiểu xem của từng thư mục trong Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Biểu tượng, danh sách, cột hoặc thư viện, theo từng thư mục. Thư mục chưa chọn sẽ mở ở kiểu xem mặc định." },

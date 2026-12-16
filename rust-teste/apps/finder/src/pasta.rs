@@ -255,7 +255,13 @@ pub fn rename_rect() -> RectF {
     let i = s().rename_idx as usize;
     let l = to_view(label_doc(i));
     match s().view {
-        View::List | View::Columns => rf(l.left - 4.0, l.top + 3.0, l.right.min(l.left + 320.0), l.bottom - 3.0),
+        View::List => {
+            let width = crate::desenho::text_width(&s().rename.string(), &s().f.rename).ceil();
+            // TextField já desloca o texto à esquerda em 2 px dentro do campo.
+            let right = (l.left + width + 6.0).min(l.right).max(l.left + 12.0);
+            rf(l.left - 6.0, l.top + 3.0, right, l.bottom - 3.0)
+        }
+        View::Columns => rf(l.left - 4.0, l.top + 3.0, l.right.min(l.left + 320.0), l.bottom - 3.0),
         View::Gallery => {
             let cx = (l.left + l.right) / 2.0;
             rf(cx - 160.0, l.top, cx + 160.0, l.top + 20.0)
@@ -311,6 +317,24 @@ pub fn extend_click_selection(item: i32) {
 pub fn selected_paths() -> Vec<String> {
     s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect()
 }
+/// Copiar, mover ou apagar uma pasta já inclui seus filhos (por exemplo após Ctrl+A).
+pub fn operation_paths() -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut selected_parent = None;
+    for e in &s().items {
+        if selected_parent.is_some_and(|depth| e.depth > depth) {
+            continue;
+        }
+        selected_parent = None;
+        if e.sel {
+            paths.push(e.path.clone());
+            if e.dir {
+                selected_parent = Some(e.depth);
+            }
+        }
+    }
+    paths
+}
 pub fn sel_count() -> usize {
     s().items.iter().filter(|e| e.sel).count()
 }
@@ -349,7 +373,6 @@ pub fn release_images() {
     s().kinds.clear();
 }
 pub fn apply_filter() {
-    let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
     let q = s().search.string().to_lowercase();
     let searching = s().searching;
     let mut items = Vec::new();
@@ -360,27 +383,43 @@ pub fn apply_filter() {
         if !crate::escolher::picker_shows(e.dir, &e.name) {
             continue;
         }
-        let mut e2 = e.clone();
-        e2.sel = sel.contains(&e.path);
-        items.push(e2);
+        items.push(e.clone());
     }
-    s().items = items;
-    sort_items();
+    s().child_path.clear(); // a coluna da direita é lida de novo, na ordem nova
+    update_rows(sort_entries(items, group_by()));
+}
+
+/// Reaproveita a ordenação da raiz quando muda só uma subpasta.
+pub fn update_rows(roots: Vec<Entry>) {
+    let rows = crate::arvore::project(roots);
+    let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
+    let path_at = |i: i32| s().items.get(i as usize).map(|e| e.path.clone());
+    let (focus, anchor) = (path_at(s().focus), path_at(s().anchor));
+    let slow_rename = path_at(s().slow_rename_idx);
+    s().items = rows;
     s().rows_dirty = true;
-    let f = s().items.iter().position(|e| e.sel).map(|x| x as i32).unwrap_or(-1);
-    s().focus = f;
-    s().anchor = f;
+    // Os índices mudam ao expandir, recolher, filtrar ou ordenar.
+    for e in &mut s().items {
+        e.sel = sel.contains(&e.path);
+    }
+    let find = |path: Option<String>| path.and_then(|p| s().items.iter().position(|e| e.path == p)).map(|i| i as i32);
+    s().focus = find(focus).or_else(|| s().items.iter().position(|e| e.sel).map(|i| i as i32)).unwrap_or(-1);
+    s().anchor = find(anchor).unwrap_or(s().focus);
+    s().slow_rename_idx = find(slow_rename).unwrap_or(-1);
     let m = s().scroll.min(max_scroll());
     s().scroll = m;
     s().scroll_target = m;
 }
 /// Etiquetas lidas numa thread depois que a lista aparece (abrir o fluxo de cada item na thread da interface custava
 /// 885 ms para a System32). As bolinhas chegam logo depois, pela WM_APP_TAGS.
-pub fn pedir_etiquetas(list: &[Entry]) {
-    if list.is_empty() || s().hwnd.0.is_null() {
+pub fn pedir_etiquetas<'a>(list: impl IntoIterator<Item = &'a Entry>) {
+    if s().hwnd.0.is_null() {
         return;
     }
-    let paths: Vec<String> = list.iter().map(|e| e.path.clone()).collect();
+    let paths: Vec<String> = list.into_iter().map(|e| e.path.clone()).collect();
+    if paths.is_empty() {
+        return;
+    }
     let h = s().hwnd.0 as isize;
     std::thread::spawn(move || {
         let out: Vec<(String, u32)> = paths.into_iter().filter_map(|p| {
@@ -443,57 +482,66 @@ pub fn toggle_show_hidden(show_flash: bool) {
     }
 }
 pub fn read_entries(folder: &str) -> Vec<Entry> {
-    use comum::windows::Win32::Storage::FileSystem::*;
     if !folder.is_empty() && same_path(folder, &s().recent_folder) {
         return ler_recentes();
     }
-    let mut out = Vec::new();
-    let show_hidden = s().show_hidden;
-    unsafe {
-        let pat = wz(&join(folder, "*"));
-        let mut fd = WIN32_FIND_DATAW::default();
-        if let Ok(f) = FindFirstFileExW(pc(&pat), FindExInfoBasic, &mut fd as *mut _ as *mut c_void, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) {
-            loop {
-                let name = from_w(&fd.cFileName);
-                let at = fd.dwFileAttributes;
-                let hidden = is_hidden_entry(at, &name);
-                let skip = name == "." || name == ".." || if !show_hidden { hidden } else { is_protected_system(at) };
-                if !skip {
-                    let mut e = Entry {
-                        path: join(folder, &name),
-                        dir: at & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
-                        hidden,
-                        mtime: ft(&fd.ftLastWriteTime),
-                        size: (fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64,
-                        ctime: ft(&fd.ftCreationTime),
-                        label: name.clone(),
-                        name,
-                        ..Default::default()
-                    };
-                    strip_lnk(&mut e);
-                    if e.dir {
-                        e.emblem = emblem_for(&e.path);
-                        // pastas com nome traduzido pelo Windows (desktop.ini: Downloads, Documents...): o nome que o Explorador
-                        // mostra ("İndirilenler"), não o do disco. Só o rótulo; o nome de verdade continua para renomear e abrir
-                        if at & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0 && std::path::Path::new(&join(&e.path, "desktop.ini")).exists() {
-                            let nome = crate::base::sh_display_name(&e.path);
-                            if !nome.is_empty() && nome != e.path {
-                                e.label = nome;
-                            }
-                        }
-                    }
-                    out.push(e);
-                }
-                if FindNextFileW(f, &mut fd).is_err() {
-                    break;
-                }
-            }
-            let _ = FindClose(f);
-        }
-    }
+    let mut out = read_directory(folder, s().show_hidden, &s().emblems).unwrap_or_default();
     out.sort_by_cached_key(|entry| (!entry.dir, WindowsSortName::new(&entry.name)));
     pedir_etiquetas(&out);
     out
+}
+
+/// Também usada pela leitura em segundo plano da árvore. Sem acesso ao estado da janela.
+pub fn read_directory(folder: &str, show_hidden: bool, emblems: &[(String, u16)]) -> Result<Vec<Entry>> {
+    use comum::windows::Win32::Storage::FileSystem::*;
+    let mut out = Vec::new();
+    unsafe {
+        let pat = wz(&join(folder, "*"));
+        let mut fd = WIN32_FIND_DATAW::default();
+        let first = FindFirstFileExW(pc(&pat), FindExInfoBasic, &mut fd as *mut _ as *mut c_void, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH);
+        let f = match first {
+            Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(out),
+            Err(err) => return Err(err),
+            Ok(f) => f,
+        };
+        loop {
+            let name = from_w(&fd.cFileName);
+            let at = fd.dwFileAttributes;
+            let hidden = is_hidden_entry(at, &name);
+            let skip = name == "." || name == ".." || if !show_hidden { hidden } else { is_protected_system(at) };
+            if !skip {
+                let mut e = Entry {
+                    path: join(folder, &name),
+                    dir: at & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+                    hidden,
+                    mtime: ft(&fd.ftLastWriteTime),
+                    size: (fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64,
+                    ctime: ft(&fd.ftCreationTime),
+                    label: name.clone(),
+                    name,
+                    ..Default::default()
+                };
+                strip_lnk(&mut e);
+                if e.dir {
+                    e.emblem = emblems.iter().find(|(p, _)| same_path(p, &e.path)).map_or(0, |x| x.1);
+                    // pastas com nome traduzido pelo Windows (desktop.ini: Downloads, Documents...): o nome que o Explorador
+                    // mostra ("İndirilenler"), não o do disco. Só o rótulo; o nome de verdade continua para renomear e abrir
+                    if at & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0 && std::path::Path::new(&join(&e.path, "desktop.ini")).exists() {
+                        let nome = crate::base::sh_display_name(&e.path);
+                        if !nome.is_empty() && nome != e.path {
+                            e.label = nome;
+                        }
+                    }
+                }
+                out.push(e);
+            }
+            if FindNextFileW(f, &mut fd).is_err() {
+                break;
+            }
+        }
+        let _ = FindClose(f);
+    }
+    Ok(out)
 }
 /// Recentes: os arquivos mexidos nos últimos 30 dias (search::recentes), não o conteúdo da pasta Recent do Windows
 /// (vazia com o histórico desligado; ligada, só atalhos e as pastas AutomaticDestinations/CustomDestinations)
@@ -526,17 +574,23 @@ pub fn watch_folder() {
             let _ = SHChangeNotifyDeregister(s().notify_id);
             s().notify_id = 0;
         }
-        if s().hwnd.0.is_null() {
-            return;
-        }
-        let f = wz(&s().folder);
+        s().notify_id = watch_directory(&s().folder);
+    }
+}
+pub fn watch_directory(path: &str) -> u32 {
+    if s().hwnd.0.is_null() {
+        return 0;
+    }
+    unsafe {
+        let f = wz(path);
         let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
         if SHParseDisplayName(pc(&f), None, &mut pidl, 0, None).is_err() {
-            return;
+            return 0;
         }
         let e = SHChangeNotifyEntry { pidl, fRecursive: FALSE };
-        s().notify_id = SHChangeNotifyRegister(s().hwnd, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS.0 as i32, crate::WM_APP_CHANGE, 1, &e);
+        let id = SHChangeNotifyRegister(s().hwnd, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS.0 as i32, crate::WM_APP_CHANGE, 1, &e);
         CoTaskMemFree(Some(pidl as *const c_void));
+        id
     }
 }
 /// Relê a pasta mantendo seleção, rolagem e miniaturas (sem piscar).
@@ -548,33 +602,18 @@ pub fn reload() {
         refresh_tag_view();
         return;
     }
-    let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
-    let item_path = |i: i32| if i >= 0 && (i as usize) < s().items.len() { Some(s().items[i as usize].path.clone()) } else { None };
-    let (foco, ancora) = (item_path(s().focus), item_path(s().anchor));
     read_folder();
-    let keys: HashSet<String> = s().all.iter().map(|e| e.key()).collect();
+    crate::arvore::refresh();
+    apply_filter();
+    let keys: HashSet<String> = s().items.iter().map(|e| e.key()).collect();
     let gone: Vec<String> = s().images.keys().filter(|k| !keys.contains(*k)).cloned().collect();
     for k in gone {
         s().images.remove(&k); // descarta miniaturas de arquivos que mudaram
         s().requested.remove(&k);
     }
-    s().items.clear();
-    apply_filter();
-    for e in s().items.iter_mut() {
-        e.sel = sel.contains(&e.path);
-    }
-    // o apply_filter acima calcula o foco com a lista vazia (sempre -1): devolve o foco e a âncora ao mesmo item de
-    // antes (ou ao 1º selecionado). Sem isso, o T_RELOAD que chega ~150 ms depois de um renomear deixava o foco em -1
-    // com o arquivo ainda selecionado, e o Enter seguinte (start_rename(-1)) não fazia nada (Discord, build 69:
-    // "Enter, nome, Enter, ↓, Enter..." parava de renomear)
-    let achar = |p: &Option<String>| p.as_ref().and_then(|p| s().items.iter().position(|e| &e.path == p)).map(|k| k as i32);
-    let primeiro = s().items.iter().position(|e| e.sel).map(|k| k as i32).unwrap_or(-1);
-    let f = achar(&foco).unwrap_or(primeiro);
-    s().focus = f;
-    s().anchor = achar(&ancora).unwrap_or(f);
     if !s().select_after_reload.is_empty() {
         let n = s().select_after_reload.clone();
-        if let Some(i) = s().items.iter().position(|e| same_path(&e.name, &n)) {
+        if let Some(i) = s().items.iter().position(|e| same_path(&e.path, &n)) {
             select_only(i as i32);
             if s().rename_after_reload {
                 crate::vistas::start_rename(i as i32);
@@ -707,16 +746,18 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
     release_images();
     read_folder();
     s().items.clear();
-    apply_filter();
-    s().nav_ms = t0.elapsed().as_millis() as i32;
-    set_scroll(0.0);
     s().focus = -1;
     s().anchor = -1;
+    s().rows_dirty = true;
+    s().tree = Default::default();
     if !keep_columns {
         crate::opcoes::apply_folder_view(); // finder_vista_por_pasta: a visão guardada desta pasta
     }
+    apply_filter();
+    s().nav_ms = t0.elapsed().as_millis() as i32;
+    set_scroll(0.0);
     if !select_name.is_empty() {
-        if let Some(i) = s().items.iter().position(|e| same_path(&e.name, select_name)) {
+        if let Some(i) = s().items.iter().position(|e| e.depth == 0 && same_path(&e.name, select_name)) {
             select_only(i as i32);
         }
     }

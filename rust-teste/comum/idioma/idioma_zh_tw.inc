@@ -2315,6 +2315,7 @@
 { L"Adicionar", L"新增" },
 { L"O nome ", L"名稱 " },
 { L" já está sendo usado. Escolha outro nome.", L" 已被使用。請選取其他名稱。" },
+{ L"Expandir pastas na lista", L"在列表中展開檔案夾" },
 { L"Lembrar a visão de cada pasta", L"記住每個檔案夾的顯示方式" },
 { L"Lembrar a visão de cada pasta no Finder", L"在 Finder 中記住每個檔案夾的顯示方式" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"按檔案夾選擇圖像、列表、欄位或圖庫。未選擇的檔案夾以預設顯示方式開啟。" },

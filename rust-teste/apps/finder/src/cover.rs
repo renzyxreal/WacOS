@@ -109,6 +109,7 @@ pub unsafe fn draw_list_rows(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Sol
     let (mut n, mut last_bottom) = (0, 0.0);
     let active = s().win_active;
     let rows = s().rows.clone();
+    let tree = crate::arvore::active();
     for row in &rows {
         last_bottom = row.y + row.h;
         if row.y + row.h + dy < (if items_scene() { 0.0 } else { c.top }) || row.y + dy > c.bottom {
@@ -143,7 +144,15 @@ pub unsafe fn draw_list_rows(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Sol
             stroke_rr(rt, b, inflate(rr_, -1.0), 5.0, pal.accent, 2.0);
         }
         n += 1;
-        draw_entry_icon(rt, &e, to_view(icon_doc(i)), b);
+        let icon = to_view(icon_doc(i));
+        if tree && e.dir {
+            let (sin, cos) = crate::arvore::angle(&e.path).sin_cos();
+            let (cx, cy) = (icon.left - 8.0, (top + bottom) / 2.0);
+            let point = |x: f32, y: f32| pt(cx + x * cos - y * sin, cy + x * sin + y * cos);
+            b.SetColor(&if sel_active { col(1.0, 1.0, 1.0, 1.0) } else { pal.text2 });
+            polyline(rt, &bb, &[point(-1.6, -3.2), point(1.6, 0.0), point(-1.6, 3.2)], 1.5, false);
+        }
+        draw_entry_icon(rt, &e, icon, b);
         let df = if sel_active { 0.85 } else { 0.55 };
         let main = dim_color(if sel_active { col(1.0, 1.0, 1.0, 1.0) } else { pal.text }, e.hidden, df);
         let second = dim_color(if sel_active {

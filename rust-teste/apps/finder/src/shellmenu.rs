@@ -26,7 +26,7 @@ pub fn get_ui_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
 pub fn invoke_verb(owner: HWND, folder: &str, paths: &[String], verb: &str) -> HRESULT {
     ctxmenu::invoke_verb(owner, folder, paths, verb)
 }
-/// Menu dos itens `paths` (da mesma pasta) ou, vazio, do fundo de `folder`. full = Shift (todas as opções).
+/// Menu dos itens `paths` ou, vazio, do fundo de `folder`. full = Shift (todas as opções).
 pub fn show(owner: HWND, p: POINT, folder: &str, paths: &[String], full: bool) -> Resultado {
     let r = ctxmenu::show(owner, p, folder, paths, full);
     Resultado { chosen: r.chosen, rename: r.rename, verb: r.verb, hr: HRESULT(r.hr) }

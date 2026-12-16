@@ -165,6 +165,8 @@ pub struct S {
     pub row_of_item: Vec<i32>,
     pub rows_dirty: bool,
     pub list_large: bool,
+    pub list_tree: bool,
+    pub tree: crate::arvore::Tree,
     pub col_size: bool,
     pub col_kind: bool,
     pub col_date: bool,
@@ -245,7 +247,7 @@ pub struct S {
     pub favs_loaded: bool,
     pub drag: Drag,
     pub drag_start_px: POINT,
-    pub own_drag: bool,
+    pub drag_paths: Vec<String>,
     pub band_start: Ponto,
     pub band_end: Ponto,
     pub band_base: Vec<bool>,
@@ -311,6 +313,9 @@ pub struct S {
 }
 
 static ST: Global<Option<S>> = Global::new(None);
+// Os testes que montam a janela compartilham o estado global do Finder e do Direct2D.
+#[cfg(test)]
+pub static TEST_UI: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn s() -> &'static mut S {
     ST.get().as_mut().expect("estado do Finder")
 }
@@ -357,6 +362,8 @@ pub fn init(f: Fonts, ui_family: String, icon_family: String, body_weight: DWRIT
         row_of_item: Vec::new(),
         rows_dirty: true,
         list_large: true,
+        list_tree: true,
+        tree: Default::default(),
         col_size: true,
         col_kind: true,
         col_date: true,
@@ -435,7 +442,7 @@ pub fn init(f: Fonts, ui_family: String, icon_family: String, body_weight: DWRIT
         favs_loaded: false,
         drag: Drag::None,
         drag_start_px: POINT::default(),
-        own_drag: false,
+        drag_paths: Vec::new(),
         band_start: pt(0.0, 0.0),
         band_end: pt(0.0, 0.0),
         band_base: Vec::new(),

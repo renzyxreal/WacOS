@@ -146,6 +146,7 @@ pub fn navigate_tag_ex(t: i32, push: bool) {
         }
     }
     s().tag_view = t;
+    s().tree = Default::default();
     s().searching = false;
     s().search_busy = false;
     crate::busca::bump_search_gen();
@@ -342,7 +343,7 @@ pub fn open(i: i32) {
         match crate::conflito::pergunta_executavel(s().hwnd, &e.label) {
             crate::conflito::Exec::Abrir => {}
             crate::conflito::Exec::Admin => {
-                let (v, p, d) = (wz("runas"), wz(&e.path), wz(&s().folder));
+                let (v, p, d) = (wz("runas"), wz(&e.path), wz(&parent(&e.path)));
                 unsafe {
                     ShellExecuteW(s().hwnd, pc(&v), pc(&p), PCWSTR::null(), pc(&d), SW_SHOWNORMAL);
                 }
@@ -351,7 +352,7 @@ pub fn open(i: i32) {
             crate::conflito::Exec::Cancelar => return,
         }
     }
-    let (p, d) = (wz(&e.path), wz(&s().folder));
+    let (p, d) = (wz(&e.path), wz(&parent(&e.path)));
     unsafe {
         ShellExecuteW(s().hwnd, PCWSTR::null(), pc(&p), PCWSTR::null(), pc(&d), SW_SHOWNORMAL);
     }
@@ -443,8 +444,9 @@ pub fn end_rename(commit: bool) {
             let novo = join(&parent(&e.path), &nn);
             match rename_no_replace(&e.path, &novo) {
                 Ok(_) => {
+                    crate::arvore::renamed(&e.path, &novo);
+                    s().select_after_reload = novo.clone();
                     push_undo(UndoOp::Rename(novo, e.path.clone()));
-                    s().select_after_reload = nn;
                     reload();
                 }
                 Err((true, _)) => {
@@ -564,7 +566,8 @@ pub fn undo() {
             // sem substituir: se outro arquivo já ocupou o nome antigo, desfazer não pode apagá-lo
             let r = rename_no_replace(&now, &before);
             if r.is_ok() {
-                s().select_after_reload = file_name(&before);
+                crate::arvore::renamed(&now, &before);
+                s().select_after_reload = before;
                 reload();
             } else if let Err((true, _)) = r {
                 name_taken(&file_name(&before));
@@ -577,8 +580,8 @@ pub fn undo() {
                 flash(&tr("Os itens não estão mais na Lixeira"));
                 return;
             }
-            if orig.len() == 1 && same_path(&parent(&orig[0]), &s().folder) {
-                s().select_after_reload = file_name(&orig[0]);
+            if orig.len() == 1 {
+                s().select_after_reload = orig[0].clone();
             }
             reload();
         }
@@ -597,7 +600,7 @@ pub fn new_folder() {
         return;
     }
     s().search.set_text("", false);
-    s().select_after_reload = name;
+    s().select_after_reload = join(&s().folder, &name);
     s().rename_after_reload = true;
     reload();
 }
