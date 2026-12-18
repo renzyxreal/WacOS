@@ -1426,7 +1426,7 @@ fn section(k: Kind) -> String {
         Kind::Other => tr("Outros"),
     }
 }
-// ---- sugestões do Google (spotlight_google=0 desliga): o texto digitado vai para suggestqueries.google.com
+// ---- sugestões opcionais do Google (spotlight_google=1): o texto digitado vai para suggestqueries.google.com
 fn url_encode(q: &str) -> String {
     let mut u = String::new();
     for c in q.chars() {
@@ -4538,7 +4538,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     let gen = GEN.load(Ordering::Relaxed);
                     let q2 = q.clone();
                     std::thread::spawn(move || search_files(gen, q2));
-                    if !q.is_empty() && shell::setting("spotlight_google", "1") == "1" {
+                    if !q.is_empty() && shell::setting("spotlight_google", "0") == "1" {
                         std::thread::spawn(move || fetch_suggestions(gen, q));
                     }
                 }
