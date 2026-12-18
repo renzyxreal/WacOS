@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod appbar; // barra de menus como AppBar do topo enquanto o MyDockFinder está ativo
 mod bolha; // a dica e o aviso rápido do rust-glass em vidro (Animações líquidas)
 mod previa; // prévia das janelas no Dock (issue #467)
 mod ampliar;

@@ -3069,6 +3069,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     changed();
                 }
                 1 => {
+                    crate::appbar::sync();
                     finish_reload(); // recover if posting the worker notification failed
                     {
                         // issue #335: a Economia de energia liga e desliga sem aviso nos ajustes: o vidro é refeito

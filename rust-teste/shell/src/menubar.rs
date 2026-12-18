@@ -3776,6 +3776,9 @@ fn clique_passa(h: HWND, l: LPARAM) -> bool {
     !s().state.get(&(h.0 as isize)).is_some_and(|b| b.hits.iter().any(|t| p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom))
 }
 unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if crate::appbar::on_message(h, m, w_) {
+        return LRESULT(0);
+    }
     match m {
         WM_NCHITTEST if clique_passa(h, l) => return LRESULT(HTTRANSPARENT as isize),
         WM_PAINT => {
