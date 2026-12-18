@@ -651,6 +651,19 @@ pub mod rg {
         (caps.len(), mb.sum())
     }
 
+    fn capture_size_valid(size: SizeInt32) -> bool {
+        size.Width > 0 && size.Height > 0
+    }
+
+    #[test]
+    fn capture_size_rejects_empty_dimensions() {
+        for (width, height) in [(0, 0), (0, 720), (1280, 0), (-1, 720), (1280, -1)] {
+            assert!(!capture_size_valid(SizeInt32 { Width: width, Height: height }));
+        }
+        assert!(capture_size_valid(SizeInt32 { Width: 1, Height: 1 }));
+        assert!(capture_size_valid(SizeInt32 { Width: 1280, Height: 720 }));
+    }
+
     /// abre a captura de uma janela (numa thread MTA; cada uma leva ~8 ms conversando com o DWM)
     fn start_cap(h: HWND) -> Option<Arc<WinCap>> {
         let cl = class_of(h);
@@ -660,6 +673,9 @@ pub mod rg {
             let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
             let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(h)? };
             let size = item.Size()?;
+            if !capture_size_valid(size) {
+                return Err(Error::from(E_INVALIDARG));
+            }
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&wdev, FMT, 2, size)?;
             let session = pool.CreateCaptureSession(&item)?;
             let _ = session.SetIsCursorCaptureEnabled(false);
@@ -690,7 +706,13 @@ pub mod rg {
                 };
                 let Some(pl) = pl.as_ref() else { return Ok(()) };
                 let Ok(f) = pl.TryGetNextFrame() else { return Ok(()) };
-                let cs = f.ContentSize().unwrap_or_default();
+                let cs = match f.ContentSize() {
+                    Ok(size) if capture_size_valid(size) => size,
+                    _ => {
+                        let _ = f.Close();
+                        return Ok(());
+                    }
+                };
                 let dirty = f.DirtyRegions().ok();
                 let old = c.m.lock().unwrap().frame.replace(f);
                 if let Some(o) = old {
