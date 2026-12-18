@@ -988,11 +988,12 @@ pub(crate) fn capture_raw(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32, f3
                 r = crate::ampliar::raio_janela(h);
             }
         } else if !st.a.maxed {
-            // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 12 pt (16 no Tahoe)
+            // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 10 pt no Sequoia (16 no Tahoe, 12 no
+            // Leopard e no System 1)
             let mut b = (h, false);
             let _ = EnumWindows(Some(canto_cb), LPARAM(&mut b as *mut _ as isize));
             if b.1 {
-                r = (if liquid::on() { 16.0 } else { 12.0 }) * dpi as f32 / 96.0;
+                r = crate::ampliar::raio_janela(h);
             }
         }
         px.iter_mut().for_each(|c_| *c_ |= 0xFF00_0000);
