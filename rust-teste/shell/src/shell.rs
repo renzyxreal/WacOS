@@ -231,8 +231,52 @@ fn display_filter_matches_only_whole_device_names() {
     assert!(display_allowed(omit, ""));
 }
 
+/// Snapshot dos ajustes invalidado por GERACAO. O caminho de pintura lê o mesmo ajuste dezenas de
+/// vezes por frame; sem cache cada leitura tomava a RwLock e clonava uma String. `None` é o estado
+/// vazio (não um número mágico), e o snapshot é rotulado com a geração lida ANTES do clone: se uma
+/// escrita chegar no meio, o rótulo fica com a geração antiga e a próxima leitura reconstrói,
+/// em vez de servir um valor novo com rótulo novo como se fosse o antigo.
+static SETTING_CACHE: OnceLock<Mutex<Option<(u64, BTreeMap<String, String>)>>> = OnceLock::new();
+/// Só serve o snapshot quando a geração coincide; `None` (cache vazia) nunca serve.
+fn snapshot_hit(cache: &Option<(u64, BTreeMap<String, String>)>, gen: u64, key: &str, def: &str) -> Option<String> {
+    cache.as_ref().filter(|(g, _)| *g == gen).map(|(_, mapa)| mapa.get(key).cloned().unwrap_or_else(|| def.to_string()))
+}
 pub fn setting(key: &str, def: &str) -> String {
-    SETTINGS.read().unwrap().get(key).cloned().unwrap_or_else(|| def.to_string())
+    let gen = GERACAO.load(Ordering::Relaxed);
+    let cache = SETTING_CACHE.get_or_init(|| Mutex::new(None));
+    // Caminho rápido: snapshot da mesma geração, sem tocar na RwLock de SETTINGS.
+    if let Ok(c) = cache.lock() {
+        if let Some(v) = snapshot_hit(&c, gen, key, def) {
+            return v;
+        }
+    }
+    // Geração mudou (ou cache vazio): reconstrói a partir da fonte e devolve o valor pedido.
+    let mapa = SETTINGS.read().unwrap().clone();
+    let value = mapa.get(key).cloned().unwrap_or_else(|| def.to_string());
+    if let Ok(mut c) = cache.lock() {
+        *c = Some((gen, mapa));
+    }
+    value
+}
+#[cfg(test)]
+mod setting_cache_tests {
+    use super::snapshot_hit;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn empty_cache_never_hits() {
+        assert_eq!(snapshot_hit(&None, 1, "k", "padrao"), None);
+    }
+
+    #[test]
+    fn snapshot_hits_only_for_its_own_generation() {
+        let mut mapa = BTreeMap::new();
+        mapa.insert("nome".to_string(), "Ana".to_string());
+        let cache = Some((7u64, mapa));
+        assert_eq!(snapshot_hit(&cache, 7, "nome", "padrao").as_deref(), Some("Ana"));
+        assert_eq!(snapshot_hit(&cache, 7, "outro", "padrao").as_deref(), Some("padrao"));
+        assert_eq!(snapshot_hit(&cache, 8, "nome", "padrao"), None);
+    }
 }
 fn app_matches(list: &str, path: &str) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
