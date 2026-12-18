@@ -260,8 +260,8 @@ fn golden() -> bool {
     t && if *GLASS_SET.get() { GLASS.get().golden } else { FILE_THEME.lock().unwrap().2 }
 }
 /// macOS Sequoia (sem o Liquid Glass e sem o Leopard): as medidas do menu da barra tiradas de um print do Sequoia
-/// (a 2x): linha de 22, separador de 11 com o fio de 1 pt a 14,5 das bordas, texto a 15, atalho a 16 da direita, seta a
-/// 18 da direita, menu com canto 6
+/// (a 2x) e conferidas no macOS 15: linha de 22, separador de 11 com o fio de 1 pt a 14,5 das bordas, texto a 15 (a 24
+/// com a coluna do visto), atalho e seta a 16 da direita, menu com canto 6
 fn sequoia() -> bool {
     !tahoe() && !leopard() && !system1()
 }
@@ -1466,7 +1466,11 @@ unsafe fn layout(l: &mut Level, sc: f32, field_width: Option<i32>) -> (f32, f32)
             ICON_TEXT_L
         }
     } else if has_check {
-        26.0
+        if sequoia() {
+            24.0
+        } else {
+            26.0
+        }
     } else if golden() {
         16.0
     } else if tahoe() {
@@ -1956,11 +1960,14 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         bg = col(1.0, 1.0, 1.0, 1.0); // System 1: branco chapado, sem vidro (nem o do Shell atrás)
     }
     let dkt = dk && !leo && !s1;
-    let sc_dim = brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.40) } else { col(0.0, 0.0, 0.0, 0.40) });
+    // Sequoia: texto a 85 % e item desativado e atalho a 25 % (labelColor e tertiaryLabelColor, medidos no macOS 15
+    // nos dois temas)
+    let seq = sequoia();
+    let sc_dim = brush(rt, if dkt { col(1.0, 1.0, 1.0, if seq { 0.25 } else { 0.40 }) } else { col(0.0, 0.0, 0.0, if seq { 0.25 } else { 0.40 }) });
     let Some(sc_dim) = sc_dim else { return };
     let (Some(text), Some(dim), Some(sep), Some(hdr), Some(accent), Some(white)) = (
-        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, if leo || s1 { 1.0 } else { 0.88 }) }),
-        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.30) } else { col(0.0, 0.0, 0.0, if s1 { 0.5 } else { 0.30 }) }),
+        brush(rt, if dkt { col(1.0, 1.0, 1.0, if seq { 0.85 } else { 0.92 }) } else { col(0.0, 0.0, 0.0, if leo || s1 { 1.0 } else if seq { 0.85 } else { 0.88 }) }),
+        brush(rt, if dkt { col(1.0, 1.0, 1.0, if seq { 0.25 } else { 0.30 }) } else { col(0.0, 0.0, 0.0, if s1 { 0.5 } else if seq { 0.25 } else { 0.30 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.12) } else { col(0.0, 0.0, 0.0, if leo { 0.14 } else { 0.10 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) }),
         // Sequoia: o azul do destaque com a vibração do menu por baixo (no print, o #007AFF sai 81,147,244 sobre o
@@ -2131,8 +2138,8 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         if has_sub(m) {
             // seta ›
             if sequoia() {
-                // Sequoia: 5,5 de largura e 9 de altura, a ponta a 18 da borda direita
-                let x = ww - 18.0 * sc - 5.5 * sc + 0.75 * sc;
+                // Sequoia: 5,5 de largura e 9 de altura, a ponta a 16 da borda direita (como o atalho)
+                let x = ww - 16.0 * sc - 5.5 * sc + 0.75 * sc;
                 draw_polyline(rt, fg, &[pt(x, cy - 4.5 * sc + 0.75 * sc), pt(x + 4.0 * sc, cy), pt(x, cy + 4.5 * sc - 0.75 * sc)], 1.5 * sc, false, None);
             } else {
                 let x = ww - INSET * sc - 12.0 * sc;

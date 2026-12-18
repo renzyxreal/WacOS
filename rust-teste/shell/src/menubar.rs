@@ -1862,6 +1862,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         TF_S1.with(|t| (t.clone(), t.clone()))
     } else if leo {
         TF_LEO.with(|t| (t.0.clone(), t.1.clone()))
+    } else if tema_seq() {
+        fontes_sequoia()
     } else {
         (s().tf.clone().unwrap(), s().tf_bold.clone().unwrap())
     };
@@ -1965,8 +1967,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             return;
         }
         // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 4 (medido a 2x no menu da
-        // Bateria aberto)
-        br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
+        // Bateria aberto); no escuro, branco a 12 % (medido no macOS 15 na Central, no Wi-Fi e num menu de app abertos)
+        br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.12) } else { col(0.0, 0.0, 0.0, 0.10) });
         rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 4.0, 4.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
@@ -1984,7 +1986,17 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             // Sequoia: o fundo do nome do app e dos títulos de menu vai 16 além do texto (o item tem 11), como no Mac
-            let mais = if !liquid::on() && !leo && matches!(k, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+            // e o dos símbolos da direita vai 12,5 além do desenho (o item tem 10 de cada lado), medido no macOS 15 na Central
+            // e no Espelhamento abertos
+            let mais = if liquid::on() || leo || s1 {
+                0.0
+            } else if matches!(k, Kind::App | Kind::Menu) {
+                MENU_FUNDO_EXTRA
+            } else if matches!(k, Kind::Logo | Kind::Clock) {
+                0.0
+            } else {
+                2.5
+            };
             highlight(rf(r.left - mais, r.top, r.right + mais, r.bottom));
         }
     };
@@ -3012,7 +3024,7 @@ fn largura_item(chave: &str) -> f32 {
     let w = match chave {
         "barra_wifi" => larg_sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, WIFI_PT_SEQUOIA, 18.0),
         "barra_som" => largura_som(st.phones, st.muted),
-        "barra_bateria" => s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0),
+        "barra_bateria" => if tema_seq() { largura_bateria(&fontes_sequoia().0) } else { s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0) },
         "barra_spotlight" => larg_sym("magnifyingglass", LUPA_PT_SEQUOIA, 15.0),
         "barra_siri" => larg_sym("apple.intelligence", 14.5, 16.0),
         "barra_ia" => return IA_W.get().max(9.0 + 2.0 * pad_item()),
@@ -4640,6 +4652,13 @@ pub fn displays() {
     }
     render_all();
     crate::apply_work_area();
+}
+/// Sequoia: SF 13 normal nos títulos e no relógio e 13 negrito no nome do app (larguras medidas no macOS 15)
+fn fontes_sequoia() -> (IDWriteTextFormat, IDWriteTextFormat) {
+    thread_local! {
+        static TF_SEQ: (IDWriteTextFormat, IDWriteTextFormat) = (ui::fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL), ui::fmt(13.0, DWRITE_FONT_WEIGHT_BOLD));
+    }
+    TF_SEQ.with(|t| (t.0.clone(), t.1.clone()))
 }
 fn formats() {
     // o Mac desenha a barra com vibrância: as letras parecem mais cheias

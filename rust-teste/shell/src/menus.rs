@@ -476,9 +476,11 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
     rt.GetTransform(&mut base);
     rt.PushAxisAlignedClip(&rf(0.0, if up { ARROW } else { 0.0 }, l.w, l.view - if down { ARROW } else { 0.0 }), D2D1_ANTIALIAS_MODE_ALIASED);
     rt.SetTransform(&mat::mul(&mat::trans(0.0, -l.scroll), &base));
-    let text = if s1 { col(0.0, 0.0, 0.0, 1.0) } else if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.88) };
-    let dim = if s1 { col(0.0, 0.0, 0.0, 0.5) } else if dark { col(1.0, 1.0, 1.0, 0.30) } else { col(0.0, 0.0, 0.0, 0.28) };
-    let gray = if s1 { text } else if dark { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) };
+    // Sequoia: texto a 85 % e item desativado e atalho a 25 %, como os menus do Shell (medidos no macOS 15)
+    let seq = !backdrop::liquid() && !crate::liquid::leopard() && !s1;
+    let text = if s1 { col(0.0, 0.0, 0.0, 1.0) } else if dark { col(1.0, 1.0, 1.0, if seq { 0.85 } else { 0.92 }) } else { col(0.0, 0.0, 0.0, if seq { 0.85 } else { 0.88 }) };
+    let dim = if s1 { col(0.0, 0.0, 0.0, 0.5) } else if dark { col(1.0, 1.0, 1.0, if seq { 0.25 } else { 0.30 }) } else { col(0.0, 0.0, 0.0, if seq { 0.25 } else { 0.28 }) };
+    let gray = if s1 { text } else if dark { col(1.0, 1.0, 1.0, if seq { 0.25 } else { 0.45 }) } else { col(0.0, 0.0, 0.0, if seq { 0.25 } else { 0.45 }) };
     if s1 {
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
     }
