@@ -51,15 +51,16 @@ use crate::launchpad;
 use crate::spotlight;
 use crate::{anim, apps, backdrop, liquid, log, menubar, shell, ui, vidro};
 
-const PW: f32 = 320.0;
-const M: f32 = 10.0;
-const G: f32 = 10.0;
+// Sequoia, medido no macOS 15: módulos de 64 com 8 entre eles e 9 até a borda do painel (298 de largura)
+const PW: f32 = 298.0;
+const M: f32 = 9.0;
+const G: f32 = 8.0;
 const COL: f32 = (PW - 2.0 * M - G) / 2.0;
-const CONN_H: f32 = 140.0;
+const CONN_H: f32 = 136.0;
 const BLOCK: f32 = 64.0;
 const EDIT: f32 = 40.0;
-const RADIUS: f32 = 18.0;
-const TILE_R: f32 = 12.0;
+const RADIUS: f32 = 16.0;
+const TILE_R: f32 = 13.0;
 const WM_CC_FRAME: u32 = WM_APP + 70;
 const WM_CC_UPDATE: u32 = WM_APP + 71;
 const WM_VEIL_CLICK: u32 = WM_APP + 72;
@@ -268,6 +269,9 @@ struct C {
     k_last_x: [f32; 2],
     k_hover: [f32; 2],
     hover: Ponto,
+    /// Sequoia: os módulos que mostram a seta (">") com o mouse em cima e qual está com o mouse agora (0 = nenhum)
+    mods_seq: Vec<(i32, RectF)>,
+    zona_seq: i32,
     k_frame: f64,
     preview: Vec<String>,
     drag_id: String,
@@ -339,6 +343,8 @@ fn c() -> &'static mut C {
         k_last_x: [-1.0; 2],
         k_hover: [0.0; 2],
         hover: pt(-1.0, -1.0),
+        mods_seq: Vec::new(),
+        zona_seq: 0,
         k_frame: 0.0,
         preview: Vec::new(),
         drag_id: String::new(),
@@ -1637,7 +1643,8 @@ fn colors() -> Pal {
         return Pal { tint: col(1.0, 1.0, 1.0, 0.96), tile: col(0.0, 0.0, 0.0, 0.045), tile_line: col(0.0, 0.0, 0.0, 0.16), text: col(0.0, 0.0, 0.0, 0.92), text2: col(0.0, 0.0, 0.0, 0.55), off: col(1.0, 1.0, 1.0, 1.0), off_glyph: col(0.25, 0.25, 0.27, 1.0), track: col(0.0, 0.0, 0.0, 0.2), fill: col(0.24, 0.47, 0.87, 1.0), knob_icon: col(0.0, 0.0, 0.0, 0.6) };
     }
     if ui::dark() {
-        return Pal { tint: if tahoe() { col(0.11, 0.11, 0.12, 0.42) } else { crate::som::tinta_sequoia(true) }, tile: col(1.0, 1.0, 1.0, 0.09), tile_line: col(1.0, 1.0, 1.0, 0.10), text: col(1.0, 1.0, 1.0, 0.94), text2: col(1.0, 1.0, 1.0, 0.55), off: col(1.0, 1.0, 1.0, 0.16), off_glyph: col(1.0, 1.0, 1.0, 0.9), track: col(1.0, 1.0, 1.0, 0.14), fill: col(1.0, 1.0, 1.0, 0.95), knob_icon: col(0.0, 0.0, 0.0, 0.55) };
+        // Sequoia no escuro: títulos a 90 % e subtítulos a 69 % (medidos no macOS 15)
+        return Pal { tint: if tahoe() { col(0.11, 0.11, 0.12, 0.42) } else { crate::som::tinta_sequoia(true) }, tile: col(1.0, 1.0, 1.0, 0.09), tile_line: col(1.0, 1.0, 1.0, 0.10), text: col(1.0, 1.0, 1.0, if tahoe() { 0.94 } else { 0.90 }), text2: col(1.0, 1.0, 1.0, if tahoe() { 0.55 } else { 0.69 }), off: col(1.0, 1.0, 1.0, 0.16), off_glyph: col(1.0, 1.0, 1.0, 0.9), track: col(1.0, 1.0, 1.0, 0.14), fill: col(1.0, 1.0, 1.0, 0.95), knob_icon: col(0.0, 0.0, 0.0, 0.55) };
     }
     Pal { tint: if tahoe() { col(0.96, 0.96, 0.97, 0.42) } else { crate::som::tinta_sequoia(false) }, tile: col(1.0, 1.0, 1.0, 0.55), tile_line: col(0.0, 0.0, 0.0, 0.06), text: col(0.0, 0.0, 0.0, 0.88), text2: col(0.0, 0.0, 0.0, 0.50), off: col(0.0, 0.0, 0.0, 0.10), off_glyph: col(0.0, 0.0, 0.0, 0.75), track: col(0.0, 0.0, 0.0, 0.09), fill: col(1.0, 1.0, 1.0, 1.0), knob_icon: col(0.0, 0.0, 0.0, 0.55) }
 }
@@ -2028,6 +2035,20 @@ fn paint() {
     }
     veil_opacity(mo.fade);
 }
+/// a seta das opções do Sequoia: 5 × 9 com a ponta a 10,5 da borda direita, branca a 36 % no escuro (medida no macOS 15)
+unsafe fn seta_opcoes(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, direita: f32, cy: f32) {
+    let x = direita - 11.0;
+    let Ok(pg) = ui::d2d().CreatePathGeometry() else { return };
+    let Ok(sk) = pg.Open() else { return };
+    sk.BeginFigure(pt(x - 4.5, cy - 4.5), D2D1_FIGURE_BEGIN_HOLLOW);
+    sk.AddLine(pt(x, cy));
+    sk.AddLine(pt(x - 4.5, cy + 4.5));
+    sk.EndFigure(D2D1_FIGURE_END_OPEN);
+    let _ = sk.Close();
+    let ss = ui::d2d().CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() }, None).ok();
+    br.SetColor(&if ui::dark() { col(1.0, 1.0, 1.0, 0.36) } else { col(0.0, 0.0, 0.0, 0.36) });
+    dc.DrawGeometry(&pg, br, 1.4, ss.as_ref());
+}
 unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     let cs = c();
     let st = snapshot();
@@ -2053,8 +2074,14 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
             }
             (leo_fmt(13.0, true, false), leo_fmt(11.0, false, false), t)
         };
+        // Sequoia: títulos em 12 semibold e o resto em 10 (larguras medidas no macOS 15)
+        static SEQ: (IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat) = criar_fontes(12.0, 10.0, 10.0);
     }
-    let (tf_bold, tf_small, tf_tile) = if leo { LEO.with(|l| (l.0.clone(), l.1.clone(), l.2.clone())) } else { (cs.tf_bold.clone().unwrap(), cs.tf_small.clone().unwrap(), cs.tf_tile.clone().unwrap()) };
+    let (tf_bold, tf_small, tf_tile) = if leo {
+        LEO.with(|l| (l.0.clone(), l.1.clone(), l.2.clone()))
+    } else {
+        SEQ.with(|l| (l.0.clone(), l.1.clone(), l.2.clone()))
+    };
     if leo {
         if !cs.back.0.is_null() && IsWindowVisible(cs.back).as_bool() {
             let _ = ShowWindow(cs.back, SW_HIDE);
@@ -2092,8 +2119,19 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         dc.DrawRoundedRectangle(&comum::rr(rf(1.5, 1.5, PW - 1.5, ph - 1.5), r_ - 1.0, r_ - 1.0), &br, 1.0, None);
     }
     cs.hits.clear();
+    cs.mods_seq.clear();
     let blue = ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0));
     let hit = |id: HitId, r: RectF| c().hits.push(Hit { id, r, arg: -1 });
+    // Sequoia: com o mouse em cima, o módulo mostra a seta das opções (">") a 12 da borda direita (medido no macOS 15)
+    let com_seta = !leo && !liquid::on();
+    let seta = |id: i32, r: RectF, cy: f32| {
+        if com_seta {
+            c().mods_seq.push((id, r));
+            if c().zona_seq == id {
+                seta_opcoes(dc, &br, r.right, cy);
+            }
+        }
+    };
     // conectividade
     let conn = rf(M, M, M + COL, M + CONN_H);
     tile(dc, &br, &p, conn);
@@ -2118,25 +2156,28 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         (HitId::Airdrop, HitId::Airdrop, "proprio.airdrop", 0xE72D, "AirDrop".into(), air_sub, st.airdrop > 0),
     ];
     for (i, row) in rows.iter().enumerate() {
-        let cy = conn.top + 26.0 + i as f32 * 44.0;
-        let cc = pt(conn.left + 26.0, cy);
-        circle(dc, &br, &p, cc, 15.0, row.6, row.2, row.3, blue);
-        text(dc, &br, &row.4, rf(cc.x + 22.0, cy - 15.0, conn.right - 6.0, cy + 1.0), &tf_bold, p.text);
-        text(dc, &br, &row.5, rf(cc.x + 22.0, cy + 1.0, conn.right - 6.0, cy + 15.0), &tf_small, p.text2);
+        // Sequoia: círculos de 26 a cada 40, o centro a 23,5 da borda e o texto 21,5 depois dele
+        let cy = conn.top + 28.5 + i as f32 * 40.0;
+        let cc = pt(conn.left + 23.5, cy);
+        circle(dc, &br, &p, cc, 13.0, row.6, row.2, row.3, blue);
+        text(dc, &br, &row.4, rf(cc.x + 21.5, cy - 14.0, conn.right - 6.0, cy), &tf_bold, p.text);
+        text(dc, &br, &row.5, rf(cc.x + 21.5, cy, conn.right - 6.0, cy + 14.0), &tf_small, p.text2);
         hit(row.0, rf(cc.x - 16.0, cy - 16.0, cc.x + 16.0, cy + 16.0));
         hit(row.1, rf(cc.x + 18.0, cy - 18.0, conn.right, cy + 18.0));
+        seta(1 + i as i32, rf(conn.left, cy - 20.0, conn.right, cy + 20.0), cy - 1.0);
     }
     // Foco
     let x2 = M + COL + G;
-    let focus = rf(x2, M, PW - M, M + 65.0);
+    let focus = rf(x2, M, PW - M, M + BLOCK);
     tile(dc, &br, &p, focus);
-    circle(dc, &br, &p, pt(focus.left + 26.0, (focus.top + focus.bottom) / 2.0), 15.0, st.focus, "moon.fill", 0xE708, col(0.37, 0.36, 0.90, 1.0));
-    text(dc, &br, &tr("Foco"), rf(focus.left + 48.0, focus.top, focus.right - 6.0, focus.bottom), &tf_bold, p.text);
+    circle(dc, &br, &p, pt(focus.left + 23.5, (focus.top + focus.bottom) / 2.0), 13.0, st.focus, "moon.fill", 0xE708, col(0.37, 0.36, 0.90, 1.0));
+    text(dc, &br, &tr("Foco"), rf(focus.left + 45.0, focus.top, focus.right - 6.0, focus.bottom), &tf_bold, p.text);
     hit(HitId::Focus, focus);
+    seta(4, focus, (focus.top + focus.bottom) / 2.0);
     // Organizador Visual e Espelhar Tela
     let sw = (COL - G) / 2.0;
-    let mc = rf(x2, M + 75.0, x2 + sw, M + CONN_H);
-    let mir = rf(x2 + sw + G, M + 75.0, PW - M, M + CONN_H);
+    let mc = rf(x2, M + BLOCK + G, x2 + sw, M + CONN_H);
+    let mir = rf(x2 + sw + G, M + BLOCK + G, PW - M, M + CONN_H);
     for (r, sy, fb, label, id) in [(mc, "proprio.organizador", 0xE7C4u16, tr("Organizador\nVisual"), HitId::Stage), (mir, "rectangle.on.rectangle", 0xEC15, tr("Espelhar\nTela"), HitId::Mirror)] {
         tile(dc, &br, &p, r);
         let aceso = id == HitId::Stage && palco::on();
@@ -2152,48 +2193,53 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         // Sequoia: o símbolo maior e semibold, como no Mac
         let (meio, alto, peso) = if liquid::on() || leo { (10.0, 16.0, 0.0) } else { (10.6, 16.2, 0.18) };
         sym_peso(dc, &br, sy, fb, rf(cx - meio, r.top + 10.5, cx + meio, r.top + 10.5 + alto), if aceso { col(1.0, 1.0, 1.0, 1.0) } else { p.text }, peso);
-        text(dc, &br, &label, rf(r.left + 2.0, r.top + 30.0, r.right - 2.0, r.bottom - 4.0), &tf_tile, p.text);
+        // Sequoia: o rótulo com o topo das letras a 34 do topo do botão (medido no macOS 15)
+        text(dc, &br, &label, rf(r.left + 2.0, r.top + if leo { 30.0 } else { 32.0 }, r.right - 2.0, r.bottom - 2.0), &tf_tile, p.text);
         hit(id, r);
     }
     // Tela (brilho)
     let mut y = M + CONN_H + G;
     let disp = rf(M, y, PW - M, y + BLOCK);
     tile(dc, &br, &p, disp);
-    text(dc, &br, &tr("Tela"), rf(disp.left + 12.0, disp.top + 6.0, disp.right - 12.0, disp.top + 26.0), &tf_bold, p.text);
+    // Sequoia: o título e o controle a 11 da borda, o controle de 22 a 29 do topo
+    text(dc, &br, &tr("Tela"), rf(disp.left + 11.0, disp.top + 5.0, disp.right - 11.0, disp.top + 25.0), &tf_bold, p.text);
     hit(HitId::Display, rf(disp.left, disp.top, disp.right, disp.top + 28.0));
-    let bt = rf(disp.left + 12.0, disp.top + 32.0, disp.right - 12.0, disp.top + 54.0);
+    let bt = rf(disp.left + 11.0, disp.top + 29.0, disp.right - 11.0, disp.top + 51.0);
     slider(dc, &br, &p, bt, if st.bright >= 0.0 { st.bright } else { 1.0 }, "sun.max", 0xE706);
     if st.bright >= 0.0 {
         hit(HitId::Bright, bt);
     }
+    seta(5, disp, disp.top + 14.5);
     // Som e a saída de áudio
     y += BLOCK + G;
     let snd = rf(M, y, PW - M, y + BLOCK);
     tile(dc, &br, &p, snd);
-    text(dc, &br, &tr("Som"), rf(snd.left + 12.0, snd.top + 6.0, snd.right - 12.0, snd.top + 26.0), &tf_bold, p.text);
+    text(dc, &br, &tr("Som"), rf(snd.left + 11.0, snd.top + 5.0, snd.right - 11.0, snd.top + 25.0), &tf_bold, p.text);
     hit(HitId::Sound, rf(snd.left, snd.top, snd.right - 50.0, snd.top + 28.0));
-    let vt = rf(snd.left + 12.0, snd.top + 32.0, snd.right - 50.0, snd.top + 54.0);
+    let vt = rf(snd.left + 11.0, snd.top + 29.0, snd.right - 45.0, snd.top + 51.0);
     slider(dc, &br, &p, vt, if st.mute { 0.0 } else { st.volume }, if st.mute || st.volume == 0.0 { "speaker.fill" } else { "speaker.wave.2.fill" }, 0xE767);
     hit(HitId::Volume, vt);
-    let oc = pt(snd.right - 26.0, (vt.top + vt.bottom) / 2.0);
-    circle(dc, &br, &p, oc, 14.0, false, "airplay.audio", 0xE7F5, blue);
+    let oc = pt(snd.right - 24.0, (vt.top + vt.bottom) / 2.0);
+    circle(dc, &br, &p, oc, 13.0, false, "airplay.audio", 0xE7F5, blue);
     hit(HitId::Output, rf(oc.x - 16.0, oc.y - 16.0, oc.x + 16.0, oc.y + 16.0));
+    seta(6, snd, snd.top + 14.5);
     // Tocando agora
     y += BLOCK + G;
     let med = rf(M, y, PW - M, y + BLOCK);
     tile(dc, &br, &p, med);
-    let art = rf(med.left + 10.0, med.top + 10.0, med.left + 54.0, med.top + 54.0);
+    // Sequoia: a capa de 42 a 11 da borda e o título 8 depois dela
+    let art = rf(med.left + 11.0, med.top + 11.0, med.left + 53.0, med.top + 53.0);
     if cs.art.is_some() && st.has_media {
-        draw_art(dc, art, 7.0, 44.0);
+        draw_art(dc, art, 7.0, 42.0);
     } else {
         br.SetColor(&p.off);
         dc.FillRoundedRectangle(&comum::rr(art, 7.0, 7.0), &br);
         sym(dc, &br, "music.note", 0xEC4F, rf(art.left + 13.0, art.top + 12.0, art.right - 13.0, art.bottom - 12.0), col(1.0, 0.24, 0.33, 1.0));
     }
     let title = if st.has_media && !st.title.is_empty() { st.title.clone() } else { tr("Nada tocando") };
-    text(dc, &br, &title, rf(art.right + 10.0, if st.has_media { med.top + 14.0 } else { med.top }, med.right - 70.0, if st.has_media { med.top + 32.0 } else { med.bottom }), &tf_bold, p.text);
+    text(dc, &br, &title, rf(art.right + 8.0, if st.has_media { med.top + 14.0 } else { med.top }, med.right - 70.0, if st.has_media { med.top + 32.0 } else { med.bottom }), &tf_bold, p.text);
     if st.has_media {
-        text(dc, &br, &st.artist, rf(art.right + 10.0, med.top + 32.0, med.right - 70.0, med.top + 48.0), &tf_small, p.text2);
+        text(dc, &br, &st.artist, rf(art.right + 8.0, med.top + 32.0, med.right - 70.0, med.top + 48.0), &tf_small, p.text2);
     }
     let ctl = if st.has_media { p.text } else { p.text2 };
     let cy = (med.top + med.bottom) / 2.0;
@@ -2233,7 +2279,8 @@ fn place() {
     let (wpx, hpx) = ((panel_w() * k).round() as i32, (panel_h() * k).round() as i32);
     unsafe {
         let barra = if mi.dwFlags & MONITORINFOF_PRIMARY != 0 { menubar::height() } else { menubar::reserved_on(prim) };
-        let mut x = mi.rcMonitor.right - wpx - (8.0 * k).round() as i32;
+        // Sequoia: 6 da borda direita e 6 abaixo da barra (medido no macOS 15)
+        let mut x = mi.rcMonitor.right - wpx - (6.0 * k).round() as i32;
         let mut y = mi.rcMonitor.top + barra + (6.0 * k).round() as i32;
         // Tahoe (seção 40): os módulos começam 12 abaixo da barra e terminam a 14 da borda direita
         if tahoe() {
@@ -4073,6 +4120,8 @@ fn run_extra(id: &str) {
 fn hide_now() {
     let cs = c();
     cs.closing = false;
+    cs.zona_seq = 0;
+    cs.hover = pt(-1.0, -1.0);
     cs.detail = None;
     cs.editing = false;
     unsafe {
@@ -4535,6 +4584,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_MOUSELEAVE => {
             cs.hover = pt(-1.0, -1.0);
+            if cs.zona_seq != 0 {
+                cs.zona_seq = 0;
+                if !tahoe() {
+                    paint();
+                }
+            }
             if tahoe() {
                 paint();
                 ui::frame_clock(h, WM_CC_FRAME, true);
@@ -4581,6 +4636,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                     }
                 }
                 return LRESULT(0);
+            }
+            if !tahoe() && cs.drag.is_none() && w.0 & 1 == 0 {
+                // Sequoia: a seta aparece no módulo com o mouse em cima; só redesenha quando o módulo muda
+                if cs.hover.x < 0.0 {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut t);
+                }
+                cs.hover = p;
+                let z = cs.mods_seq.iter().find(|m| inside(&m.1, p)).map_or(0, |m| m.0);
+                if z != cs.zona_seq {
+                    cs.zona_seq = z;
+                    paint();
+                }
             }
             if tahoe() {
                 if cs.hover.x < 0.0 {
@@ -4700,11 +4768,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     }
     DefWindowProcW(h, m, w, l)
 }
-fn formats() {
-    let cs = c();
-    let b = ui::fmt(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    let s = ui::fmt(11.0, DWRITE_FONT_WEIGHT_NORMAL);
-    let t = ui::format(11.0, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+/// as fontes da Central: título (semibold), texto pequeno, rótulo dos botões e símbolos
+fn criar_fontes(tit: f32, peq: f32, rot: f32) -> (IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat) {
+    let b = ui::fmt(tit, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let s = ui::fmt(peq, DWRITE_FONT_WEIGHT_NORMAL);
+    let t = ui::format(rot, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_CENTER);
     let g = ui::format(14.0, DWRITE_FONT_WEIGHT_NORMAL, true, DWRITE_TEXT_ALIGNMENT_CENTER);
     unsafe {
         for tf in [&b, &s, &g] {
@@ -4716,6 +4784,11 @@ fn formats() {
         trimming(&b);
         trimming(&s);
     }
+    (b, s, t, g)
+}
+fn formats() {
+    let cs = c();
+    let (b, s, t, g) = criar_fontes(13.0, 11.0, 11.0);
     cs.tf_bold = Some(b);
     cs.tf_small = Some(s);
     cs.tf_tile = Some(t);
@@ -5030,7 +5103,7 @@ pub fn foto(tela_w: f32, detalhe: Option<&str>, editando: bool) {
         }
     }
     let (wd, hd) = (panel_w(), panel_h());
-    let mut x = tela_w - wd - 8.0;
+    let mut x = tela_w - wd - 6.0;
     let mut y = menubar::bar_pt() + 6.0;
     if tahoe() {
         x = tela_w - wd - (14.0 - T_M);
