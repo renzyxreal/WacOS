@@ -466,6 +466,17 @@ fn attach_drag_image(d: &IDataObject, path: &str) {
         }
     }
 }
+/// A barra lateral só oferece ao Dock uma referência, nunca uma operação de arquivo.
+pub fn drag_sidebar(path: &str) {
+    let Some(d) = dock_pastas::objeto(path) else { return };
+    unsafe {
+        attach_drag_image(&d, path);
+        if SHDoDragDrop(s().hwnd, &d, None, DROPEFFECT_LINK).ok() == Some(DROPEFFECT_LINK) {
+            flash(&tr("Adicionado ao Dock"));
+        }
+    }
+}
+
 pub fn start_drag_out() {
     let paths = selected_paths();
     if paths.is_empty() {

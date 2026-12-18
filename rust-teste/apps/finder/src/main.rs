@@ -917,6 +917,11 @@ fn is_toggle_hidden_key(v: VIRTUAL_KEY, lparam: isize, ctrl: bool, shift: bool) 
     false
 }
 fn handle_key(mut vk: u16, lparam: isize) -> bool {
+    if VIRTUAL_KEY(vk) == VK_ESCAPE && s().side_press >= 0 {
+        cancel_sidebar_drag();
+        unsafe { let _ = ReleaseCapture(); }
+        return true;
+    }
     let (ctrl, shift, alt) = (key(VK_CONTROL), key(VK_SHIFT), key(VK_MENU));
     if VIRTUAL_KEY(vk) == VK_PROCESSKEY && ctrl && lparam != 0 {
         let sc = ((lparam >> 16) & 0xFF) as u32;
@@ -1491,6 +1496,13 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let _ = SetCursor(LoadCursorW(None, if edge { IDC_SIZEWE } else if txt { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default());
             return LRESULT(1);
         }
+        WM_CAPTURECHANGED | WM_CANCELMODE if s().side_press >= 0 => {
+            cancel_sidebar_drag();
+            if m == WM_CANCELMODE {
+                let _ = ReleaseCapture();
+            }
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => {
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut t);
@@ -1869,6 +1881,30 @@ fn no_icone_ou_nome(i: usize, p: Ponto) -> bool {
     let tw = text_width(&s().items[i].label.clone(), &s().f.row.clone());
     p.y >= l.top && p.y < l.bottom && p.x >= l.left - 2.0 && p.x <= (l.left + tw + 4.0).min(l.right)
 }
+fn leave_sidebar(start: Ponto, p: Ponto, width: f32, height: f32) -> bool {
+    let outside = p.x < 0.0 || p.x >= width || p.y < 0.0 || p.y >= height;
+    outside && (p.x - start.x).abs().max((p.y - start.y).abs()) > 4.0
+}
+
+#[test]
+fn drag_out_of_sidebar_keeps_clicks_and_reordering_inside() {
+    let start = pt(90.0, 70.0);
+    assert!(!leave_sidebar(start, pt(91.0, 71.0), 180.0, 600.0));
+    assert!(!leave_sidebar(start, pt(90.0, 560.0), 180.0, 600.0));
+    assert!(!leave_sidebar(pt(178.0, 70.0), pt(181.0, 70.0), 180.0, 600.0));
+    for p in [pt(200.0, 70.0), pt(90.0, 600.0), pt(-2.0, 70.0), pt(90.0, -8.0)] {
+        assert!(leave_sidebar(start, p, 180.0, 600.0));
+    }
+}
+
+fn cancel_sidebar_drag() {
+    s().side_press_path.clear();
+    s().side_press = -1;
+    s().side_dragging = false;
+    s().side_insert = -1;
+    invalidate();
+}
+
 unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
     let p = to_dip(l);
     if let Some(offset) = *COL_SCROLL_DRAG.get() {
@@ -1944,12 +1980,30 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
         quicklook::ql_seek_at(p.x);
     } else if s().opt_slider_drag {
         opcoes::opt_slider(p.x);
-    } else if s().side_press >= 0 && s().side[s().side_press as usize].fav >= 0 {
-        // arrastando um favorito
-        if !s().side_dragging && (p.y - s().side_press_pt.y).abs() > 4.0 {
-            s().side_dragging = true;
+    } else if s().side_press >= 0 {
+        let row = s().side.get(s().side_press as usize);
+        let Some(row) = row.filter(|e| e.path == s().side_press_path) else {
+            cancel_sidebar_drag();
+            let _ = ReleaseCapture();
+            return;
+        };
+        let dy = (p.y - s().side_press_pt.y).abs();
+        if w.0 & MK_LBUTTON.0 as usize == 0 || GetCapture() != h {
+            cancel_sidebar_drag();
+            if GetCapture() == h { let _ = ReleaseCapture(); }
+            return;
         }
-        if s().side_dragging {
+        if leave_sidebar(s().side_press_pt, p, s().lay.sidebar_w, client_dip().1) {
+            let path = row.path.clone();
+            cancel_sidebar_drag();
+            let _ = ReleaseCapture();
+            if std::path::Path::new(&path).is_absolute() {
+                drop::drag_sidebar(&path);
+            }
+            return;
+        }
+        if row.fav >= 0 && (s().side_dragging || dy > 4.0) {
+            s().side_dragging = true;
             s().side_insert = fav_insert_at(p.y);
             invalidate();
         }
@@ -2096,6 +2150,7 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
         return;
     }
     if row >= 0 {
+        s().side_press_path = s().side[row as usize].path.clone();
         s().side_press = row;
         s().side_press_pt = p;
         s().side_dragging = false;
@@ -2291,8 +2346,13 @@ unsafe fn on_lbutton_up(h: HWND, w: WPARAM, l: LPARAM) {
     }
     if s().side_press >= 0 {
         let row = s().side_press;
+        let path = std::mem::take(&mut s().side_press_path);
         s().side_press = -1;
         let _ = ReleaseCapture();
+        if !s().side.get(row as usize).is_some_and(|e| e.path == path) {
+            cancel_sidebar_drag();
+            return;
+        }
         if s().side_dragging {
             // favorito arrastado: muda de lugar
             s().side_dragging = false;
