@@ -552,7 +552,13 @@ fn read(dlg: HWND) -> Option<Request> {
             }
         };
         let n = cb(CB_GETCOUNT, 0, 0);
+        // A leitura roda na thread dos eventos do Shell: um controle ocupado não pode prendê-la.
+        let limite = unsafe { GetTickCount64() } + 1800;
         for i in 0..n.clamp(0, 64) as usize {
+            if unsafe { GetTickCount64() } >= limite {
+                log!("diálogo: leitura dos filtros interrompida pelo limite de tempo");
+                break;
+            }
             let len = cb(CB_GETLBTEXTLEN, i, 0);
             if !(0..511).contains(&len) {
                 continue;
@@ -1275,7 +1281,7 @@ unsafe extern "system" fn on_dialog(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, obj: 
         shared(|s| s.orig_pos.insert(k, orig));
     }
     // tira a original da tela; se não der (programa elevado), ela fica
-    if SetWindowPos(hwnd, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).is_err() {
+    if SetWindowPos(hwnd, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
         shared(|s| s.busy.remove(&k));
         unveil(hwnd);
         return;
