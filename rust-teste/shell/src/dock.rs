@@ -2030,7 +2030,7 @@ fn animating() -> bool {
 }
 /// o vidro do Dock pelo shader do rust-glass, com o toque do ButtonGroup (só na horizontal, com o vidro real e sem
 /// os ícones de vidro). false = o vidro de sempre
-unsafe fn dock_liq(w: i32, h: i32, rad: f32, k: f32) -> bool {
+unsafe fn dock_liq(after: HWND, x: i32, y: i32, w: i32, h: i32, rad: f32, k: f32) -> bool {
     use comum::liquido::{self, Corner, Material, Vidro, V2};
     let st = d();
     if !liquido::ligado() || !backdrop::real() || comum::liquido_gpu::falhou() {
@@ -2042,9 +2042,10 @@ unsafe fn dock_liq(w: i32, h: i32, rad: f32, k: f32) -> bool {
     const M: f32 = 41.0;
     let mpx = (M * k).round() as i32;
     st.liq_margem = mpx;
-    let mut wr = RECT::default();
-    let _ = GetWindowRect(st.back, &mut wr);
-    let _ = SetWindowPos(st.back, None, wr.left - mpx, wr.top - mpx, w + 2 * mpx, h + 2 * mpx, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+    // um movimento só, já no tamanho com a margem: antes a janela ia para o tamanho do Dock e depois crescia, e o
+    // compositor mostrava às vezes o quadro do meio (o vidro deslocado pela margem, ou sumido) a cada quadro da
+    // animação do toque: o vidro do Dock piscava enquanto o mouse andava nele
+    let _ = SetWindowPos(st.back, after, x - mpx, y - mpx, w + 2 * mpx, h + 2 * mpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     let (w, h) = (w + 2 * mpx, h + 2 * mpx);
     let m = mpx as f32 / k;
     // tudo em DIPs da janela do vidro: o retângulo local do Dock (deitado ou em pé) passado para a janela
@@ -2233,10 +2234,10 @@ fn paint_back() {
         st.last_bg = st.bg;
         let rad = dock_radius();
         if st.glass {
-            let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            if dock_liq(w, h, rad, k) {
+            if dock_liq(after, x, y, w, h, rad, k) {
                 return;
             }
+            let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             backdrop::set(st.back, w as f32, h as f32, rad * k, glass_tint());
             return;
         }
@@ -2787,8 +2788,8 @@ fn paint_v() {
     unsafe {
         paint_on(&rt, k, lbox);
     }
-    ui::gpu_end(&mut st.gi);
     if st.foto.is_some() {
+        ui::gpu_end(&mut st.gi);
         return;
     }
     unsafe {
@@ -2818,6 +2819,10 @@ fn paint_v() {
             backdrop::set_lentes(st.back, &st.lentes);
         }
     }
+    // os ícones vão para a tela só depois do vidro de trás (o fundo e os ladrilhos de vidro de cada ícone) já
+    // redesenhado: o Present da cadeia sai no próximo quadro, a Composição um pouco depois, e com o Present antes os
+    // ladrilhos chegavam um quadro atrás dos ícones e se arrastavam atrás deles quando o Dock mexia
+    ui::gpu_end(&mut st.gi);
     update_thumbs(st.bg.top + pad_top() + st.tile);
 }
 /// a barrinha da borda com o Dock oculto (ocultar automático ou inteligente): 1/3 da tela, centrada, a 4 pt da borda,
