@@ -3512,8 +3512,12 @@ pub fn rodar(args: &[String]) -> i32 {
         if so_dock {
             log!("modo: só Dock e barra de menus");
         }
+        if shell::setting("worker_watch", "1") != "0" {
         instalados::start();
+    }
+        if shell::setting("worker_index", "1") != "0" {
         indice::start();
+    }
         if !so_dock {
             revelar::start();
             ponteiro::start();
@@ -3540,7 +3544,9 @@ pub fn rodar(args: &[String]) -> i32 {
         }
         jogo::start();
         leve::start();
-        crate::neve::start(); // a thread confere o ajuste sozinha; desligado, a janela fica escondida
+        if shell::setting("worker_snow", "1") != "0" {
+        crate::neve::start();
+    } // a thread confere o ajuste sozinha; desligado, a janela fica escondida
         brilho::start();
         gestos::sync();
         crate::mouse_atalhos::start(hi);

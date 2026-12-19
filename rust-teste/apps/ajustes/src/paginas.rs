@@ -879,6 +879,23 @@ pub fn atualizacao() -> Page {
     crate::w_update::adicionar(&mut p, &format!("{} ({})", i.windows, i.build));
     p
 }
+fn background_modules() -> Page {
+    let mut page = Page::default();
+    let mut rows = Vec::new();
+    for (key, label) in [
+        ("worker_index", tr_pick("Índice de arquivos", "File index")),
+        ("worker_watch", tr_pick("Monitor de apps instalados", "Installed app watcher")),
+        ("worker_snow", tr_pick("Neve", "Snow overlay")),
+    ] {
+        rows.push(toggle(&label, move || setting(key, "1") != "0",
+            move |on| set_setting(key, if on { "1" } else { "0" }), ""));
+    }
+    rows.push(note(&tr_pick("Reinicie o Shell para aplicar. Sem o monitor, a lista de apps pode ficar desatualizada.",
+        "Restart the Shell to apply. Without the watcher, changes to installed apps may be delayed.")));
+    page.groups.push(g0(rows));
+    page
+}
+
 pub fn inicio() -> Page {
     let mut p = Page::default();
     let mut gr = g(vec![], "Abrir ao Iniciar Sessão", "Estes itens abrem automaticamente quando você inicia a sessão.");
@@ -1269,6 +1286,7 @@ fn general_page(personal: bool) -> Page {
         button("Alternar entre Windows e WacOS", "Alternar agora", alternar_desktop, "Fecha ou abre o Shell nesta sessão, sem alterar a inicialização."),
         button("Parar de usar o WacOS", "Desligar…", turn_shell_off, "Fecha o Shell e devolve a barra de tarefas e o Explorador do Windows"),
     ];
+    wacos.push(link_subpagina(&tr_pick("Módulos em segundo plano", "Background modules"), &tr_pick("Módulos em segundo plano", "Background modules"), background_modules, 0xE713, C_GRAY));
     // só com a tarefa WacOS-Admin instalada (sem ela o Shell não tem como se elevar), ou se já estava ligado (para
     // poder desligar)
     if setting("executar_admin", "0") == "1" || admin_task_cached() {
