@@ -1135,6 +1135,7 @@ fn on_snap(snap: Vec<WinSnap>) {
         }
         false
     });
+    crate::ilha::copy_progress(rows.iter().find(|row| matches!(row.kind, Kind::Copy | Kind::Move) && row.pct >= 0.0).map(|row| row.pct));
     st.rows = rows;
     if fresh {
         st.dismissed = false; // operação nova: a janela volta, mesmo que tenha sido fechada

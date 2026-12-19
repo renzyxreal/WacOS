@@ -50,6 +50,11 @@ const WM_IL_MEDIA: u32 = WM_APP + 2;
 const WM_IL_CAPS: u32 = WM_APP + 3;
 const WM_IL_PRIV: u32 = WM_APP + 4;
 const WM_IL_DOWN: u32 = WM_APP + 5;
+const WM_IL_TRANSFER: u32 = WM_APP + 64;
+static TRANSFERS: AtomicBool = AtomicBool::new(false);
+static COPY_PERCENT: AtomicI32 = AtomicI32::new(-1);
+static DOWNLOAD_KIB: AtomicI32 = AtomicI32::new(-1);
+static WATCHING_PART: AtomicBool = AtomicBool::new(false);
 const WM_IL_BRI: u32 = WM_APP + 6;
 const WM_IL_BOTAO: u32 = WM_APP + 7;
 // a IA da Ilha: WM_IL_IA (Win+J / `assistente`), WM_IL_PALAVRA (voz::palavra ouviu o nome), WM_IL_VOZ (o ditado),
@@ -167,6 +172,7 @@ enum Mode {
     Hidden,
     Idle,
     Media,
+    Transfer,
     Timer,
     Hud,
     Peek,
@@ -2094,6 +2100,57 @@ fn start_privacy() {
 }
 
 // ================= downloads concluídos (pasta Downloads, ReadDirectoryChangesW)
+fn transfer_label(copy: i32, kib: i32) -> Option<(&'static str, String)> {
+    if copy >= 0 {
+        Some(("doc.on.doc", format!("{}%", copy.min(100))))
+    } else if kib >= 1024 * 1024 {
+        Some(("arrow.down", format!("{:.1}G", kib as f64 / 1048576.0)))
+    } else if kib >= 1024 {
+        Some(("arrow.down", format!("{}M", kib / 1024)))
+    } else if kib >= 0 {
+        Some(("arrow.down", format!("{kib}K")))
+    } else {
+        None
+    }
+}
+
+#[test]
+fn file_activity_shows_measured_progress_without_guessing_totals() {
+    assert!(transfer_label(-1, -1).is_none());
+    assert_eq!(transfer_label(47, 1024).unwrap().1, "47%");
+    assert_eq!(transfer_label(-1, 12345).unwrap().1, "12M");
+    assert_eq!(transfer_label(-1, 1048576).unwrap().1, "1.0G");
+}
+
+fn transfer_changed(slot: &AtomicI32, value: i32) {
+    if slot.swap(value, Ordering::Relaxed) != value {
+        post(WM_IL_TRANSFER, 0, 0);
+    }
+}
+
+pub fn copy_progress(fraction: Option<f32>) {
+    if TRANSFERS.load(Ordering::Relaxed) {
+        transfer_changed(&COPY_PERCENT, fraction.map_or(-1, |f| (f.clamp(0.0, 1.0) * 100.0).round() as i32));
+    }
+}
+
+fn watch_partial(path: std::path::PathBuf) {
+    if !TRANSFERS.load(Ordering::Relaxed) || WATCHING_PART.swap(true, Ordering::AcqRel) { return; }
+    std::thread::spawn(move || {
+        let (mut last, mut idle) = (0, 0);
+        while TRANSFERS.load(Ordering::Relaxed) && idle < 30 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Ok(meta) = path.symlink_metadata() else { break };
+            if !meta.is_file() || !TRANSFERS.load(Ordering::Relaxed) { break; }
+            idle = if last == meta.len() { idle + 1 } else { 0 };
+            last = meta.len();
+            transfer_changed(&DOWNLOAD_KIB, (last / 1024).min(i32::MAX as u64) as i32);
+        }
+        transfer_changed(&DOWNLOAD_KIB, -1);
+        WATCHING_PART.store(false, Ordering::Release);
+    });
+}
+
 fn downloads_thread() {
     let dir = menubar::known_folder(&FOLDERID_Downloads);
     if dir.is_empty() {
@@ -2122,6 +2179,10 @@ fn downloads_thread() {
                         || low.starts_with('~')
                         || low.starts_with('.')
                         || name.contains('\\');
+                    if [".crdownload", ".part", ".partial", ".opdownload"].iter().any(|ext| low.ends_with(ext))
+                        && !name.contains(['/', '\\', ':']) {
+                        watch_partial(std::path::Path::new(&dir).join(&name));
+                    }
                     if !partial {
                         let full = format!("{dir}\\{name}");
                         std::thread::spawn(move || {
@@ -2680,6 +2741,9 @@ fn want() -> Mode {
         Mode::Timer
     } else if claude_ativo() {
         Mode::Claude
+    } else if TRANSFERS.load(Ordering::Relaxed)
+        && (COPY_PERCENT.load(Ordering::Relaxed) >= 0 || DOWNLOAD_KIB.load(Ordering::Relaxed) >= 0) {
+        Mode::Transfer
     } else if st.style == Style::Aviso && st.priv_ == 0 && !ia().mascote && !topo_revela() {
         Mode::Hidden
     } else {
@@ -2742,7 +2806,7 @@ fn size_of(m: Mode) -> Size {
             // o HUD do 10.5 pendurado reto da barra, cantos de painel 6/10
             return match m {
                 Mode::Idle => sz(NOTCH_W + pv, h, 0.0, 6.0),
-                Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
+                Mode::Media | Mode::Timer | Mode::Claude | Mode::Transfer => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
                 Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 0.0, 6.0),
                 Mode::Peek => sz(320.0, h + 50.0, 0.0, 10.0),
                 Mode::Open => sz(OPEN_W, h + BODY_H + letra_h(), 0.0, 10.0),
@@ -2751,7 +2815,7 @@ fn size_of(m: Mode) -> Size {
         }
         return match m {
             Mode::Idle => sz(NOTCH_W + pv, h, 6.0, 9.0),
-            Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
+            Mode::Media | Mode::Timer | Mode::Claude | Mode::Transfer => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
             Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 6.0, 9.0),
             Mode::Peek => sz(320.0 + 24.0, h + 50.0, 12.0, 20.0),
             Mode::Open => sz(OPEN_W + 38.0, h + BODY_H + letra_h(), 19.0, 24.0), // com as orelhas (19 em cima, 24 embaixo)
@@ -2760,7 +2824,7 @@ fn size_of(m: Mode) -> Size {
     }
     match m {
         Mode::Idle => sz(112.0 + pv, PILL_H, 11.0, 11.0),
-        Mode::Media | Mode::Timer | Mode::Claude => sz(150.0 + pv, PILL_H, 11.0, 11.0),
+        Mode::Media | Mode::Timer | Mode::Claude | Mode::Transfer => sz(150.0 + pv, PILL_H, 11.0, 11.0),
         Mode::Hud => sz(176.0, PILL_H, 11.0, 11.0),
         Mode::Peek => sz(320.0, 54.0, 20.0, 20.0),
         Mode::Open => {
@@ -8115,6 +8179,13 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
             draw_priv_dot(dc, br, closed_box)
         }
         Mode::Ia => draw_ia(dc, br, b),
+        Mode::Transfer => {
+            if let Some((icon, label)) = transfer_label(COPY_PERCENT.load(Ordering::Relaxed), DOWNLOAD_KIB.load(Ordering::Relaxed)) {
+                sym(dc, br, icon, rf(wing_l, cy - 7.0, wing_l + 16.0, cy + 7.0), WHITE);
+                text(dc, br, &label, &f.wing_r, rf(wing_r - 48.0, cy - 8.0, wing_r, cy + 8.0), WHITE);
+            }
+            draw_priv_dot(dc, br, closed_box);
+        }
         Mode::Claude => {
             draw_claude_fechada(dc, br, wing_l, wing_r, cy, closed_h);
             draw_priv_dot(dc, br, closed_box);
@@ -9129,6 +9200,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     paint();
                 }
             }
+            return LRESULT(0);
+        }
+        WM_IL_TRANSFER => {
+            update();
+            if st.shown && !st.running { paint(); }
             return LRESULT(0);
         }
         WM_IL_DOWN => {
@@ -10224,6 +10300,12 @@ pub fn reload() {
     }
     let was = st.on;
     st.on = shell::setting("ilha", "0") == "1" && !crate::liquid::system1_ajuste(); // System 1: sem a Ilha (nada moderno)
+    let transfers = st.on && shell::setting("ilha_transferencias", "0") == "1";
+    TRANSFERS.store(transfers, Ordering::Relaxed);
+    if !transfers {
+        COPY_PERCENT.store(-1, Ordering::Relaxed);
+        DOWNLOAD_KIB.store(-1, Ordering::Relaxed);
+    }
     vidro().on = shell::setting("ilha_vidro", "0") == "1"; // issue #468
     if vidro().on {
         if let Ok(hi) = unsafe { comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None) } {
