@@ -201,7 +201,7 @@ If the fonts, alert sounds or Tahoe cursor are missing (for example, in a packag
 sounds from [extratone/macOSsystemsounds](https://github.com/extratone/macOSsystemsounds), and the cursor from its
 DeviantArt page, which you download yourself.
 
-WacOS installs for your user only (no administrator rights) in `%LOCALAPPDATA%\Programs\WacOS`.
+WacOS installs for your account in `%LOCALAPPDATA%\Programs\WacOS`. Some options, such as changing system folder icons, can prompt for administrator approval.
 Everything it changes is logged in `instalacao.log` there. To uninstall, use **Settings > Apps > Installed apps >
 WacOS > Uninstall** (or open `WacOSSetup.exe` again). The old `instalar.cmd` / `desinstalar.cmd` scripts are still in
 the package for advanced use.
@@ -261,8 +261,9 @@ Fair question for anything that replaces your taskbar. You don't have to trust t
 
   Links, web searches and the DeviantArt cursor page open in your browser. Run WacOS behind a firewall like
   simplewall or GlassWire and watch for yourself (the update check shows up as `powershell.exe`).
-- **What it installs.** One scheduled task to start at sign-in, with normal user rights. No services, no drivers,
-  no administrator rights. Uninstalling (Installed apps > WacOS) removes everything.
+- **What it installs.** For Shell startup at sign-in, Setup tries to register a task with the highest privileges
+  available to your account so keyboard shortcuts can work in elevated apps. If Windows refuses, Setup retries
+  with normal user rights. Uninstalling (Installed apps > WacOS) removes everything.
 - **Games are left alone.** The title bar DLL never loads into games, launchers or anything with anti-cheat: it
   checks the program's folder, engine and anti-cheat files next to it, engine window classes and exclusive
   fullscreen, and even if loaded it refuses to start inside a game. Add your own exceptions in
