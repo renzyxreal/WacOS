@@ -1390,6 +1390,31 @@ fn cor_fixa(valor: &str) -> Option<bool> {
     }
 }
 /// a claridade do que está atrás da barra: a faixa que a mesa desenhou; sem ela, o arquivo do papel de parede
+fn use_white(luma: f64, glass: bool, previous: i32) -> bool {
+    let (cut, band) = if glass { (0.50, 0.10) } else { (0.72, 0.02) };
+    if previous < 0 { luma < cut }
+    else if previous == 1 { luma <= cut + band }
+    else { luma < cut - band }
+}
+
+fn menu_text_white(luma: f64, glass: bool) -> bool {
+    static WHITE: AtomicI32 = AtomicI32::new(-1);
+    let white = use_white(luma, glass, WHITE.load(Ordering::Relaxed));
+    WHITE.store(white as i32, Ordering::Relaxed);
+    white
+}
+
+#[test]
+fn menu_contrast_resists_small_luminance_changes() {
+    for (glass, cut) in [(true, 0.5), (false, 0.72)] {
+        assert!(use_white(cut - 0.01, glass, -1));
+        assert!(use_white(cut + 0.01, glass, 1));
+        assert!(!use_white(cut - 0.01, glass, 0));
+        assert!(!use_white(0.92, glass, 1));
+        assert!(use_white(0.1, glass, 0));
+    }
+}
+
 fn wallpaper_top_dark(fallback: bool) -> bool {
     if let Some(d) = barra_cor_fixa() {
         return d; // também tinge o vidro atrás da barra, que usa esta mesma resposta
@@ -1400,20 +1425,7 @@ fn wallpaper_top_dark(fallback: bool) -> bool {
     let Some((r, g, b)) = crate::mesa::top_color(faixa, baixo) else { return wallpaper_top_dark_file(fallback) };
     s().top = (r, g, b);
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    static ADAPT: AtomicI32 = AtomicI32::new(-1);
-    if liquid::on() {
-        // histerese 0,40/0,60 (guia, seção 2.1)
-        if luma > 0.60 {
-            ADAPT.store(1, Ordering::Relaxed);
-        } else if luma < 0.40 {
-            ADAPT.store(0, Ordering::Relaxed);
-        } else if ADAPT.load(Ordering::Relaxed) < 0 {
-            ADAPT.store((luma >= 0.5) as i32, Ordering::Relaxed);
-        }
-        ADAPT.load(Ordering::Relaxed) == 0
-    } else {
-        luma < 0.72
-    }
+    menu_text_white(luma as f64, liquid::on())
 }
 static ARQ_ESCURO: AtomicI32 = AtomicI32::new(-1);
 static ARQ_RODANDO: AtomicBool = AtomicBool::new(false);
@@ -1479,7 +1491,6 @@ pub fn papel_de_parede() -> String {
 /// roda numa thread (uma por vez): a claridade das 3 linhas de cima do papel de parede e a cor média
 fn le_topo_do_arquivo(fallback: bool) -> (bool, Option<(f32, f32, f32)>) {
     static ULT: Mutex<(String, bool, Option<(f32, f32, f32)>)> = Mutex::new((String::new(), true, None));
-    static ADAPT: AtomicI32 = AtomicI32::new(-1);
     let path = papel_de_parede();
     let Ok(md) = std::fs::metadata(&path) else {
         return (fallback, None);
@@ -1518,19 +1529,7 @@ fn le_topo_do_arquivo(fallback: bool) -> (bool, Option<(f32, f32, f32)>) {
             let n = (W * 3) as f64;
             let luma = sum / n;
             rgb = Some(((sr / n) as f32, (sg / n) as f32, (sb / n) as f32));
-            // Tahoe: histerese 0,40/0,60; Sequoia: limiar 0,72
-            if liquid::on() {
-                if luma > 0.60 {
-                    ADAPT.store(1, Ordering::Relaxed);
-                } else if luma < 0.40 {
-                    ADAPT.store(0, Ordering::Relaxed);
-                } else if ADAPT.load(Ordering::Relaxed) < 0 {
-                    ADAPT.store((luma >= 0.5) as i32, Ordering::Relaxed);
-                }
-                dark = ADAPT.load(Ordering::Relaxed) == 0;
-            } else {
-                dark = luma < 0.72;
-            }
+            dark = menu_text_white(luma, liquid::on());
             log!("barra de menus: topo do papel de parede com claridade {luma:.2} -> texto {}", if dark { "branco" } else { "preto" });
             Ok(())
         })();
