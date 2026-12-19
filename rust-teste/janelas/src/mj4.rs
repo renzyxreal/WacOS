@@ -666,7 +666,8 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
         }
-        if sobra && !recusa {
+        // No Spotify, o desenho pequeno que sobrou pode ser o botão do menu.
+        if (sobra || (cobre && exe_name() == "spotify.exe")) && !recusa {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
         }
