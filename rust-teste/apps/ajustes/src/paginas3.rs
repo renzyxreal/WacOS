@@ -1391,7 +1391,7 @@ unsafe fn draw_collage(c: &Ctx, paths: &[String], area: RectF, rad: f32, thumb_p
 }
 unsafe fn draw_checkbox(c: &Ctx, r: RectF, checked: bool) {
     if checked {
-        fill_rr(c, r, 4.0, c.accent);
+        fill_rr(c, r, 4.0, crate::cor_controle(c));
         c.br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
         let inset = 3.2;
         let ir = rf(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);

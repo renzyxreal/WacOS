@@ -1752,7 +1752,7 @@ pub fn aparencia_golden() -> Page {
                 let on = (k == 1) == auto_on;
                 let m = pt(*x, cy);
                 if on {
-                    fill_ellipse(c, m, 7.0, c.accent);
+                    fill_ellipse(c, m, 7.0, crate::cor_controle(c));
                     fill_ellipse(c, m, 2.8, col(1.0, 1.0, 1.0, 1.0));
                 } else {
                     fill_ellipse(c, m, 7.0, if c.dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.08) });
