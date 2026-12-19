@@ -698,7 +698,8 @@ pub fn reload() {
     if st().frost_key != (s.frosted, crate::ui::dark()) {
         leve_mudou = true;
     }
-    if crate::leve::ativo() && !(manter_vidro_economia() && shell::setting("modo_leve", "auto") != "1") {
+    let force_light = shell::setting("perfil_energia", "") == "eco" || shell::setting("modo_leve", "auto") == "1";
+    if crate::leve::ativo() && (force_light || !manter_vidro_economia()) {
         s.real = false; // modo leve: sem o vidro real (com o vidro mantido na economia, só o modo leve forçado tira)
     }
     {

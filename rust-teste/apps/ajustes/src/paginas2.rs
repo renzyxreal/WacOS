@@ -48,7 +48,10 @@ pub fn transparencia_efeitos() -> Page {
     // modo leve ligado (a mesma conta do src/shell/leve.cpp): o vidro fica fosco mesmo com o botão ligado (issue #31)
     let leve_on = {
         let m = setting("modo_leve", "auto");
-        if m == "1" {
+        let profile = setting("perfil_energia", "");
+        if matches!(profile.as_str(), "eco" | "balanced" | "performance") {
+            profile == "eco"
+        } else if m == "1" {
             true
         } else if m == "0" {
             false
@@ -253,7 +256,15 @@ pub fn transparencia_efeitos() -> Page {
     let anim = toggle("Animar aplicativos ao abrir", is1("animar_abertura", "1"), flag_set("animar_abertura"), "");
     p.groups.push(g(vec![genie, anim], "Efeitos", ""));
     // Modo leve (src/shell/leve.cpp): PC fraco ou notebook na bateria
-    let leve = popup("Modo leve", &["Automático", "Ligado", "Desligado"], || match setting("modo_leve", "auto").as_str() {
+    let keys = ["", "eco", "balanced", "performance"];
+    let profile = popup_v(&tr_pick("Perfil de energia", "Power profile"),
+        vec![tr("Modo leve"), tr_pick("Economia", "Energy saver"), tr_pick("Equilibrado", "Balanced"), tr_pick("Desempenho", "Performance")],
+        move || keys.iter().position(|k| *k == setting("perfil_energia", "")).unwrap_or(0) as i32,
+        move |i| {
+            set_setting("perfil_energia", keys[i.clamp(0, 3) as usize]);
+            rebuild();
+        });
+    let mut leve = popup("Modo leve", &["Automático", "Ligado", "Desligado"], || match setting("modo_leve", "auto").as_str() {
         "1" => 1,
         "0" => 2,
         _ => 0,
@@ -268,6 +279,11 @@ pub fn transparencia_efeitos() -> Page {
     // issue #541: o vidro some na Economia de Energia do Windows; o vidro real do Liquid Glass pode continuar
     let mut eco = toggle("Manter o vidro na Economia de Energia", is1("vidro_economia", "0"), flag_set("vidro_economia"), "Com o Liquid Glass, o vidro continua transparente na bateria e com a Economia de Energia do Windows ligada, em vez da cor sólida. Gasta um pouco mais de bateria.");
     eco.enabled = liquid && !reduce;
+    leve.enabled = !matches!(setting("perfil_energia", "").as_str(), "eco" | "balanced" | "performance");
+    p.groups.push(g0(vec![profile, note(&tr_pick(
+        "Economia reduz efeitos. Equilibrado reduz capturas na bateria. Desempenho mantém o ritmo até a Economia de Energia do Windows entrar.",
+        "Energy saver reduces effects. Balanced slows background capture on battery. Performance keeps full speed until Windows Energy Saver starts.",
+    ))]));
     p.groups.push(g(vec![leve, note("Menos vidro e animações a 60 quadros por segundo, para PCs com vídeo integrado ou pouca memória. No Automático, liga na bateria e em PCs com até 8 GB de memória ou 4 núcleos."), eco], "Desempenho", ""));
     p
 }

@@ -93,6 +93,24 @@ pub fn economia() -> bool {
 pub fn tela_apagada() -> bool {
     TELA_APAGADA.load(Ordering::Relaxed)
 }
+fn profile(key: &str, light: bool, battery: bool, saver: bool) -> (bool, bool) {
+    match key {
+        "eco" => (true, true),
+        "balanced" => (false, battery || saver),
+        "performance" => (false, saver),
+        _ => (light, battery || saver),
+    }
+}
+
+#[test]
+fn explicit_profiles_and_legacy_power_behavior() {
+    assert_eq!(profile("", true, false, false), (true, false));
+    assert_eq!(profile("eco", false, false, false), (true, true));
+    assert_eq!(profile("balanced", true, true, false), (false, true));
+    assert_eq!(profile("performance", true, true, false), (false, false));
+    assert_eq!(profile("performance", true, true, true), (false, true));
+}
+
 /// relê modo_leve, a bateria e o PC; true = mudou (quem chama recarrega o vidro)
 pub fn atualizar() -> bool {
     let e = EST.get();
@@ -105,6 +123,7 @@ pub fn atualizar() -> bool {
     let modo = shell::setting("modo_leve", "auto");
     let bat = na_bateria();
     let on = modo == "1" || (modo != "0" && (e.fraco || bat));
+    let (on, eco) = profile(&shell::setting("perfil_energia", ""), on, bat, poupanca_windows());
     let mudou = on != ativo();
     if mudou || modo != e.modo || bat != e.bateria {
         log!("modo leve: {} (ajuste {modo}, {})", if on { "ligado" } else { "desligado" }, if bat { "na bateria" } else { "na tomada" });
@@ -112,7 +131,6 @@ pub fn atualizar() -> bool {
     e.modo = modo;
     e.bateria = bat;
     ATIVO.store(on, Ordering::Relaxed);
-    let eco = bat || poupanca_windows();
     if eco != ECONOMIA.swap(eco, Ordering::Relaxed) {
         log!("energia: economia {} ({})", if eco { "ligada" } else { "desligada" }, if bat { "na bateria" } else if eco { "Economia de Energia do Windows" } else { "na tomada" });
     }
