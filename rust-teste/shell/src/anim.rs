@@ -187,6 +187,80 @@ pub fn cc_out(ms: f64) -> Panel {
     let u = (ms / d).min(1.0) as f32;
     Panel { fade: 1.0 - ease(u), scale: if reduce_motion() { 1.0 } else { 1.0 - 0.12 * ease_in_out(u) }, done: ms >= d }
 }
+
+/// Resposta criticamente amortecida: posição e velocidade contínuas, sem
+/// oscilar o texto. As curvas são uma aproximação dos princípios de Liquid Glass.
+pub const CONTROL_ENTRY_MS:f64=320.0;
+pub const CONTROL_EXIT_MS:f64=267.0;
+pub fn control_spring(ms:f64,frequency:f32)->f32 {
+    let t=(ms.max(0.0)*0.001) as f32;
+    1.0-(1.0+frequency*t)*(-frequency*t).exp()
+}
+fn spring_to_zero(value:f32,velocity:f32,ms:f64,frequency:f32)->f32 {
+    let t=(ms.max(0.0)*0.001) as f32;
+    ((value+(velocity+frequency*value)*t)*(-frequency*t).exp()).clamp(0.0,1.0)
+}
+#[derive(Clone,Copy,Debug)]
+pub struct ControlEntry {pub ink:f32,pub glass:f32,pub zone:f32,pub sx:f32,pub sy:f32,pub done:bool}
+impl Default for ControlEntry {fn default()->Self{Self{ink:1.0,glass:1.0,zone:1.0,sx:1.0,sy:1.0,done:true}}}
+pub fn control_entry(ms:f64)->ControlEntry {
+    if ms>=CONTROL_ENTRY_MS{return ControlEntry::default();}
+    let shape=control_spring(ms,30.0);
+    let material=control_spring(ms,38.0);
+    ControlEntry{ink:control_spring(ms-8.0,38.0),glass:material,zone:material,
+        sx:0.94+0.06*shape,sy:0.92+0.08*shape,done:false}
+}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct ControlExit {pub ink:f32,pub face:f32,pub rim:f32,pub optical:f32,pub coating:f32,pub dissolve:f32,pub zone:f32,pub stretch:f32,pub done:bool}
+impl Default for ControlExit {fn default()->Self{Self{ink:1.0,face:1.0,rim:1.0,optical:1.0,coating:1.0,dissolve:0.0,zone:1.0,stretch:1.0,done:false}}}
+/// Amostra o estado de entrada na interrupção. Conserva a derivada em vez de
+/// multiplicar duas curvas, que mudava a velocidade no primeiro quadro de saída.
+pub fn control_exit_from(ms:f64,opened:f64)->ControlExit {
+    if ms>=CONTROL_EXIT_MS {
+        return ControlExit{ink:0.0,face:0.0,rim:0.0,optical:0.0,coating:0.0,
+            dissolve:1.0,zone:0.0,stretch:1.015,done:true};
+    }
+    let start=control_entry(opened);
+    let prev=control_entry(opened-0.1);
+    let velocity=|x:f32,y:f32|(x-y)*10000.0;
+    let face=spring_to_zero(start.glass,velocity(start.glass,prev.glass),ms,48.0);
+    let ink=spring_to_zero(start.ink,velocity(start.ink,prev.ink),ms,54.0);
+    let optical=spring_to_zero(start.glass,velocity(start.glass,prev.glass),ms,42.0);
+    ControlExit{ink,face,rim:face,optical,coating:face,dissolve:1.0-face,
+        zone:spring_to_zero(start.zone,velocity(start.zone,prev.zone),ms,48.0),
+        stretch:1.0+0.015*(1.0-optical),done:false}
+}
+pub fn control_exit(ms:f64)->ControlExit {control_exit_from(ms,CONTROL_ENTRY_MS+1.0)}
+#[cfg(test)]
+mod control_exit_tests {
+    use super::*;
+    #[test]
+    fn material_and_geometry_start_transparent_and_settle_together() {
+        let a=control_entry(0.0);
+        assert_eq!((a.ink,a.glass,a.zone),(0.0,0.0,0.0));
+        for ms in (0..320).step_by(4) {
+            let a=control_entry(ms as f64);let b=control_entry(ms as f64+4.0);
+            assert!(b.glass>=a.glass && b.ink>=a.ink && b.sx>=a.sx);
+        }
+        assert!(control_entry(320.0).done);
+        assert!(control_entry(319.0).glass>0.999);
+    }
+    #[test]
+    fn interrupted_exit_preserves_material_position_and_velocity() {
+        for opened in [20.0,50.0,110.0,200.0] {
+            let entry=control_entry(opened);
+            let start=control_exit_from(0.0,opened);
+            assert!((entry.glass-start.face).abs()<0.00001);
+            assert!((entry.ink-start.ink).abs()<0.00001);
+            let incoming=(entry.glass-control_entry(opened-0.1).glass)*10000.0;
+            let outgoing=(control_exit_from(0.1,opened).face-start.face)*10000.0;
+            assert!((incoming-outgoing).abs()<0.2);
+        }
+        let end=control_exit(267.0);
+        assert!(end.done);
+        assert_eq!((end.ink,end.face,end.rim,end.coating),(0.0,0.0,0.0,0.0));
+    }
+}
 /// a saída partindo de onde a entrada estava (fechar no meio da abertura não pula para opaco antes de sumir)
 pub fn de_onde_estava(saida: Panel, de: Panel) -> Panel {
     Panel { fade: saida.fade * de.fade, scale: saida.scale * de.scale, done: saida.done }

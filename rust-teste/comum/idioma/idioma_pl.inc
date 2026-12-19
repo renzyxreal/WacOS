@@ -928,6 +928,8 @@
 { L"Adicionado à barra de menus", L"Dodano do paska menu" },
 { L"Animações líquidas", L"Płynne animacje" },
 { L"Molas, o botão dos controles que vira lente e estica, a luz do toque, gotas que se fundem e menus que crescem de onde foram abertos, como no rust-glass. Desligado, as animações de antes.", L"Sprężyny, pokrętła zmieniające się w rozciągającą się soczewkę, światło w miejscu dotyku, łączące się krople i menu rosnące z miejsca otwarcia, jak w rust-glass. Wyłączone: poprzednie animacje." },
+{ L"Central de Controle com refração", L"Centrum sterowania z refrakcją" },
+{ L"Só no Golden Gate: cada controle da Central de Controle é uma peça de vidro que dobra a imagem viva da tela atrás dela. Usa mais a placa de vídeo. Desligado, a Central de Controle de sempre.", L"Tylko w Golden Gate: każdy element Centrum sterowania to kawałek szkła, który załamuje obraz ekranu na żywo za nim. Bardziej obciąża kartę graficzną. Wyłączone: zwykłe Centrum sterowania." },
 { L"Aumentar contraste", L"Zwiększ kontrast" },
 { L"Bordas mais fortes no Liquid Glass. O Alto contraste do Windows também liga.", L"Mocniejsze krawędzie Liquid Glass. Włącza je też wysoki kontrast systemu Windows." },
 { L"Vidro pela GPU com a ótica do rust-glass: a borda separa as cores num arco-íris contínuo, a linha escura do contorno pega a cor do que está atrás e o fio de luz ganha a cor do conteúdo. Liga o vidro pela GPU junto.", L"GPU glass with rust-glass optics: the edge splits colours into a smooth rainbow, the dark outline takes the colour of what is behind it and the light rim picks up the content colour. Turns GPU glass on too." },

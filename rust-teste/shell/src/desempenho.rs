@@ -173,7 +173,7 @@ fn relatorio(cpu0: &mut f64, t0: &mut f64) {
 
 /// na thread da interface, depois dos ajustes lidos
 pub fn iniciar() {
-    if shell::setting("diag_desempenho", "0") != "1" || shell::foto() {
+    if (shell::setting("diag_desempenho", "0") != "1" && std::env::var_os("WACOS_CC_TRACE").is_none()) || shell::foto() {
         return;
     }
     LIGADO.store(true, Ordering::Relaxed);

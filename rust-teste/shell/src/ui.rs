@@ -1072,6 +1072,33 @@ pub fn gpu_soltar_escondida(s: *mut GpuSurface) {
 }
 // ---------------------------------------------------------------------------
 // relógio de quadros: uma thread espera a composição da tela (DwmFlush) e avisa a janela
+fn refraction_interval(hz:f64,economia:bool)->f64 {
+    let hz=if hz.is_finite() && hz>1.0 {hz}else{60.0};
+    1000.0/if economia {hz.min(30.0)}else{hz}
+}
+/// Mesma taxa selecionada em Ajustes > Telas; consultada na thread da interface.
+/// O relógio DWM acompanha a troca de taxa sem gravar ou mudar o modo do monitor.
+pub fn refraction_frame_ms()->f64 {
+    static RATE: Global<(u32,f64)> = Global::new((0,60.0));
+    let rate=RATE.get();let now=unsafe{GetTickCount()};
+    if rate.0==0 || now.wrapping_sub(rate.0)>=1000 {
+        let mut dm=DEVMODEW{dmSize:std::mem::size_of::<DEVMODEW>() as u16,..Default::default()};
+        if unsafe{EnumDisplaySettingsW(PCWSTR::null(),ENUM_CURRENT_SETTINGS,&mut dm)}.as_bool() && dm.dmDisplayFrequency>1 {rate.1=dm.dmDisplayFrequency as f64;}
+        rate.0=now|1;
+    }
+    refraction_interval(rate.1,crate::leve::economia())
+}
+#[cfg(test)]
+mod refraction_tests {
+    #[test]
+    fn selected_rate_and_battery_limit() {
+        for hz in [30.0,60.0,90.0,120.0,144.0,165.0,240.0] {
+            assert!((super::refraction_interval(hz,false)-1000.0/hz).abs()<1e-9);
+            assert!((super::refraction_interval(hz,true)-1000.0/hz.min(30.0)).abs()<1e-9);
+        }
+        assert_eq!(super::refraction_interval(f64::NAN,false),1000.0/60.0);
+    }
+}
 struct Clock {
     hwnd: isize,
     msg: u32,

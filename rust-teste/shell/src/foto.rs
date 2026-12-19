@@ -2,7 +2,7 @@
 //! janela, sem ganchos, sem esconder a barra do Windows e sem gravar nada (ajustes.txt, dock.txt, log).
 //!
 //! WacOSShell --foto=<png> [--tema=sequoia|tahoe|golden|leopard|system1] [--escuro|--claro] [--tamanho=LxA] [--escala=N]
-//!            [--painel=<nome>] [--papel=<imagem>] [--exemplo]
+//!            [--painel=<nome>] [--papel=<imagem>] [--exemplo] [--referencia-central|--referencia-central-ponte]
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
@@ -14,11 +14,22 @@ use comum::*;
 use crate::{apps, backdrop, dock, menubar, shell, ui};
 
 static EXEMPLO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFERENCIA_CENTRAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFERENCIA_CENTRAL_PONTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CENTRAL_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn central_gpu() -> bool { CENTRAL_GPU.load(std::sync::atomic::Ordering::Relaxed) }
 static PAPEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// --exemplo: dados de exemplo no lugar dos do PC (a mídia tocando, a rede, as notas, os lembretes, a cidade do tempo
 /// e o histórico do Executar), para vídeos e prints públicos sem nada pessoal
 pub fn exemplo() -> bool {
     EXEMPLO.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// Estado fixo somente para comparar fotos; nunca altera os dispositivos ou os ajustes salvos.
+pub fn central_referencia() -> bool {
+    REFERENCIA_CENTRAL.load(std::sync::atomic::Ordering::Relaxed) || central_referencia_ponte()
+}
+pub fn central_referencia_ponte() -> bool {
+    REFERENCIA_CENTRAL_PONTE.load(std::sync::atomic::Ordering::Relaxed)
 }
 /// --papel=<imagem>: o papel de parede da foto no lugar do do Windows (o registro não é lido nem mudado)
 pub fn papel() -> Option<String> {
@@ -33,7 +44,10 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     shell::set_foto();
+    CENTRAL_GPU.store(args.iter().any(|a|a=="--central-gpu"),std::sync::atomic::Ordering::Relaxed);
     EXEMPLO.store(args.iter().any(|a| a == "--exemplo"), std::sync::atomic::Ordering::Relaxed);
+    REFERENCIA_CENTRAL.store(args.iter().any(|a|a=="--referencia-central"),std::sync::atomic::Ordering::Relaxed);
+    REFERENCIA_CENTRAL_PONTE.store(args.iter().any(|a|a=="--referencia-central-ponte"),std::sync::atomic::Ordering::Relaxed);
     if let Some(p) = val(args, "--papel=").filter(|p| std::path::Path::new(p).exists()) {
         *PAPEL.lock().unwrap() = Some(p.to_string());
     }

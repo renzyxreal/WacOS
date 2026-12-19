@@ -928,6 +928,8 @@
 { L"Adicionado à barra de menus", L"메뉴 막대에 추가됨" },
 { L"Animações líquidas", L"리퀴드 애니메이션" },
 { L"Molas, o botão dos controles que vira lente e estica, a luz do toque, gotas que se fundem e menus que crescem de onde foram abertos, como no rust-glass. Desligado, as animações de antes.", L"스프링, 늘어나는 렌즈로 바뀌는 손잡이, 누른 곳의 빛, 합쳐지는 물방울, 열린 위치에서 커지는 메뉴(rust-glass와 동일). 끄면 이전 애니메이션." },
+{ L"Central de Controle com refração", L"굴절 효과가 있는 제어 센터" },
+{ L"Só no Golden Gate: cada controle da Central de Controle é uma peça de vidro que dobra a imagem viva da tela atrás dela. Usa mais a placa de vídeo. Desligado, a Central de Controle de sempre.", L"Golden Gate 전용: 제어 센터의 각 제어기가 뒤에 있는 실시간 화면을 굴절시키는 유리가 됩니다. GPU를 더 많이 사용합니다. 끄면 기존 제어 센터를 사용합니다." },
 { L"Aumentar contraste", L"대비 증가" },
 { L"Bordas mais fortes no Liquid Glass. O Alto contraste do Windows também liga.", L"Liquid Glass의 가장자리를 더 뚜렷하게 합니다. Windows 고대비도 켭니다." },
 { L"Vidro pela GPU com a ótica do rust-glass: a borda separa as cores num arco-íris contínuo, a linha escura do contorno pega a cor do que está atrás e o fio de luz ganha a cor do conteúdo. Liga o vidro pela GPU junto.", L"GPU glass with rust-glass optics: the edge splits colours into a smooth rainbow, the dark outline takes the colour of what is behind it and the light rim picks up the content colour. Turns GPU glass on too." },
