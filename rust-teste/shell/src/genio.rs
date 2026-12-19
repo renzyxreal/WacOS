@@ -1400,6 +1400,9 @@ unsafe extern "system" fn comp_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                     // o último quadro fica enquanto a janela redesenha
                     real_back();
                     let _ = SetWindowPos(cm.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    // Match T_BACK: promoting the overlay after real_back also
+                    // put it above the Dock until the settle timer expired.
+                    dock::raise();
                     SetTimer(h, T_SETTLE, 320, None);
                 } else {
                     finish_comp();
