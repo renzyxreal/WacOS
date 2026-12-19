@@ -440,8 +440,8 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     let geo_antes = (i.chunk_w, i.chunk_dst, i.chunk_src, i.chunk_top, i.chunk_h, i.seta_x, i.seta_y, i.seta_w, i.seta_h, i.gr_w, i.gr_src, i.gr_top, i.gr_h);
     i.gr_w = 0;
     i.chunk_w = 0;
-    // sem os três botões do app medidos, a faixa da direita cobriria uma largura chutada: também recusa
-    let mut recusa = !i.sem_botoes_dir && pr <= 0.0;
+    // sem os três botões do app medidos (nem medida anterior válida), a faixa da direita cobriria uma largura chutada: também recusa
+    let mut recusa = !i.sem_botoes_dir && pr <= 0.0 && i.patch_r <= 0.0;
     let mut porque: i32 = if recusa { 1 } else { 0 }; // 1 botões do app não medidos, 2 desenho do app debaixo dos botões do Mac
     let abas_reservadas = gancho_vivo() && !unsafe { GetPropW(h, w!("MacJanelaAbas")) }.is_invalid();
     if abas_reservadas || i.coluna_pt != 0 {
@@ -836,7 +836,7 @@ struct GanchoChromium {
     func: u32,
     sig: [u8; 16],
 }
-const G_GANCHOS: [GanchoChromium; 16] = [
+const G_GANCHOS: [GanchoChromium; 17] = [
     // Helium 0.23.3.1 (Chromium 159.0.8154.107, x64): a mesma assinatura e o mesmo slot da 0.23.1.1.
     GanchoChromium { dll: "chrome.dll", vt: 0x1013d150, slot: 123, func: 0x34e4530, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Helium 0.23.1.1 (Chromium 159.0.8154.58), informado no PR #347.
@@ -869,6 +869,9 @@ const G_GANCHOS: [GanchoChromium; 16] = [
     // 16 bytes (0x376a880) e um único ponteiro para ela (0x108871c8), precedido de 123 ponteiros de código: slot 123
     // da tabela de 144 entradas que começa em 0x10886df0
     GanchoChromium { dll: "chrome.dll", vt: 0x10886df0, slot: 123, func: 0x376a880, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    // Chrome 159.0.8154.108 (19/12/2026), medido no arquivo do disco: uma única função (0x37895c0) e um único ponteiro
+    // (0x108a16d0) no slot 123 da tabela de 144 entradas que começa em 0x108a12f8
+    GanchoChromium { dll: "chrome.dll", vt: 0x108a12f8, slot: 123, func: 0x37895c0, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Edge 159.0.4402.55 (14/12/2026): o msedge.dll não tem a função com os 16 bytes do Chrome (0 ocorrências). A
     // família do BrowserFrameView tem várias tabelas de ~183 entradas quase iguais (206/219 iguais entre a primeira
     // e a segunda abaixo); na ranhura 159 de todas fica uma função que zera os parâmetros. Na primeira (a derivada,
@@ -944,6 +947,242 @@ unsafe extern "fastcall" fn layout_params_hook(self_: *mut core::ffi::c_void, ou
 pub fn prova_abas() -> bool {
     unsafe { GetCommandLineW().to_string().unwrap_or_default().contains("--wacos-teste-abas") }
 }
+/// assinatura segura por busca única em memória (x64) com cache em disco por (dll, tamanho, mtime) para sobreviver
+/// a atualizações menores do Chrome/Brave/Edge sem exigir nova tabela fixa. Só aceita 1 função exata alinhada em 16 bytes
+/// e ponteiros em ranhura fixa (123 Chrome/Brave, 159 Edge) com todos os ponteiros anteriores dentro de .text.
+#[cfg(target_arch = "x86_64")]
+struct ScanSpec {
+    dll: &'static str,
+    slot: usize,
+    min_entries: usize,
+    max_entries: usize,
+    max_tables: usize,
+    sig: [u8; 16],
+}
+#[cfg(target_arch = "x86_64")]
+const G_SCAN_SPECS: [ScanSpec; 2] = [
+    ScanSpec {
+        dll: "chrome.dll",
+        slot: 123,
+        min_entries: 138,
+        max_entries: 156,
+        max_tables: 2, // 1 no Chrome/Helium, 2 no Brave (base + derivada)
+        sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10],
+    },
+    ScanSpec {
+        dll: "msedge.dll",
+        slot: 159,
+        min_entries: 175,
+        max_entries: 230,
+        max_tables: 1,
+        sig: [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0x0f, 0x57, 0xc0],
+    },
+];
+#[cfg(target_arch = "x86_64")]
+fn hook_cache_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("TEMP").map(|t| std::path::PathBuf::from(t).join("wacos-hook-cache.txt"))
+}
+#[cfg(target_arch = "x86_64")]
+unsafe fn dll_fingerprint(hmod: HMODULE) -> Option<(String, u64, u64)> {
+    let mut buf = [0u16; 1024];
+    let n = GetModuleFileNameW(hmod, &mut buf) as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&buf[..n]);
+    let meta = std::fs::metadata(&path).ok()?;
+    let size = meta.len();
+    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some((path, size, mtime))
+}
+#[cfg(target_arch = "x86_64")]
+fn cache_lookup(key: &str) -> Option<(u32, Vec<u32>)> {
+    let p = hook_cache_path()?;
+    let text = std::fs::read_to_string(p).ok()?;
+    for line in text.lines() {
+        let mut it = line.split('|');
+        let k = it.next()?;
+        let fn_s = it.next()?;
+        let vts_s = it.next()?;
+        if k == key {
+            let func = u32::from_str_radix(fn_s, 16).ok()?;
+            let vts: Vec<u32> = if vts_s.is_empty() {
+                Vec::new()
+            } else {
+                vts_s.split(',').filter_map(|s| u32::from_str_radix(s, 16).ok()).collect()
+            };
+            return Some((func, vts));
+        }
+    }
+    None
+}
+#[cfg(target_arch = "x86_64")]
+fn cache_store(key: &str, func: u32, vts: &[u32]) {
+    let Some(p) = hook_cache_path() else { return };
+    let mut lines: Vec<String> = std::fs::read_to_string(&p)
+        .ok()
+        .map(|s| s.lines().filter(|l| !l.starts_with(&format!("{key}|"))).map(str::to_owned).collect())
+        .unwrap_or_default();
+    if lines.len() >= 32 {
+        lines.drain(0..lines.len() - 31);
+    }
+    let vts_s = vts.iter().map(|v| format!("{v:x}")).collect::<Vec<_>>().join(",");
+    lines.push(format!("{key}|{func:x}|{vts_s}"));
+    let _ = std::fs::write(p, lines.join("\n") + "\n");
+}
+#[cfg(target_arch = "x86_64")]
+fn check_vftable_bounds(read_ptr: &dyn Fn(usize) -> Option<u64>, vt_start: usize, slot: usize, text_lo: u64, text_hi: u64, min_e: usize, max_e: usize) -> bool {
+    let in_text = |v: u64| v >= text_lo && v < text_hi;
+    if vt_start >= 8 {
+        if let Some(prev) = read_ptr(vt_start - 8) {
+            if in_text(prev) {
+                return false;
+            }
+        }
+    }
+    for k in 0..=slot {
+        let Some(p) = read_ptr(vt_start + k * 8) else { return false };
+        if !in_text(p) {
+            return false;
+        }
+    }
+    let mut total = slot + 1;
+    while total <= max_e {
+        match read_ptr(vt_start + total * 8) {
+            Some(p) if in_text(p) => total += 1,
+            _ => break,
+        }
+    }
+    total >= min_e && total <= max_e
+}
+#[cfg(target_arch = "x86_64")]
+unsafe fn try_scan_patch_x64() -> bool {
+    use comum::windows::Win32::System::Diagnostics::Debug::*;
+    use comum::windows::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+    static SCANNED: AtomicBool = AtomicBool::new(false);
+    if SCANNED.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    if !matches!(exe_name().as_str(), "chrome.exe" | "msedge.exe" | "brave.exe" | "helium.exe") {
+        return false;
+    }
+    for spec in &G_SCAN_SPECS {
+        let Ok(m) = GetModuleHandleW(pc(&wz(spec.dll))) else { continue };
+        let base = m.0 as *mut u8;
+        let dos = &*(base as *const IMAGE_DOS_HEADER);
+        let nt = &*(base.add(dos.e_lfanew as usize) as *const IMAGE_NT_HEADERS64);
+        let img_size = nt.OptionalHeader.SizeOfImage as usize;
+        let key = dll_fingerprint(m).map(|(p, sz, mt)| format!("{}:{sz}:{mt}:{}", p.to_ascii_lowercase(), spec.slot));
+        let cached = key.as_deref().and_then(cache_lookup);
+        let (func_rva, vt_rvas) = if let Some(pair) = cached {
+            pair
+        } else {
+            // lê as seções .text e .rdata diretamente da memória (sem reler a DLL inteira do disco)
+            let sec_ptr = (nt as *const IMAGE_NT_HEADERS64 as *const u8)
+                .add(std::mem::size_of::<u32>() + std::mem::size_of::<IMAGE_FILE_HEADER>() + nt.FileHeader.SizeOfOptionalHeader as usize)
+                as *const IMAGE_SECTION_HEADER;
+            let n_sec = nt.FileHeader.NumberOfSections as usize;
+            let mut text_sec = None;
+            let mut rdata_sec = None;
+            for k in 0..n_sec {
+                let s = &*sec_ptr.add(k);
+                let name = std::str::from_utf8(&s.Name).unwrap_or("").trim_end_matches('\0');
+                let va = s.VirtualAddress as usize;
+                let sz = (s.Misc.VirtualSize as usize).min(img_size.saturating_sub(va));
+                if name == ".text" {
+                    text_sec = Some((va, sz));
+                } else if name == ".rdata" {
+                    rdata_sec = Some((va, sz));
+                }
+            }
+            let (Some((tva, tsz)), Some((rva, rsz))) = (text_sec, rdata_sec) else { continue };
+            let text_bytes = std::slice::from_raw_parts(base.add(tva), tsz);
+            let mut func_hits = Vec::new();
+            let mut off = 0usize;
+            while off + 16 <= tsz {
+                if text_bytes[off..off + 16] == spec.sig {
+                    func_hits.push((tva + off) as u32);
+                    if func_hits.len() > 1 {
+                        break;
+                    }
+                }
+                off += 16; // funções em MSVC/Clang são alinhadas em 16 bytes
+            }
+            let found = if func_hits.len() == 1 {
+                let frva = func_hits[0];
+                let target_va = base as u64 + frva as u64;
+                let text_lo = base as u64 + tva as u64;
+                let text_hi = text_lo + tsz as u64;
+                let rdata_bytes = std::slice::from_raw_parts(base.add(rva), rsz);
+                let read_ptr = |addr: usize| -> Option<u64> {
+                    if addr < rva || addr + 8 > rva + rsz {
+                        return None;
+                    }
+                    let sl = &rdata_bytes[addr - rva..addr - rva + 8];
+                    Some(u64::from_le_bytes(sl.try_into().ok()?))
+                };
+                let mut vts = Vec::new();
+                let mut roff = 0usize;
+                while roff + 8 <= rsz {
+                    let v = u64::from_le_bytes(rdata_bytes[roff..roff + 8].try_into().unwrap());
+                    if v == target_va {
+                        let ptr_rva = rva + roff;
+                        if ptr_rva >= spec.slot * 8 {
+                            let vt_start = ptr_rva - spec.slot * 8;
+                            if check_vftable_bounds(&read_ptr, vt_start, spec.slot, text_lo, text_hi, spec.min_entries, spec.max_entries) {
+                                vts.push(vt_start as u32);
+                            }
+                        }
+                    }
+                    roff += 8;
+                }
+                if !vts.is_empty() && vts.len() <= spec.max_tables {
+                    (frva, vts)
+                } else {
+                    (0, Vec::new())
+                }
+            } else {
+                (0, Vec::new())
+            };
+            if let Some(ref k) = key {
+                cache_store(k, found.0, &found.1);
+            }
+            found
+        };
+        if func_rva == 0 || vt_rvas.is_empty() {
+            continue;
+        }
+        let func = base.add(func_rva as usize);
+        if func_rva as usize + 16 > img_size || std::slice::from_raw_parts(func, 16) != spec.sig {
+            continue;
+        }
+        for vt_rva in vt_rvas {
+            if vt_rva as usize + (spec.slot + 1) * 8 > img_size {
+                continue;
+            }
+            let slot = (base.add(vt_rva as usize) as *mut usize).add(spec.slot);
+            if *slot != func as usize {
+                continue;
+            }
+            let mut old = PAGE_PROTECTION_FLAGS(0);
+            if VirtualProtect(slot as *const _, 8, PAGE_READWRITE, &mut old).is_err() {
+                continue;
+            }
+            G_LP_ORIG.store(func as isize, Ordering::SeqCst);
+            std::ptr::write_volatile(slot, layout_params_hook as *const () as usize);
+            let _ = VirtualProtect(slot as *const _, 8, old, &mut old);
+            if G_LP_SLOT.load(Ordering::SeqCst) == 0 {
+                G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
+            } else {
+                G_LP_SLOT2.store(slot as isize, Ordering::SeqCst);
+            }
+        }
+        if G_LP_SLOT.load(Ordering::SeqCst) != 0 {
+            return true;
+        }
+    }
+    false
+}
 /// liga (true) ou desfaz (false). true: o gancho está posto (agora ou antes)
 pub fn gancho_abas(on: bool) -> bool {
     unsafe {
@@ -1002,9 +1241,11 @@ pub fn gancho_abas(on: bool) -> bool {
         if G_LP_SLOT.load(Ordering::SeqCst) != 0 {
             return true;
         }
-        // versão fora da tabela: não mexe (build-63, issues #529 #545 #520 #562 #564 #524). A busca automática pela
-        // assinatura (02/12) casava com funções de builds nunca medidas (Brave, Chrome Beta, Helium; no Chromium 156 caiu
-        // no slot 124): só versões conferidas ao vivo entram na tabela; nas outras a faixa recusa como antes
+        #[cfg(target_arch = "x86_64")]
+        if try_scan_patch_x64() {
+            return true;
+        }
+        // versão fora da tabela e fora da assinatura estrita: não mexe (build-63, issues #529 #545 #520 #562 #564 #524)
     }
     false
 }
@@ -1184,5 +1425,21 @@ mod testes {
         assert_eq!(mede(26, 0x1a1a1e, 18), Some(26)); // sem a borda, só o fundo do conteúdo
         assert_eq!(mede(43, 0x222225, 18), None); // barra alta: fica a medida de sempre
         assert_eq!(mede(26, 0x222225, 40), None); // um desenho atravessa a borda
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn vftable_bounds_rejects_wrong_slot_and_accepts_chrome_layout() {
+        let mut table = vec![0u64; 146];
+        // table[0] = RTTI (non-code), table[1..=144] = 144 code pointers, table[145] = sentinel (non-code)
+        for p in &mut table[1..=144] {
+            *p = 0x1800_1000;
+        }
+        let read = |addr: usize| -> Option<u64> { table.get(addr / 8).copied() };
+        assert!(super::check_vftable_bounds(&read, 8, 123, 0x1800_0000, 0x1801_0000, 138, 156));
+        // Shifting vt_start forward by 8 bytes (slot 124 mismatch) fails because prev is a code pointer
+        assert!(!super::check_vftable_bounds(&read, 16, 123, 0x1800_0000, 0x1801_0000, 138, 156));
+        // Too few entries fails
+        assert!(!super::check_vftable_bounds(&read, 8, 123, 0x1800_0000, 0x1801_0000, 150, 156));
     }
 }
