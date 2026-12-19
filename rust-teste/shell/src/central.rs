@@ -2740,6 +2740,23 @@ fn foco_modo(focus: bool) -> i32 {
         -1
     }
 }
+fn adaptive_material(mut material: Material, detail: f32) -> Material {
+    let amount = detail.clamp(0.0, 1.0);
+    material.refraction *= 1.0 - 0.35 * amount;
+    material.outer_refraction *= 1.0 - 0.35 * amount;
+    material.saturation += (1.0 - material.saturation) * 0.5 * amount;
+    material
+}
+
+#[test]
+fn busy_background_softens_distortion_without_increasing_saturation() {
+    let base = Material::REGULAR;
+    assert_eq!(adaptive_material(base, 0.0).refraction, base.refraction);
+    let busy = adaptive_material(base, 1.0);
+    assert!(busy.refraction > 0.0 && busy.refraction < base.refraction);
+    assert!(busy.saturation >= 1.0 && busy.saturation < base.saturation);
+}
+
 /// a medida do fundo da Central (luminância atrás do primeiro bloco), para o claro/escuro adaptável
 const LIQ_CHAVE: u64 = 0xCC_0001;
 thread_local! {
@@ -2760,6 +2777,10 @@ fn liq_piece(r: RectF, rad: f32, k: f32, pieces: &mut Vec<backdrop::Piece>) {
     cs.liq.escuro = f.darkness;
     LIQ_TOM.with(|t| t.set(f.darkness));
     let mut v = Vidro::new(r, Corner::Radius(rad), mat).darkness(f.darkness);
+    if shell::setting("central_contraste_adaptativo", "0") == "1" {
+        v.material = adaptive_material(mat, f.shadow_boost);
+        v.shadow_boost = f.shadow_boost;
+    }
     let pr = cs.pressed_r;
     if pr.left == r.left && pr.top == r.top && pr.right == r.right && pr.bottom == r.bottom {
         let l = &mut cs.liq;
