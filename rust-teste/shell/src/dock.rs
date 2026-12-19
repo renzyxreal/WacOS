@@ -912,6 +912,25 @@ fn fit_tile() {
         d().tile = (w / units).max(16.0);
     }
 }
+fn retire_icon<T>(icons: &mut HashMap<String, T>, id: &str) {
+    let suffix = format!(":{id}");
+    icons.retain(|key, _| !key.ends_with(&suffix));
+}
+
+#[test]
+fn retire_icon_keeps_other_apps_and_pack_icons() {
+    let mut icons = HashMap::from([
+        ("padrao:app:chat".to_owned(), 0),
+        ("proprio:app:chat".to_owned(), 1),
+        ("escuro|j:app:chatter".to_owned(), 2),
+        ("pack:padrao:trash".to_owned(), 3),
+    ]);
+    retire_icon(&mut icons, "app:chat");
+    assert_eq!(icons.len(), 2);
+    assert!(icons.contains_key("escuro|j:app:chatter"));
+    assert!(icons.contains_key("pack:padrao:trash"));
+}
+
 fn build_items() {
     let st = d();
     st.items.clear();
@@ -955,7 +974,16 @@ fn build_items() {
     st.built_once = true;
     st.prev_apps = cur;
     st.app_in.retain(|_, t| now0 - *t <= SLOT_MS + 30.0);
-    st.ghosts.retain(|g| now0 - g.t0 <= SLOT_MS + 30.0);
+    st.ghosts.retain(|g| {
+        if now0 - g.t0 <= SLOT_MS + 30.0 {
+            return true;
+        }
+        if !st.prev_apps.iter().any(|a| a.0 == g.id) {
+            retire_icon(&mut st.bmps, &g.id);
+            st.custom_icon.remove(&g.id);
+        }
+        false
+    });
     for gi in 0..st.ghosts.len() {
         let mut seen = 0;
         let mut at = st.items.len();
