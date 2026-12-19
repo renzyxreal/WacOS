@@ -1055,6 +1055,10 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
         return true;
     }
     let ch = |c: u8| vk == c as u16;
+    if ctrl && shift && !alt && ch(b'2') && !s().pick.on {
+        if lparam & (1 << 30) == 0 { pair_finder_windows(); }
+        return true;
+    }
     if ctrl && ch(b'J') {
         s().view_opts = !s().view_opts;
         invalidate();
@@ -3027,6 +3031,61 @@ fn apply_launch(l: &Launch) {
     }
 }
 /// tamanho e posição: no monitor do cursor; a janela de Abrir/Salvar menor, sobre quem pediu
+// Ctrl+Shift+2 opens the current folder beside this window. Both sides
+// keep their own tab history, sidebar, selection and drag/drop target.
+fn halves(work: RECT, dpi: u32) -> Option<(RECT, RECT)> {
+    let width = work.right - work.left;
+    let half = width / 2;
+    if half < (520 * dpi.max(96) / 96) as i32 || work.bottom <= work.top { return None; }
+    let mid = work.left + half;
+    Some((RECT { right: mid, ..work }, RECT { left: mid, ..work }))
+}
+
+#[test]
+fn paired_views_cover_the_monitor_without_a_gap() {
+    let work = RECT { left: -1921, top: 50, right: 0, bottom: 1040 };
+    let (a, b) = halves(work, 144).unwrap();
+    assert_eq!((a.left, a.right, b.left, b.right), (-1921, -961, -961, 0));
+    assert_eq!((a.top, b.bottom), (50, 1040));
+    assert!(halves(work, 192).is_none());
+}
+
+fn pair_finder_windows() {
+    let h = s().hwnd;
+    let Ok(exe) = std::env::current_exe() else { return };
+    unsafe {
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() { return; }
+        let Some((left, _)) = halves(mi.rcWork, GetDpiForWindow(h)) else {
+            acoes::open_new_window(&profile_or_folder());
+            return;
+        };
+        let flag = format!("--pair-right={},{}", mi.rcWork.left, mi.rcWork.top);
+        if std::process::Command::new(exe).arg("--new-instance").arg(flag).arg(profile_or_folder()).spawn().is_err() {
+            return;
+        }
+        if IsZoomed(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+        let _ = SetWindowPos(h, None, left.left, left.top, left.right - left.left, left.bottom - left.top,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+fn paired_right() -> Option<RECT> {
+    if s().pick.on { return None; }
+    let flag = std::env::args().find(|a| a.starts_with("--pair-right="))?;
+    let (x, y) = flag.strip_prefix("--pair-right=")?.split_once(',')?;
+    let pt = POINT { x: x.parse().ok()?, y: y.parse().ok()? };
+    unsafe {
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() { return None; }
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        halves(mi.rcWork, dx).map(|(_, right)| right)
+    }
+}
+
 fn arrange() -> RECT {
     unsafe {
         let mut cur = POINT::default();
@@ -3363,7 +3422,7 @@ fn main() {
             ..Default::default()
         };
         RegisterClassExW(&wc);
-        let r = arrange();
+        let r = paired_right().unwrap_or_else(arrange);
         // como no C++: sem bitmap de redirecionamento; o desenho vai pela Composição (gfx), com alfa real
         let Ok(h) = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, w!("ArquivosJanela"), w!("Finder"), WS_OVERLAPPEDWINDOW, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, hi, None) else { std::process::exit(1) };
         comum::tahoe::set_log(|t| eprintln!("{t}"));

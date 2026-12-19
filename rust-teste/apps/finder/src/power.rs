@@ -211,6 +211,7 @@ pub enum PaletteCmd {
     BulkRename,
     NewFolder,
     NewTab,
+    PairWindows,
     CloseTab,
     CopyPath,
     ToggleHidden,
@@ -234,6 +235,7 @@ pub const ALL_CMDS: &[(PaletteCmd, &str, &str)] = &[
     (PaletteCmd::BulkRename, "Bulk Rename Selected Items…", "rename batch prefix suffix replace"),
     (PaletteCmd::NewFolder, "New Folder", "mkdir create ctrl+shift+n"),
     (PaletteCmd::NewTab, "New Tab", "ctrl+t"),
+    (PaletteCmd::PairWindows, "Tile Two Finder Windows", "dual pane side by side ctrl+shift+2"),
     (PaletteCmd::CloseTab, "Close Tab", "ctrl+w"),
     (PaletteCmd::CopyPath, "Copy Full Path", "ctrl+alt+c pathname"),
     (PaletteCmd::ToggleHidden, "Toggle Hidden Files", "ctrl+shift+. dotfiles"),
@@ -578,6 +580,9 @@ fn run_palette_cmd(cmd: PaletteCmd) {
         PaletteCmd::BulkRename => bulk_rename_open(),
         PaletteCmd::NewFolder => crate::vistas::new_folder(),
         PaletteCmd::NewTab => crate::painel::new_tab(&s().folder.clone()),
+        PaletteCmd::PairWindows => {
+            if !s().pick.on { crate::pair_finder_windows(); }
+        }
         PaletteCmd::CloseTab => crate::painel::close_tab(s().cur_tab),
         PaletteCmd::CopyPath => {
             let mut p = selected_paths();
@@ -846,6 +851,7 @@ mod tests {
 
     #[test]
     fn command_palette_and_git_porcelain_and_folder_size() {
+        assert_eq!(ALL_CMDS[filter_commands("dual")[0]].0, PaletteCmd::PairWindows);
         let cmds = filter_commands("hidden");
         assert_eq!(ALL_CMDS[cmds[0]].0, PaletteCmd::ToggleHidden);
 
