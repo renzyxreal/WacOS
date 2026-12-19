@@ -2456,6 +2456,25 @@ fn linhas_proprias() -> Vec<Row> {
     )));
     rows
 }
+fn swipe_picker(key: &'static str, default: &'static str, label: &str) -> Row {
+    let mut actions = vec![
+        ("mission", "Mission Control".into()), ("janelas", tr_pick("Exposé do App", "App Exposé")),
+        ("mesa", tr_pick("Mostrar a Mesa", "Show Desktop")), ("spotlight", "Spotlight".into()),
+        ("launchpad", "Launchpad".into()), ("nada", tr_pick("Nada", "Off")),
+    ];
+    if default == "apps" {
+        actions.push(("apps", tr_pick("Alternar apps", "Switch apps")));
+        actions.push(("espacos", tr_pick("Alternar Espaços", "Switch Spaces")));
+    }
+    let values: Vec<_> = actions.iter().map(|a| a.0).collect();
+    popup_v(label, actions.iter().map(|a| a.1.clone()).collect(), move || {
+        let value = setting(key, default);
+        actions.iter().position(|a| a.0 == value).unwrap_or(0) as i32
+    }, move |i| {
+        if let Some(value) = values.get(i as usize) { set_setting(key, value); }
+    })
+}
+
 pub fn trackpad() -> Page {
     let mut p = Page::default();
     p.groups.push(g0(vec![uri("Toque e Gestos", "ms-settings:devices-touchpad", 0xEFA5, C_GRAY)]));
@@ -2493,16 +2512,12 @@ pub fn trackpad() -> Page {
             || (setting("gestos_dedos", "3") == "4") as i32,
             |i| set_setting("gestos_dedos", if i == 1 { "4" } else { "3" }),
         ),
-        popup_v(
-            &tr_pick("Deslizar para baixo", "Swipe down action"),
-            vec![tr_pick("Exposé do App", "App Exposé"), tr_pick("Mostrar a Mesa", "Show Desktop"), tr_pick("Nada", "Off")],
-            || match setting("gestos_baixo", "janelas").as_str() {
-                "mesa" => 1,
-                "nada" => 2,
-                _ => 0,
-            },
-            |i| set_setting("gestos_baixo", ["janelas", "mesa", "nada"][i.clamp(0, 2) as usize]),
-        ),
+        swipe_picker("gestos_cima", "mission", &tr_pick("Deslizar para cima", "Swipe up")),
+        swipe_picker("gestos_baixo", "janelas", &tr_pick("Deslizar para baixo", "Swipe down")),
+        swipe_picker("gestos_esquerda", "apps", &tr_pick("Deslizar à esquerda", "Swipe left")),
+        swipe_picker("gestos_direita", "apps", &tr_pick("Deslizar à direita", "Swipe right")),
+        note(&tr_pick("O Mission Control 1:1 controla o gesto para cima. Personalizar um lado troca o deslize 1:1 de apps por ações instantâneas.",
+            "1:1 Mission Control controls the upward gesture. Customizing either side replaces 1:1 app slides with instant actions.")),
     ], "Gestos", ""));
     p
 }

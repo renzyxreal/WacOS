@@ -53,6 +53,7 @@ static CFG_EXPOSE_CYCLE: AtomicBool = AtomicBool::new(false);
 static CFG_SCRUB: AtomicBool = AtomicBool::new(false);
 static CFG_TARGET_FINGERS: AtomicUsize = AtomicUsize::new(3);
 static CFG_REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+static CFG_CUSTOM_SIDE: AtomicBool = AtomicBool::new(false);
 static CFG_SLIDE: AtomicBool = AtomicBool::new(false);
 static CFG_SPACE_ANIMS: AtomicBool = AtomicBool::new(true);
 static CFG_PINCH: AtomicBool = AtomicBool::new(false);
@@ -821,6 +822,8 @@ pub fn sync() {
     CFG_SCRUB.store(quer_scrub, Ordering::Release);
     CFG_TARGET_FINGERS.store(target, Ordering::Release);
     CFG_REDUCE_MOTION.store(reduce_motion, Ordering::Release);
+    CFG_CUSTOM_SIDE.store(["gestos_esquerda", "gestos_direita"].iter()
+        .any(|key| shell::setting(key, "apps") != "apps"), Ordering::Release);
     CFG_SLIDE.store(quer_slide, Ordering::Release);
     CFG_SPACE_ANIMS.store(ws_anims, Ordering::Release);
     // A pinça sozinha não desliga os deslizes nativos do Windows.
@@ -1080,6 +1083,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     // Opt-in (espaco_slide): 1:1 Space/App slide. Off keeps the old instant swipe.
     let slide_on = !reduce_motion && CFG_SLIDE.load(Ordering::Acquire);
     let space_slide_on = slide_on && CFG_SPACE_ANIMS.load(Ordering::Acquire);
+    let slide_on = slide_on && !CFG_CUSTOM_SIDE.load(Ordering::Acquire);
     let now_ms = anim::now();
     let (sx, sy) = st.contatos.values().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
     let c = if n > 0 { (sx / n as f32, sy / n as f32) } else { (0.0, 0.0) };
@@ -1277,7 +1281,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
                 if !st.wnd.0.is_null() {
                     let _ = KillTimer(st.wnd, T_SCRUB_END);
                 }
-                shell::na_interface(Box::new(move || troca(dir)));
+                shell::na_interface(Box::new(move || side_swipe(dir)));
                 return;
             }
         }
@@ -1341,11 +1345,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
                     let _ = KillTimer(st.wnd, T_SCRUB_END);
                 }
                 let baixo = shell::setting("gestos_baixo", "janelas");
-                match baixo.as_str() {
-                    "janelas" => shell::na_interface(Box::new(|| missioncontrol::toggle_front_app())),
-                    "mesa" => shell::na_interface(Box::new(|| mesa::win_key('D' as u16))),
-                    _ => {}
-                }
+                shell::na_interface(Box::new(move || swipe_action(&baixo, 0)));
                 return;
             }
         }
@@ -1389,7 +1389,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     } else {
         match st.swipe.feed(n, c, true, now_ms) {
             SwipeAction::Horiz(dir) if expose_instant => queue_expose_cycle(dir),
-            SwipeAction::Horiz(dir) if !mc_open => shell::na_interface(Box::new(move || troca(dir))),
+            SwipeAction::Horiz(dir) if !mc_open => shell::na_interface(Box::new(move || side_swipe(dir))),
             SwipeAction::Vert(cima) => {
                 st.expose.tracker.reset();
                 shell::na_interface(Box::new(move || vertical(cima)));
@@ -1537,14 +1537,36 @@ fn troca(dir: i32) {
         apps::activate(a);
     }
 }
-fn vertical(cima: bool) {
-    if cima {
-        log!("gestos: três dedos para cima -> Mission Control");
-        missioncontrol::toggle();
-        return;
+fn swipe_action(action: &str, dir: i32) {
+    match action {
+        "apps" if dir != 0 => troca(dir),
+        "espacos" if dir != 0 => { missioncontrol::switch_desk_delta(dir); }
+        "mission" => { missioncontrol::toggle(); }
+        "janelas" => { missioncontrol::toggle_front_app(); }
+        "mesa" => { mesa::win_key('D' as u16); }
+        "spotlight" => { crate::spotlight::toggle(); }
+        "launchpad" => { launchpad::toggle(); }
+        _ => {}
     }
-    log!("gestos: três dedos para baixo -> Exposé do app");
-    missioncontrol::toggle_front_app();
+}
+
+fn side_key(dir: i32) -> &'static str {
+    if dir > 0 { "gestos_esquerda" } else { "gestos_direita" }
+}
+
+#[test]
+fn swipe_direction_uses_finger_travel() {
+    assert_eq!(side_key(1), "gestos_esquerda");
+    assert_eq!(side_key(-1), "gestos_direita");
+}
+
+fn side_swipe(dir: i32) {
+    swipe_action(&shell::setting(side_key(dir), "apps"), dir);
+}
+
+fn vertical(cima: bool) {
+    let (key, default) = if cima { ("gestos_cima", "mission") } else { ("gestos_baixo", "janelas") };
+    swipe_action(&shell::setting(key, default), 0);
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
