@@ -2642,6 +2642,10 @@ fn ajustes_mudaram() {
     }
 }
 unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m == jogo::WM_POSICOES {
+        jogo::processa_posicoes();
+        return LRESULT(0);
+    }
     if m == shell::WM_NA_INTERFACE {
         shell::roda_na_interface(l);
         return LRESULT(0);

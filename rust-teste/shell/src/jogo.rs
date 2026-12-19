@@ -156,23 +156,165 @@ unsafe extern "system" fn posicao(hk: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
         return; // cursor, cursor de texto, barras de rolagem: ninguém usa
     }
     DE_JANELA.fetch_add(1, Ordering::Relaxed);
-    let st = s();
-    let mut proprio: Option<bool> = None;
-    let lista = st.ganchos.clone(); // quem é chamado pode soltar o próprio gancho
-    for (f, flags) in lista {
-        if flags & WINEVENT_SKIPOWNPROCESS != 0 && st.posicao_flags & WINEVENT_SKIPOWNPROCESS == 0 {
-            let eu = *proprio.get_or_insert_with(|| {
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
-                pid == GetCurrentProcessId()
-            });
-            if eu {
-                continue; // este não quer as do Shell
+    FILA_POSICAO.with(|fila| fila.inclui(AvisoPosicao { hk, ev, h, child, tid, t }, agenda_posicoes));
+}
+
+pub(crate) const WM_POSICOES: u32 = WM_APP + 0x479;
+thread_local! { static FILA_POSICAO: FilaPosicao = FilaPosicao::default(); }
+
+#[derive(Clone, Copy)]
+struct AvisoPosicao {
+    hk: HWINEVENTHOOK,
+    ev: u32,
+    h: HWND,
+    child: i32,
+    tid: u32,
+    t: u32,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Entrega {
+    #[default]
+    Livre,
+    Agendada,
+    Ativa,
+}
+
+#[derive(Default)]
+struct FilaPosicao {
+    estado: std::cell::Cell<Entrega>,
+    pendentes: std::cell::RefCell<std::collections::VecDeque<AvisoPosicao>>,
+}
+
+impl FilaPosicao {
+    // O COM pode bombear WinEvents durante GetWindowDesktopId. Os assinantes leem
+    // a geometria atual, então basta o último aviso pendente de cada janela.
+    fn inclui(&self, a: AvisoPosicao, agenda: impl FnOnce() -> bool) {
+        {
+            let mut fila = self.pendentes.borrow_mut();
+            if let Some(p) = fila.iter_mut().find(|p| p.hk == a.hk && p.h == a.h && p.child == a.child && p.tid == a.tid) {
+                *p = a;
+            } else {
+                fila.push_back(a);
             }
         }
-        f(hk, ev, h, obj, child, tid, t);
+        if self.estado.get() == Entrega::Livre && agenda() {
+            self.estado.set(Entrega::Agendada);
+        }
+    }
+
+    fn processa(&self, mut repassa: impl FnMut(AvisoPosicao), agenda: impl FnOnce() -> bool) {
+        if self.estado.get() != Entrega::Agendada {
+            return;
+        }
+        self.estado.set(Entrega::Ativa);
+        // Devolve o controle à interface mesmo se os callbacks gerarem mais eventos.
+        for _ in 0..32 {
+            let proximo = self.pendentes.borrow_mut().pop_front();
+            let Some(a) = proximo else { break };
+            repassa(a);
+        }
+        let mais = !self.pendentes.borrow().is_empty();
+        self.estado.set(if mais && agenda() { Entrega::Agendada } else { Entrega::Livre });
     }
 }
+
+// Mesmo o primeiro aviso pode vir de outro gancho que está esperando o COM.
+// Volte ao loop da janela antes de consultar o desktop.
+fn agenda_posicoes() -> bool {
+    let wnd = shell::msg_wnd();
+    !wnd.0.is_null() && unsafe { PostMessageW(wnd, WM_POSICOES, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+pub(crate) fn processa_posicoes() {
+    FILA_POSICAO.with(|fila| fila.processa(repassa_posicao, agenda_posicoes));
+}
+
+fn repassa_posicao(a: AvisoPosicao) {
+    let AvisoPosicao { hk, ev, h, child, tid, t } = a;
+    if s().posicao != hk || !unsafe { IsWindow(h) }.as_bool() {
+        return;
+    }
+    // Um assinante pode soltar o gancho. Não guarde a referência a S na chamada.
+    let (lista, filtro) = {
+        let st = s();
+        (st.ganchos.clone(), st.posicao_flags)
+    };
+    let mut proprio: Option<bool> = None;
+    for (f, flags) in lista {
+        if flags & WINEVENT_SKIPOWNPROCESS != 0 && filtro & WINEVENT_SKIPOWNPROCESS == 0
+            && *proprio.get_or_insert_with(|| window_pid(h) == unsafe { GetCurrentProcessId() })
+        {
+            continue;
+        }
+        unsafe { f(hk, ev, h, OBJID_WINDOW.0, child, tid, t) };
+    }
+}
+
+#[cfg(test)]
+mod testes_posicao {
+    use super::*;
+
+    fn aviso(id: usize, t: u32) -> AvisoPosicao {
+        AvisoPosicao { hk: HWINEVENTHOOK::default(), ev: EVENT_OBJECT_LOCATIONCHANGE, h: HWND(id as _), child: 0, tid: 1, t }
+    }
+
+    #[test]
+    fn reentrada_preserva_ultima_posicao_de_cada_janela() {
+        let fila = FilaPosicao::default();
+        let mut vistos = Vec::new();
+        fila.inclui(aviso(1, 0), || true);
+        fila.processa(|a| {
+            if a.t == 0 {
+                for i in 1..=129 {
+                    fila.inclui(aviso(1, i), || panic!("mensagem duplicada"));
+                    fila.inclui(aviso(2, i), || panic!("mensagem duplicada"));
+                }
+                fila.processa(|_| panic!("reentrada"), || false);
+            }
+            vistos.push((a.h.0 as usize, a.t));
+        }, || panic!("lote extra"));
+        assert_eq!(vistos, [(1, 0), (1, 129), (2, 129)]);
+    }
+
+    #[test]
+    fn continua_em_lotes_sem_perder_janelas() {
+        let fila = FilaPosicao::default();
+        let mut vistos = Vec::new();
+        let mut mensagens = 0;
+        for i in 1..=129 {
+            fila.inclui(aviso(i, i as u32), || { mensagens += 1; true });
+        }
+        assert_eq!(mensagens, 1);
+        for _ in 0..5 {
+            fila.processa(|a| vistos.push(a.t), || { mensagens += 1; true });
+        }
+        assert_eq!(mensagens, 5);
+        assert_eq!(vistos, (1..=129).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn nao_mistura_ganchos_ou_filhos() {
+        let fila = FilaPosicao::default();
+        let mut vistos = Vec::new();
+        for p in [aviso(1, 1), AvisoPosicao { child: 1, ..aviso(1, 2) }, AvisoPosicao { hk: HWINEVENTHOOK(2 as _), ..aviso(1, 3) }] {
+            fila.inclui(p, || true);
+        }
+        fila.processa(|a| vistos.push(a.t), || false);
+        assert_eq!(vistos, [1, 2, 3]);
+    }
+
+    #[test]
+    fn falha_de_post_nao_bloqueia_novos_avisos() {
+        let fila = FilaPosicao::default();
+        fila.inclui(aviso(1, 1), || false);
+        fila.inclui(aviso(1, 2), || true);
+        let mut vistos = Vec::new();
+        fila.processa(|a| vistos.push(a.t), || false);
+        assert_eq!(vistos, [2]);
+    }
+}
+
 /// Games can regain focus before restoring their fullscreen bounds. Hide the Dock and menu bar when those bounds return.
 unsafe extern "system" fn on_game_location(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if obj == OBJID_WINDOW.0 && child == CHILDID_SELF as i32 && !h.0.is_null() && h == GetForegroundWindow() {
