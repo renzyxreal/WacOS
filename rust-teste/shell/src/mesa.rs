@@ -5273,6 +5273,7 @@ fn papel_din_aplicar() {
 }
 pub fn wallpaper_now(path: &str) {
     *WALL_NOW.lock().unwrap() = path.into();
+    invalidate_explorer_wallpaper();
     post_ctl(WM_MS_WALLNOW);
 }
 pub fn need_explorer(aumid: &str) {
@@ -5876,57 +5877,122 @@ pub fn foto(tela_w: i32, tela_h: i32, escala: f32) {
 // ---------------------------------------------------------------------------
 // O papel de parede para o vidro real (issue #31): o fundo começa por ele, em vez de preto. A mesa própria já tem o
 // bitmap; sem ela (só Dock e barra), ele é montado numa thread a partir do Registro, como a mesa faria.
+#[derive(Default)]
+struct ExplorerWallpaperRefresh {
+    generation: u64,
+    started_at: Option<u32>,
+    busy: bool,
+}
+
+impl ExplorerWallpaperRefresh {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.started_at = None;
+    }
+
+    fn begin(&mut self, now: u32) -> Option<u64> {
+        if self.busy || self.started_at.is_some_and(|last| now.wrapping_sub(last) < 3000) {
+            return None;
+        }
+        self.started_at = Some(now);
+        self.busy = true;
+        Some(self.generation)
+    }
+
+    fn finish(&mut self, generation: u64) -> bool {
+        self.busy = false;
+        self.generation == generation
+    }
+}
+
+#[test]
+fn explorer_wallpaper_refresh_bypasses_cooldown_and_discards_superseded_decode() {
+    let mut state = ExplorerWallpaperRefresh::default();
+    let initial = state.begin(100).unwrap();
+    assert!(state.finish(initial));
+    assert_eq!(state.begin(200), None);
+    let old = state.begin(3100).unwrap();
+    state.invalidate();
+    assert_eq!(state.begin(3101), None);
+    assert!(!state.finish(old));
+    let new = state.begin(3102).unwrap();
+    assert_ne!(new, old);
+    assert!(state.finish(new));
+    assert_eq!(state.begin(3103), None);
+}
+
 struct PapelW {
     px: Vec<u32>,
     w: i32,
     h: i32,
     ver: usize,
     sinal: String,
-    montando: bool,
-    conferido: u32,
+    refresh: ExplorerWallpaperRefresh,
 }
-static PAPEL_W: Mutex<PapelW> = Mutex::new(PapelW { px: Vec::new(), w: 0, h: 0, ver: 0, sinal: String::new(), montando: false, conferido: 0 });
-fn papel_do_windows(key: &mut usize) -> Option<(RECT, Option<(i32, i32, Vec<u8>)>)> {
-    let tela = unsafe {
+static PAPEL_W: Mutex<PapelW> = Mutex::new(PapelW {
+    px: Vec::new(),
+    w: 0,
+    h: 0,
+    ver: 0,
+    sinal: String::new(),
+    refresh: ExplorerWallpaperRefresh { generation: 0, started_at: None, busy: false },
+});
+
+pub fn invalidate_explorer_wallpaper() {
+    PAPEL_W.lock().unwrap().refresh.invalidate();
+}
+
+fn explorer_wallpaper_rect() -> Option<RECT> {
+    unsafe {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool() {
-            return None;
+        GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool().then_some(mi.rcMonitor)
+    }
+}
+
+fn request_explorer_wallpaper(tela: RECT) {
+    let now = unsafe { GetTickCount() };
+    let Some(generation) = PAPEL_W.lock().unwrap().refresh.begin(now) else { return };
+    std::thread::spawn(move || {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let (ww, hh) = (tela.right - tela.left, tela.bottom - tela.top);
+        let wl = wall_for(&tela, &read_wall(), &papel_monitores()); // Registry and disk I/O stay off the UI thread.
+        let modified = std::fs::metadata(&wl.path).and_then(|m| m.modified()).ok();
+        let sinal = format!("{}|{ww}x{hh}", normalize_wall_key(&wl.path, wl.style, wl.tile, wl.bg, modified));
+        let changed = PAPEL_W.lock().unwrap().sinal != sinal;
+        let pixels = if changed { build_wall_px(ww, hh, &wl).into_iter().map(|c| c | 0xFF00_0000).collect() } else { Vec::new() };
+        let published = {
+            let mut p = PAPEL_W.lock().unwrap();
+            if p.refresh.finish(generation) && !pixels.is_empty() {
+                p.px = pixels;
+                (p.w, p.h) = (ww, hh);
+                p.ver += 1;
+                p.sinal = sinal;
+                true
+            } else {
+                false
+            }
+        };
+        if published {
+            crate::backdrop::rg::papel_novo();
         }
-        mi.rcMonitor
-    };
-    let (ww, hh) = (tela.right - tela.left, tela.bottom - tela.top);
-    let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() };
-    {
-        let mut p = PAPEL_W.lock().unwrap();
-        if (p.conferido == 0 || agora.wrapping_sub(p.conferido) > 3000) && !p.montando {
-            p.conferido = agora | 1;
-            p.montando = true;
-            std::thread::spawn(move || {
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                }
-                let wl = wall_for(&tela, &read_wall(), &papel_monitores()); // Registro e disco: fora da interface
-                let mut fa = WIN32_FILE_ATTRIBUTE_DATA::default();
-                unsafe {
-                    let _ = GetFileAttributesExW(pc(&wz(&wl.path)), GetFileExInfoStandard, &mut fa as *mut _ as *mut _);
-                }
-                let sinal = format!("{}|{}|{}|{}|{}|{ww}x{hh}", wl.path, wl.style, wl.tile as i32, fa.ftLastWriteTime.dwLowDateTime, wl.bg);
-                let igual = PAPEL_W.lock().unwrap().sinal == sinal;
-                let v = if igual { Vec::new() } else { build_wall_px(ww, hh, &wl).into_iter().map(|c| c | 0xFF00_0000).collect() };
-                let mut p = PAPEL_W.lock().unwrap();
-                if !v.is_empty() {
-                    p.px = v;
-                    (p.w, p.h) = (ww, hh);
-                    p.ver += 1;
-                    p.sinal = sinal;
-                    crate::backdrop::rg::papel_novo(); // o vidro real remonta o fundo com o papel novo
-                }
-                p.montando = false;
-                drop(p);
-                unsafe { CoUninitialize() };
-            });
+        if initialized {
+            unsafe { CoUninitialize() };
+        }
+    });
+}
+
+// The glass timer checks even when there are no new window frames to compose.
+pub fn refresh_explorer_wallpaper() {
+    if papel_identity().is_none() {
+        if let Some(tela) = explorer_wallpaper_rect() {
+            request_explorer_wallpaper(tela);
         }
     }
+}
+
+fn papel_do_windows(key: &mut usize) -> Option<(RECT, Option<(i32, i32, Vec<u8>)>)> {
+    let tela = explorer_wallpaper_rect()?;
+    request_explorer_wallpaper(tela);
     let p = PAPEL_W.lock().unwrap();
     if p.px.is_empty() {
         return None;

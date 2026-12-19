@@ -142,6 +142,7 @@ pub mod rg {
     static CAP_DIRTY: AtomicBool = AtomicBool::new(false);
     static ALL_DIRTY: AtomicBool = AtomicBool::new(true);
     static FRAME_DIRTY: AtomicBool = AtomicBool::new(false);
+    static WALLPAPER_CHANGED_AT: AtomicU64 = AtomicU64::new(0);
     /// a tela principal (px): esquerda, cima (para as regiões sujas, na thread da captura)
     static MON: Mutex<RECT> = Mutex::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
     /// áreas das peças de vidro (coordenadas da tela principal), copiadas para a thread da captura: um quadro novo cuja
@@ -173,6 +174,7 @@ pub mod rg {
         fresh: AtomicBool,
         /// é a mesa (nossa ou a do Windows): o papel de parede
         mesa: bool,
+        static_desktop: bool,
         /// mesa: o quadro veio todo preto? (-1 = ainda não conferido)
         preto: AtomicI32,
         /// intervalo mínimo entre quadros pedido à captura, ms
@@ -304,10 +306,37 @@ pub mod rg {
     /// o papel de parede terminou de carregar: monta o fundo de novo. No arranque do PC a montagem podia sair
     /// sem papel (fundo preto) e, com a mesa parada, nenhum quadro ou evento pedia outra montagem
     pub fn papel_novo() {
+        if let Some(now) = qpc_100ns() {
+            WALLPAPER_CHANGED_AT.fetch_max(now, Ordering::Relaxed);
+        }
         ALL_DIRTY.store(true, Ordering::SeqCst);
         CAP_DIRTY.store(true, Ordering::SeqCst);
         post_frame(0);
     }
+    fn qpc_100ns() -> Option<u64> {
+        use comum::windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+        let (mut count, mut frequency) = (0, 0);
+        unsafe {
+            QueryPerformanceCounter(&mut count).ok()?;
+            QueryPerformanceFrequency(&mut frequency).ok()?;
+        }
+        (count >= 0 && frequency > 0).then(|| (count as u128 * 10_000_000 / frequency as u128) as u64)
+    }
+
+    fn stale_desktop_frame(static_desktop: bool, live: bool, timestamp: Option<u64>, changed_at: u64) -> bool {
+        static_desktop && !live && timestamp.is_some_and(|time| time < changed_at)
+    }
+
+    #[test]
+    fn wallpaper_refresh_rejects_old_static_desktop_frames_only() {
+        assert!(stale_desktop_frame(true, false, Some(99), 100));
+        assert!(!stale_desktop_frame(true, false, Some(100), 100));
+        assert!(!stale_desktop_frame(true, false, Some(101), 100));
+        assert!(!stale_desktop_frame(true, false, None, 100));
+        assert!(!stale_desktop_frame(false, false, Some(99), 100));
+        assert!(!stale_desktop_frame(true, true, Some(99), 100));
+    }
+
     /// Somente o papel de parede mudou (troca de área virtual ou revelação circular): remonta os recortes sem reenumerar janelas
     pub fn papel_trocou() {
         ALL_DIRTY.store(true, Ordering::SeqCst);
@@ -526,6 +555,9 @@ pub mod rg {
         if m == WM_DISPLAYCHANGE {
             conferir_tela();
         }
+        if m == WM_SETTINGCHANGE && w.0 == SPI_SETDESKWALLPAPER.0 as usize {
+            crate::mesa::invalidate_explorer_wallpaper();
+        }
         if m == WM_RG_FRAME {
             // quadro novo, ou janela apareceu/sumiu/mudou de ordem: monta o fundo já (até 60 por segundo)
             POSTED.store(false, Ordering::SeqCst);
@@ -616,6 +648,9 @@ pub mod rg {
                     log!("vidro real: {n} capturas segurando ~{mb:.0} MB");
                 }
             }
+            if r.active {
+                crate::mesa::refresh_explorer_wallpaper();
+            }
             poll(true); // a lista de janelas, 4 vezes/s
             let hs: Vec<isize> = st().entries.iter().filter(|(_, e)| (e.real || e.real_fora) && IsWindowVisible(e.hwnd).as_bool()).map(|(k, _)| *k).collect();
             for k in hs {
@@ -692,6 +727,7 @@ pub mod rg {
                 relevant: AtomicBool::new(true),
                 fresh: AtomicBool::new(true),
                 mesa,
+                static_desktop: matches!(cl.as_str(), "SequoiaMesa" | "Progman" | "WorkerW"),
                 preto: AtomicI32::new(-1),
                 ritmo: AtomicI32::new(0),
                 toque_at: AtomicU64::new(tick64()),
@@ -1279,14 +1315,14 @@ pub mod rg {
     }
 
     /// Issue #31: o fundo começa pela imagem do papel de parede que a mesa já tem (em vez de preto)
-    fn papel_atual() {
+    fn papel_atual() -> bool {
         let r = rg();
         let mut is_settled = true;
         if let Some((id, tela, settled)) = crate::mesa::papel_identity() {
             is_settled = settled;
             r.papel_tela = tela;
             if id == r.papel_key && r.papel.is_some() {
-                return;
+                return false;
             }
             if settled {
                 if let Some(pos) = r.papel_cache.iter().position(|(k, _, _)| *k == id) {
@@ -1295,23 +1331,23 @@ pub mod rg {
                     r.papel_cache.push(item);
                     r.papel = Some(bm);
                     r.papel_key = id;
-                    ALL_DIRTY.store(true, Ordering::SeqCst);
-                    return;
+                    return true;
                 }
             }
         }
         let mut key = r.papel_key;
         match crate::mesa::papel(&mut key) {
             None => {
-                r.papel = None;
+                let changed = r.papel.take().is_some();
                 r.papel_key = 0;
+                changed
             }
             Some((tela, novo)) => {
                 r.papel_tela = tela;
                 if key == r.papel_key && r.papel.is_some() {
-                    return;
+                    return false;
                 }
-                let Some((w, h, px)) = novo else { return };
+                let Some((w, h, px)) = novo else { return false };
                 let era_vazio = r.papel.is_none();
                 let (wu, hu) = (w as u32, h as u32);
                 if !is_settled {
@@ -1320,8 +1356,7 @@ pub mod rg {
                             if unsafe { bm.CopyFromMemory(None, px.as_ptr() as *const _, wu * 4) }.is_ok() {
                                 r.papel = Some(bm.clone());
                                 r.papel_key = key;
-                                ALL_DIRTY.store(true, Ordering::SeqCst);
-                                return;
+                                return true;
                             }
                         }
                     }
@@ -1342,12 +1377,15 @@ pub mod rg {
                         }
                         r.papel = Some(b);
                         r.papel_key = key;
-                        ALL_DIRTY.store(true, Ordering::SeqCst); // monta de novo com ele
                         if era_vazio {
                             log!("vidro real: papel de parede da mesa por baixo do fundo ({w}x{h})");
                         }
+                        true
                     }
-                    Err(_) => r.papel_key = 0,
+                    Err(_) => {
+                        r.papel_key = 0;
+                        !era_vazio
+                    }
                 }
             }
         }
@@ -1486,9 +1524,25 @@ pub mod rg {
         }
         let caps = r.caps.clone();
         let locks: Vec<_> = caps.iter().map(|c| c.m.lock().unwrap()).collect(); // os quadros não são trocados até o fim
-        papel_atual();
+        // Consume the pending request before reading the bitmap. A worker finishing during
+        // this composition can then leave its request set for the next pass.
+        let all = ALL_DIRTY.swap(false, Ordering::SeqCst) | papel_atual();
+        let changed_at = WALLPAPER_CHANGED_AT.load(Ordering::Relaxed);
+        let live = crate::mesa::papel_animado();
+        let stale_desktop: Vec<_> = caps.iter().zip(&locks).map(|(cap, locked)| {
+            let timestamp = if changed_at > 0 && cap.static_desktop && !live {
+                locked.frame.as_ref().and_then(|f| f.SystemRelativeTime().ok()).and_then(|t| u64::try_from(t.Duration).ok())
+            } else {
+                None
+            };
+            stale_desktop_frame(cap.static_desktop, live, timestamp, changed_at)
+        }).collect();
+        let wallpaper_bounds = r.papel.as_ref().map(|p| {
+            let size = unsafe { p.GetPixelSize() };
+            let (left, top) = (r.papel_tela.left - mon.left, r.papel_tela.top - mon.top);
+            RECT { left, top, right: left + size.width as i32, bottom: top + size.height as i32 }
+        });
         let mut keep = 0usize;
-        let all = ALL_DIRTY.swap(false, Ordering::SeqCst);
         r.last_dirty.clear();
         let hr = unsafe {
             util.SetTarget(&target);
@@ -1513,6 +1567,15 @@ pub mod rg {
                     util.DrawBitmap(p, Some(&rf(x, y, x + sz.width as f32, y + sz.height as f32)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
                 }
                 for (i, c) in caps.iter().enumerate() {
+                    if stale_desktop[i] && wallpaper_bounds.is_some_and(|wall| {
+                        inter(&offset(bounds(c.hwnd()), -mon.left, -mon.top), area)
+                            .is_some_and(|region| inside(&region, &[wall]))
+                    }) {
+                        // The new wallpaper is already available here. Keep it visible until
+                        // Windows delivers a newer capture of the desktop and its icons.
+                        *c.rect.lock().unwrap() = win_rect(c.hwnd());
+                        continue;
+                    }
                     let Some(frame) = locks[i].frame.as_ref() else {
                         if let Some(m) = &mut frame_check {
                             m.missing_layer(offset(bounds(c.hwnd()), -mon.left, -mon.top));
