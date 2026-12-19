@@ -1771,13 +1771,7 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
     for k in 0..3 {
         let c = pt(light_x(i, k, ww), lights_y(i, hh));
         let lit = (i.active || i.hover_lights) && can[k];
-        b.SetColor(&if lit {
-            on[k]
-        } else if i.dark {
-            col(1.0, 1.0, 1.0, 0.22)
-        } else {
-            col(0.0, 0.0, 0.0, 0.18)
-        });
+        b.SetColor(&if lit { on[k] } else { semaforo::apagado(i.dark) });
         // Golden Gate: a imagem do botão já traz a borda; o disco liso por baixo e o aro escuro por cima apareciam na
         // borda semitransparente dela (contorno escuro, "anti-aliasing errado" no Chrome)
         let gg = semaforo::aqua() && !leopard::on();
@@ -1788,6 +1782,10 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         if !gg {
             b.SetColor(&col(0.0, 0.0, 0.0, 0.12));
             rt.DrawEllipse(&ell(c, lr - 0.25, lr - 0.25), b, 0.5, None);
+        }
+        if can[k] && i.press == k as i32 && GetCapture() == i.overlay {
+            b.SetColor(&col(0.0, 0.0, 0.0, 0.24));
+            rt.FillEllipse(&ell(c, lr - 0.5, lr - 0.5), b);
         }
         if !i.hover_lights || !can[k] {
             continue;

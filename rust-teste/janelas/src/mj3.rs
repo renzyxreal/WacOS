@@ -345,6 +345,13 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                         return LRESULT(0);
                     }
                     SetCapture(h);
+                    if (0..3).contains(&i.press) { paint(i); }
+                }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                if let Some(i) = inf {
+                    if (0..3).contains(&i.press) { paint(i); }
                 }
                 LRESULT(0)
             }
