@@ -148,7 +148,28 @@ pub mod rg {
     /// parte alterada não passa atrás de nenhuma peça não remonta nada
     static AREAS_SNAP: Mutex<Vec<RECT>> = Mutex::new(Vec::new());
     static ST_FRAME_BY: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
-    static READY: Mutex<Vec<(isize, Option<Arc<WinCap>>)>> = Mutex::new(Vec::new());
+
+    // Cada ativação tem sua própria fila. Um StartCapture atrasado pode terminar
+    // depois de desligar o vidro ou de trocar o dispositivo D3D.
+    #[derive(Default)]
+    struct CaptureQueue {
+        stopped: bool,
+        ready: Vec<(isize, Option<Arc<WinCap>>)>,
+    }
+
+    fn publish_cap(queue: &Mutex<CaptureQueue>, h: isize, cap: Option<Arc<WinCap>>) -> bool {
+        {
+            let mut q = queue.lock().unwrap();
+            if !q.stopped {
+                q.ready.push((h, cap));
+                return true;
+            }
+        }
+        if let Some(c) = cap {
+            c.close();
+        }
+        false
+    }
 
     struct SendDev(IDirect3DDevice);
     unsafe impl Send for SendDev {}
@@ -161,6 +182,7 @@ pub mod rg {
         pool: Option<Direct3D11CaptureFramePool>,
         frame: Option<Direct3D11CaptureFrame>,
     }
+    #[cfg_attr(test, derive(Default))]
     struct WinCap {
         h: isize,
         m: Mutex<CapIn>,
@@ -258,6 +280,7 @@ pub mod rg {
         caps: Vec<Arc<WinCap>>,
         cap_failed: HashMap<isize, u32>,
         pending: Vec<isize>,
+        starts: Arc<Mutex<CaptureQueue>>,
         composed: Vec<RECT>,
         last_dirty: Vec<RECT>,
         busy: bool,
@@ -525,6 +548,13 @@ pub mod rg {
         }
         if m == WM_DISPLAYCHANGE {
             conferir_tela();
+        }
+        // KillTimer não retira mensagens que já estavam na fila.
+        if !r.active && (m == WM_RG_FRAME || (m == WM_TIMER && (w.0 == T_RG || w.0 == T_RG + 1))) {
+            if m == WM_RG_FRAME {
+                POSTED.store(false, Ordering::SeqCst);
+            }
+            return LRESULT(0);
         }
         if m == WM_RG_FRAME {
             // quadro novo, ou janela apareceu/sumiu/mudou de ordem: monta o fundo já (até 60 por segundo)
@@ -809,9 +839,56 @@ pub mod rg {
         })();
         r.ok()
     }
-    fn stop_caps() {
-        for c in rg().caps.drain(..) {
+    fn stop_caps(r: &mut Rg) {
+        let old = std::mem::take(&mut r.starts);
+        let ready = {
+            let mut q = old.lock().unwrap();
+            q.stopped = true;
+            std::mem::take(&mut q.ready)
+        };
+        r.pending.clear();
+        // Nem StartCapture nem Close devem segurar a trava da fila.
+        for c in r.caps.drain(..).chain(ready.into_iter().filter_map(|(_, cap)| cap)) {
             c.close();
+        }
+    }
+
+    #[cfg(test)]
+    mod capture_tests {
+        use super::*;
+
+        #[test]
+        fn stop_discards_queued_results_and_pending_handles() {
+            let mut r = Rg::default();
+            let queue = r.starts.clone();
+            r.pending.extend([1, 2]);
+            let cap = Arc::new(WinCap::default());
+            let weak = Arc::downgrade(&cap);
+            assert!(publish_cap(&queue, 1, Some(cap)));
+            assert!(weak.upgrade().is_some());
+            stop_caps(&mut r);
+            assert!(weak.upgrade().is_none());
+            assert!(r.pending.is_empty());
+            assert!(queue.lock().unwrap().ready.is_empty());
+            assert!(r.starts.lock().unwrap().ready.is_empty());
+        }
+
+        #[test]
+        fn late_result_cannot_replace_a_new_request_for_the_same_window() {
+            let mut r = Rg::default();
+            for _ in 0..64 {
+                let old = r.starts.clone();
+                stop_caps(&mut r);
+                r.pending.push(7);
+                let cap = Arc::new(WinCap::default());
+                let weak = Arc::downgrade(&cap);
+                assert!(!publish_cap(&old, 7, Some(cap)));
+                assert!(weak.upgrade().is_none());
+                assert!(!publish_cap(&old, 7, None));
+                assert!(publish_cap(&r.starts, 7, None));
+                assert_eq!(r.starts.lock().unwrap().ready.len(), 1);
+                assert_eq!(r.pending, [7]);
+            }
         }
     }
 
@@ -1097,7 +1174,7 @@ pub mod rg {
                 desistir(r);
             }
         }
-        let got: Vec<(isize, Option<Arc<WinCap>>)> = std::mem::take(&mut *READY.lock().unwrap());
+        let got = std::mem::take(&mut r.starts.lock().unwrap().ready);
         for (h, c) in &got {
             r.pending.retain(|x| x != h);
             if c.is_none() {
@@ -1264,13 +1341,19 @@ pub mod rg {
             r.cap_failed.clear();
         }
         if !to_start.is_empty() {
+            let queue = r.starts.clone();
             std::thread::spawn(move || {
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
                 for h in to_start {
+                    if queue.lock().unwrap().stopped {
+                        break;
+                    }
                     let c = start_cap(HWND(h as *mut _));
-                    READY.lock().unwrap().push((h, c));
+                    if !publish_cap(&queue, h, c) {
+                        break;
+                    }
                     post_frame(0);
                 }
                 unsafe { CoUninitialize() };
@@ -1917,7 +2000,7 @@ pub mod rg {
         if on && !init() {
             return;
         }
-        if !r.ok || on == r.active {
+        if on == r.active {
             return;
         }
         r.active = on;
@@ -1936,7 +2019,7 @@ pub mod rg {
             } else {
                 let _ = KillTimer(r.msg_wnd, T_RG);
                 let _ = KillTimer(r.msg_wnd, T_RG + 1);
-                stop_caps();
+                stop_caps(r);
             }
         }
         apply_affinity();
