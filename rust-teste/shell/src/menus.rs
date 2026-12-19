@@ -743,10 +743,13 @@ fn close_last() {
     }
 }
 /// níveis que estão sumindo pela Composição: as janelas morrem quando o fade acaba
-static MORRENDO: comum::Global<Vec<Box<Level>>> = comum::Global::new(Vec::new());
+static MORRENDO: comum::Global<Vec<(usize, Vec<Box<Level>>)>> = comum::Global::new(Vec::new());
 unsafe extern "system" fn enterra(h: HWND, _: u32, id: usize, _: u32) {
     let _ = KillTimer(h, id);
-    for mut l in std::mem::take(MORRENDO.get()) {
+    let pending = MORRENDO.get();
+    let Some(index) = pending.iter().position(|(timer, _)| *timer == id) else { return };
+    let (_, batch) = pending.swap_remove(index);
+    for mut l in batch {
         if l.glass && !l.back.0.is_null() {
             backdrop::detach(l.back);
         }
@@ -762,8 +765,8 @@ unsafe extern "system" fn enterra(h: HWND, _: u32, id: usize, _: u32) {
 /// fechando o menu inteiro (escolheu, Esc, clique fora): some em fade, como no Mac (~150 ms). A curva vai para a
 /// Composição e as janelas saem da lista na hora: antes um laço de DwmFlush segurava a thread da interface (e todos os
 /// painéis) pelos 150 ms. true: os níveis já foram entregues ao fade
-fn fade_all() -> bool {
-    if s().levels.is_empty() || shell::setting("menus_fade", "1") != "1" || anim::reduce_motion() {
+fn fade_from(first: usize) -> bool {
+    if first >= s().levels.len() || shell::setting("menus_fade", "1") != "1" || anim::reduce_motion() {
         return false;
     }
     let Some(dev) = ui::comp() else { return false };
@@ -773,7 +776,9 @@ fn fade_all() -> bool {
         (1.0 - p) * (1.0 - p)
     }).collect();
     unsafe {
-        for l in &s().levels {
+        let timer = SetTimer(None, 0, 170, Some(enterra));
+        if timer == 0 { return false; }
+        for l in &s().levels[first..] {
             if let Some(v) = &l.s.visual {
                 if let (Ok(e), Some(c)) = (dev.CreateEffectGroup(), ui::comp_curve(&curva, 0.15)) {
                     let _ = e.SetOpacity(&c);
@@ -788,15 +793,23 @@ fn fade_all() -> bool {
             }
         }
         let _ = dev.Commit();
-        MORRENDO.get().extend(std::mem::take(&mut s().levels));
+        MORRENDO.get().push((timer, s().levels.split_off(first)));
         update_rects();
-        SetTimer(None, 0, 170, Some(enterra));
     }
     true
 }
+fn close_descendants(first: usize) {
+    for l in s().levels.iter().skip(first).rev() {
+        native_key(l.native, VK_LEFT);
+    }
+    if !fade_from(first) {
+        while s().levels.len() > first { close_last(); }
+    }
+}
+
 fn close_all(fade: bool) {
     if fade {
-        fade_all();
+        fade_from(0);
     }
     while !s().levels.is_empty() {
         close_last();
@@ -873,10 +886,7 @@ fn cancela_nativo(native: HWND) {
 }
 /// destaca o item no menu nativo também (o teclado continua coerente); níveis abaixo deste fecham antes
 fn select_native(li: usize, idx: i32) {
-    while s().levels.len() > li + 1 {
-        native_key(s().levels.last().unwrap().native, VK_LEFT);
-        close_last();
-    }
+    close_descendants(li + 1);
     let l = &s().levels[li];
     let pos = if idx >= 0 { l.items[idx as usize].pos as usize } else { usize::MAX };
     unsafe {
@@ -1024,10 +1034,7 @@ fn scroll_by(li: usize, dy: f32) {
     }
     l.scroll = v;
     // submenus abertos a partir deste nível fecham (o item que os abriu saiu do lugar)
-    while s().levels.len() > li + 1 {
-        native_key(s().levels.last().unwrap().native, VK_LEFT);
-        close_last();
-    }
+    close_descendants(li + 1);
     paint_idx(li);
 }
 fn on_move() {
