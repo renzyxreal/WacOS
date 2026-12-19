@@ -3326,7 +3326,8 @@ fn ajusta_campo() {
         let mut pts = [POINT { x: antes.left, y: antes.top }, POINT { x: antes.right, y: antes.bottom }];
         MapWindowPoints(None, pai, &mut pts);
         let antes = RECT { left: pts[0].x - 2, top: pts[0].y - 2, right: pts[1].x + 2, bottom: pts[1].y + 2 };
-        let _ = SetWindowPos(st.edit, None, cx - ww / 2, top, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        // popup dono da mesa: HWND_TOPMOST para não ficar atrás de outra janela (a mesa está no HWND_BOTTOM)
+        let _ = SetWindowPos(st.edit, HWND_TOPMOST, cx - ww / 2, top, ww, hh, SWP_NOACTIVATE | SWP_NOCOPYBITS);
         let rad = (5.0 * k).round() as i32;
         let _ = SetWindowRgn(st.edit, CreateRoundRectRgn(0, 0, ww + 1, hh + 1, rad, rad), true);
         let _ = InvalidateRect(pai, Some(&antes), false);
@@ -3359,14 +3360,21 @@ fn begin_edit_at(idx: i32) {
         let fam = wz(&ui::family());
         st.edit_font = CreateFontW(-((12.0 * k).round() as i32), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, pc(&fam));
         let (x, ww, hh) = (lb.left as i32 - (4.0 * k) as i32, (lb.right - lb.left + 8.0 * k) as i32, (20.0 * k) as i32);
-        st.edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), pc(&wz(&it.name)), WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_CENTER | ES_AUTOHSCROLL) as u32), x, lb.top as i32 - (2.0 * k) as i32, ww, hh, p.h, None, st.hi, None).unwrap_or_default();
+        // A mesa fica em WS_EX_LAYERED com papel de parede animado/vidro (set_live): o conteúdo de uma janela em camadas
+        // vem só do bitmap do UpdateLayeredWindow, e o Windows NÃO compõe filhos HWND nela. Um EDIT filho da mesa ficava
+        // invisível (caixa e texto transparentes) embora recebesse as teclas. Um popup top-level, dono da mesa, é composto
+        // pelo DWM normalmente; o WM_CTLCOLOREDIT continua a ir para o dono (testado), então as cores do tema ficam.
+        // Coordenadas de popup são da tela, não do cliente da mesa: soma a origem do monitor.
+        let (ox, oy) = (p.r.left, p.r.top);
+        st.edit = CreateWindowExW(WS_EX_TOOLWINDOW, w!("EDIT"), pc(&wz(&it.name)), WS_POPUP | WS_VISIBLE | WINDOW_STYLE((ES_CENTER | ES_AUTOHSCROLL) as u32), x + ox, lb.top as i32 - (2.0 * k) as i32 + oy, ww, hh, p.h, None, st.hi, None).unwrap_or_default();
         if st.edit.0.is_null() {
             return;
         }
         st.edit_idx = idx;
         SendMessageW(st.edit, WM_SETFONT, WPARAM(st.edit_font.0 as usize), LPARAM(1));
-        // do tamanho do nome (ajusta_campo), não da célula inteira; no máximo a largura da célula com folga
-        *CAMPO.lock().unwrap() = (x + ww / 2, lb.top as i32 - (1.0 * k) as i32, ww + (24.0 * k) as i32);
+        // do tamanho do nome (ajusta_campo), não da célula inteira; no máximo a largura da célula com folga.
+        // Guarda em coordenadas da tela (o popup é top-level); ajusta_campo converte para o cliente da mesa ao medir.
+        *CAMPO.lock().unwrap() = (x + ww / 2 + ox, lb.top as i32 - (1.0 * k) as i32 + oy, ww + (24.0 * k) as i32);
         let _ = hh;
         ajusta_campo();
         st.edit_old = SetWindowLongPtrW(st.edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
