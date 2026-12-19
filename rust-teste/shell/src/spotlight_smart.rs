@@ -237,7 +237,46 @@ pub fn smart_score(name: &str, fq: &str) -> i32 {
             return 40;
         }
     }
-    0
+    pinyin_score(name, qt)
+}
+
+fn pinyin_score(name: &str, query: &str) -> i32 {
+    use pinyin::ToPinyin;
+    if name.is_ascii() || query.len() < 2 || !query.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return 0;
+    }
+    let mut full = String::new();
+    let mut initials = String::new();
+    let mut han = false;
+    for ch in name.chars() {
+        if let Some(reading) = ch.to_pinyin() {
+            han = true;
+            let syllable = reading.plain();
+            full.push_str(syllable);
+            if let Some(first) = syllable.chars().next() {
+                initials.push(first);
+            }
+        } else if ch.is_ascii_alphanumeric() {
+            full.push(ch.to_ascii_lowercase());
+            initials.push(ch.to_ascii_lowercase());
+        }
+    }
+    if !han { return 0; }
+    if full.starts_with(query) { 50 }
+    else if initials.starts_with(query) { 38 }
+    else if query.len() >= 3 && full.contains(query) { 32 }
+    else { 0 }
+}
+
+#[test]
+fn pinyin_search_preserves_literal_priority_and_mixed_names() {
+    assert!(smart_score("微信", "weixin") > smart_score("微信", "wx"));
+    assert!(smart_score("微信", "wx") > 0);
+    assert!(smart_score("微信", "微信") > smart_score("微信", "weixin"));
+    assert!(smart_score("QQ邮箱", "qqyx") > 0);
+    assert!(smart_score("计算器", "jisuan") > 0);
+    assert_eq!(smart_score("计算器", "xyz"), 0);
+    assert_eq!(pinyin_score("Résumé", "rs"), 0);
 }
 
 // ---- formatting helpers ----
