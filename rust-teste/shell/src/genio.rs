@@ -781,14 +781,48 @@ unsafe extern "system" fn barra_cb(w_: HWND, l: LPARAM) -> BOOL {
     }
     TRUE
 }
-/// a faixa do Mac (janela separada, modo 1) não entra na foto da janela: sem ela, o gênio mostrava o desenho de
-/// título do próprio app (WinUI: título à esquerda e fechar à direita) que a faixa cobre na tela. Compõe a faixa
-/// por cima da foto, no lugar dela. Com a faixa ainda na tela (minimizar: ela só some depois da foto, ver
-/// comp_start), a cópia é da tela mesma (BitBlt): é a faixa já composta sobre a barra do app, com o alfa certo.
-/// Escondida (restaurar, ou outra janela por cima dela), o PrintWindow dela devolve o desenho pré-multiplicado
-/// sobre preto e o alfa todo 255 (medido 14/12/2026, visível e escondida dão os mesmos pixels): o preto puro é
-/// o transparente e fica de fora; o resto entra opaco. Uma barra pintada de preto puro perde o fundo nesse
-/// caminho, mas os botões e o título entram
+// A miniatura da faixa tem fundo preto nas partes transparentes. Na cópia
+// direta da tela esses pixels já foram compostos e o preto deve ser preservado.
+fn colar_faixa(px: &mut [u32], largura: usize, faixa: &[u8], passo: usize, dx: i32, dy: i32, na_tela: bool) -> usize {
+    let mut postos = 0;
+    for (y, linha) in faixa.chunks_exact(passo).enumerate() {
+        let ty = dy + y as i32;
+        if ty < 0 || ty as usize >= px.len() / largura {
+            continue;
+        }
+        for (x, bgra) in linha.chunks_exact(4).enumerate() {
+            let tx = dx + x as i32;
+            if tx < 0 || tx as usize >= largura {
+                continue;
+            }
+            let cor = u32::from_le_bytes([bgra[0], bgra[1], bgra[2], 255]);
+            if !na_tela && cor == 0xFF00_0000 {
+                continue;
+            }
+            px[ty as usize * largura + tx as usize] = cor;
+            postos += 1;
+        }
+    }
+    postos
+}
+
+#[test]
+fn faixa_do_dwm_preserva_o_fundo_e_recorta_as_bordas() {
+    let mut px = [7; 4];
+    let faixa = [9, 8, 7, 0, 0, 0, 0, 255, 1, 2, 3, 0, 4, 5, 6, 0];
+    assert_eq!(colar_faixa(&mut px, 2, &faixa, 16, -1, 1, false), 1);
+    assert_eq!(px, [7, 7, 7, 0xff03_0201]);
+}
+
+#[test]
+fn faixa_da_tela_mantem_preto_opaco() {
+    let mut px = [7; 4];
+    let faixa = [9, 8, 7, 0, 0, 0, 0, 255];
+    assert_eq!(colar_faixa(&mut px, 2, &faixa, 4, 0, -1, true), 1);
+    assert_eq!(px, [0xff00_0000, 7, 7, 7]);
+}
+
+/// A faixa do Mac (janela separada, modo 1) não entra na foto da janela.
 fn compoe_barra(h: HWND, px: &mut [u32], w_: i32, hh: i32, win: RECT) {
     unsafe {
         let mut b = (h, HWND::default());
@@ -812,40 +846,29 @@ fn compoe_barra(h: HWND, px: &mut [u32], w_: i32, hh: i32, win: RECT) {
                 let sob = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
                 sob == barra || sob == h
             });
+        // A faixa pertence à thread do aplicativo. PrintWindow nela pode
+        // bloquear o Dock ao restaurar. A foto do DWM usa uma janela nossa.
+        // Sem miniatura, a animação prossegue com a imagem original.
+        if !na_tela {
+            let origem = RECT { left: 0, top: 0, right: bw, bottom: bh };
+            if let Some((foto, largura, _)) = crate::fotojanela::window(barra, origem, 0.0) {
+                let postos = colar_faixa(px, w_ as usize, &foto, largura as usize * 4, dx, dy, false);
+                log!("gênio: faixa composta na foto (DWM, {postos} px)");
+            }
+            return;
+        }
         let sdc = GetDC(None);
         let mdc = CreateCompatibleDC(sdc);
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
         if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
             let old = SelectObject(mdc, bm);
-            let ok = if na_tela {
-                BitBlt(mdc, 0, 0, bw, bh, sdc, br.left, br.top, SRCCOPY | CAPTUREBLT).is_ok()
-            } else {
-                PrintWindow(barra, mdc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool()
-            };
-            if ok {
+            if BitBlt(mdc, 0, 0, bw, bh, sdc, br.left, br.top, SRCCOPY | CAPTUREBLT).is_ok() {
                 let _ = GdiFlush();
-                let src = std::slice::from_raw_parts(bits as *const u32, (bw * bh) as usize);
-                let mut postos = 0usize;
-                for y in 0..bh {
-                    let ty = dy + y;
-                    if ty < 0 || ty >= hh {
-                        continue;
-                    }
-                    for x in 0..bw {
-                        let tx = dx + x;
-                        if tx < 0 || tx >= w_ {
-                            continue;
-                        }
-                        let sp = src[(y * bw + x) as usize];
-                        if !na_tela && sp & 0xFF_FFFF == 0 {
-                            continue; // o transparente do PrintWindow
-                        }
-                        px[(ty * w_ + tx) as usize] = sp | 0xFF00_0000;
-                        postos += 1;
-                    }
-                }
-                log!("gênio: faixa composta na foto ({}, {postos} px)", if na_tela { "tela" } else { "print" });
+                let passo = bw as usize * 4;
+                let src = std::slice::from_raw_parts(bits as *const u8, passo * bh as usize);
+                let postos = colar_faixa(px, w_ as usize, src, passo, dx, dy, true);
+                log!("gênio: faixa composta na foto (tela, {postos} px)");
             }
             SelectObject(mdc, old);
             let _ = DeleteObject(bm);
