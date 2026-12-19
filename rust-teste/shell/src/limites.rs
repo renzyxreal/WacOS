@@ -413,7 +413,7 @@ pub fn reconferir_todas() {
     if st.rechecks.iter().filter(|(h, _)| *h == 0).count() >= 6 {
         return; // já há conferências marcadas
     }
-    later(0, &[80, 300, 1200]);
+    later(0, &[40, 140, 350, 950]);
 }
 pub fn start() {
     if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
@@ -525,8 +525,9 @@ pub fn maximizada(h: HWND) {
         if palco::estacionada(h) || crate::janelas::fora_de_tudo(h) || crate::jogo::e_do_jogo(h) {
             return;
         }
-        if !GetPropW(h, w!("MacJanela")).is_invalid() && !TODAS.load(std::sync::atomic::Ordering::Relaxed) {
-            return; // a da DLL usa o ampliar (menos na conferência geral, ver TODAS)
+        let mac = !GetPropW(h, w!("MacJanela")).is_invalid();
+        if mac && !TODAS.load(std::sync::atomic::Ordering::Relaxed) && !GetPropW(h, w!("MacJanelaAmpliada")).is_invalid() {
+            return; // ampliada pelo botão verde usa o ampliar (menos na conferência geral, ver TODAS)
         }
         // moldura própria (Electron sem moldura e afins): maximizada, ela pinta também a borda de 8 px que o Windows deixa
         // para fora da área de trabalho, e essa faixa escura aparecia através da barra de menus (a barra parecia cortada)
@@ -545,19 +546,27 @@ pub fn maximizada(h: HWND) {
         // a borda invisível de redimensionar fica para fora numa maximizada comum: só corrige quem passa dela
         let dpi = GetDpiForWindow(h);
         let borda = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + 2;
+        if mac && !TODAS.load(std::sync::atomic::Ordering::Relaxed) {
+            if fb.top < wa.top - borda || fb.bottom > wa.bottom + borda || fb.bottom < wa.bottom - borda {
+                let _ = PostMessageW(h, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
+            }
+            return;
+        }
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(hm, &mut mi).as_bool() {
             return;
         }
         let mut co = POINT::default();
         let topo_cliente = if ClientToScreen(h, &mut co).as_bool() { co.y } else { fb.top };
+        let fora_quadro = fb.top < wa.top - borda || fb.bottom > wa.bottom + borda || fb.bottom < wa.bottom - borda;
+        let tentativas = st.antes.get(&k).map(|x| x.1).unwrap_or(0);
         match decide_maximized_action(sem_titulo, topo_cliente, fb, wa, mi.rcMonitor, borda) {
             MaxAction::Ignore => return,
             MaxAction::ClearClip => {
                 tira_recorte(h);
                 return;
             }
-            MaxAction::ClipToWorkArea => {
+            MaxAction::ClipToWorkArea if !fora_quadro || tentativas >= 2 => {
                 // o Chromium ignora o SetWindowPos numa maximizada: em vez de mover, recorta a janela na área de trabalho (a faixa
                 // de fora deixa de ser desenhada; o conteúdo continua igual)
                 let rel = RECT { left: (wa.left - wr.left).max(0), top: (wa.top - wr.top).max(0), right: (wa.right - wr.left).min(wr.right - wr.left), bottom: (wa.bottom - wr.top).min(wr.bottom - wr.top) };
@@ -580,10 +589,12 @@ pub fn maximizada(h: HWND) {
                 log!("limites: maximizada '{}' pintava fora da área de trabalho: recortada nela", shell::class_name(h));
                 return;
             }
-            MaxAction::MoveToWorkArea => {
+            MaxAction::ClipToWorkArea | MaxAction::MoveToWorkArea => {
                 tira_recorte(h);
             }
         }
+        tira_recorte(h);
+        let _ = PostMessageW(h, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
         if st.feitas.len() > 64 {
             st.feitas.clear();
         }

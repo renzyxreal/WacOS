@@ -14,6 +14,7 @@ use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::System::Diagnostics::Debug::*;
 use comum::windows::Win32::System::LibraryLoader::*;
+use comum::windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
 use comum::windows::Win32::System::Ole::OleInitialize;
 use comum::windows::Win32::System::Registry::*;
 use comum::windows::Win32::System::RemoteDesktop::*;
@@ -1765,17 +1766,56 @@ pub fn work_area_for(hm: HMONITOR) -> RECT {
         want
     }
 }
+#[repr(C)]
+struct WorkAreaMap {
+    magic: u32,
+    count: u32,
+    items: [(RECT, RECT); 8],
+}
+static WORK_MAP_HANDLE: AtomicIsize = AtomicIsize::new(0);
+static WORK_MAP_PTR: AtomicIsize = AtomicIsize::new(0);
+fn publish_work_area(entries: &[(RECT, RECT)]) {
+    unsafe {
+        if WORK_MAP_PTR.load(Ordering::Acquire) == 0 {
+            if let Ok(h) = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, std::mem::size_of::<WorkAreaMap>() as u32, w!("Local\\WacOSWorkArea1")) {
+                let p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, std::mem::size_of::<WorkAreaMap>());
+                if !p.Value.is_null() {
+                    WORK_MAP_HANDLE.store(h.0 as isize, Ordering::Release);
+                    WORK_MAP_PTR.store(p.Value as isize, Ordering::Release);
+                } else {
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+        let ptr = WORK_MAP_PTR.load(Ordering::Acquire) as *mut WorkAreaMap;
+        if ptr.is_null() {
+            return;
+        }
+        let n = entries.len().min(8);
+        (*ptr).magic = 0x5741_5731;
+        (*ptr).count = n as u32;
+        for (i, item) in entries.iter().take(n).enumerate() {
+            (*ptr).items[i] = *item;
+        }
+    }
+}
 pub fn apply_work_area() {
     if QUITTING.load(Ordering::Relaxed) || shell::foto() {
         return;
     }
-    let mut changed = false;
+    struct Acc {
+        changed: bool,
+        entries: Vec<(RECT, RECT)>,
+    }
+    let mut acc = Acc { changed: false, entries: Vec::new() };
     unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let acc = &mut *(l.0 as *mut Acc);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(hm, &mut mi).as_bool() {
             return TRUE;
         }
         let mut want = work_area_for(hm);
+        acc.entries.push((mi.rcMonitor, want));
         let cur = mi.rcWork;
         let stable = !session_refresh_active();
         if want == cur {
@@ -1791,14 +1831,15 @@ pub fn apply_work_area() {
             if stable {
                 remember_work(hm, want);
             }
-            *(l.0 as *mut bool) = true;
+            acc.changed = true;
         }
         TRUE
     }
     unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut changed as *mut _ as isize));
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut acc as *mut _ as isize));
     }
-    if !changed {
+    publish_work_area(&acc.entries);
+    if !acc.changed {
         return;
     }
     // avisa só as janelas dos apps: o DefWindowProc reencaixa as maximizadas na área nova
@@ -1823,6 +1864,7 @@ fn restore() {
     if QUITTING.swap(true, Ordering::Relaxed) {
         return;
     }
+    publish_work_area(&[]);
     para_vigia_teclado();
     tray::stop();
     menus::stop();
@@ -2658,11 +2700,28 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         if w_.0 as u32 == WTS_SESSION_LOCK {
             ilha::media_wake_lock(); // a tela de bloqueio recebe a música tocando (#570)
         }
-        refresh_after_session_change(); // #509
+        if crate::mydockfinder::running() || !crate::tray::app_bars().is_empty() {
+            refresh_after_session_change(); // #509
+        }
         if w_.0 as u32 == WTS_SESSION_UNLOCK {
             // as janelas voltam para dentro da área da barra de menus na hora (#569)
             hide_taskbars();
+            apply_work_area();
+            menubar::garantir_topo();
             crate::limites::reconferir_todas();
+            unsafe extern "system" fn reconfere_desbloqueio(h: HWND, _: u32, id: usize, _: u32) {
+                let _ = KillTimer(h, id);
+                if QUITTING.load(Ordering::Relaxed) {
+                    return;
+                }
+                hide_taskbars();
+                apply_work_area();
+                menubar::garantir_topo();
+                crate::limites::clamp_agora();
+            }
+            for (idx, ms) in [40u32, 140, 350, 950].iter().enumerate() {
+                SetTimer(h, 0x190 + idx, *ms, Some(reconfere_desbloqueio));
+            }
         }
         return LRESULT(0);
     }
@@ -2673,7 +2732,12 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
     if m == WM_POWERBROADCAST && (w_.0 == 0x12 || w_.0 == 0x7) {
         // acordou: o Windows reposiciona as janelas contra a tela inteira antes da barra de menus voltar a reservar o
         // espaço dela; elas sobem para debaixo da barra (Huli_Reece). A área volta e as janelas são conferidas
-        refresh_after_session_change();
+        if crate::mydockfinder::running() || !crate::tray::app_bars().is_empty() {
+            refresh_after_session_change();
+        } else {
+            apply_work_area();
+            menubar::garantir_topo();
+        }
         crate::limites::reconferir_todas();
     }
     if m == WM_SETTINGCHANGE && w_.0 == SPI_SETWORKAREA.0 as usize && !QUITTING.load(Ordering::Relaxed) {
@@ -2689,6 +2753,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         let n = N.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 8 {
             apply_work_area();
+            menubar::garantir_topo();
             crate::limites::reconferir_todas(); // as janelas que o Windows pôs debaixo da barra nessa hora voltam
         }
         if n == 3 {

@@ -104,6 +104,52 @@ static MSG_SETTINGS: AtomicU32 = AtomicU32::new(0);
 static MSG_PISCOU: AtomicU32 = AtomicU32::new(0);
 static MSG_SHOW: AtomicU32 = AtomicU32::new(0);
 static MSG_MOVE: AtomicU32 = AtomicU32::new(0);
+unsafe fn effective_work_area(hm: HMONITOR, mi: &MONITORINFO) -> RECT {
+    let mut bar_top = mi.rcMonitor.top;
+    let max_h = (mi.rcMonitor.bottom - mi.rcMonitor.top) / 4;
+    let mut bar = HWND::default();
+    while let Ok(next) = FindWindowExW(None, bar, w!("ShellBarraDeMenus"), None) {
+        bar = next;
+        if !IsWindowVisible(bar).as_bool() || MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST) != hm {
+            continue;
+        }
+        let mut br = RECT::default();
+        if GetWindowRect(bar, &mut br).is_ok()
+            && br.top <= mi.rcMonitor.top + 2
+            && br.bottom > mi.rcMonitor.top
+            && br.bottom - mi.rcMonitor.top < max_h
+        {
+            bar_top = bar_top.max(br.bottom);
+        }
+    }
+    #[repr(C)]
+    struct WorkAreaMap {
+        magic: u32,
+        count: u32,
+        items: [(RECT, RECT); 8],
+    }
+    let mut shell_wa: Option<RECT> = None;
+    if let Ok(hm_map) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("Local\\WacOSWorkArea1")) {
+        let p = MapViewOfFile(hm_map, FILE_MAP_READ, 0, 0, std::mem::size_of::<WorkAreaMap>());
+        if !p.Value.is_null() {
+            let m = &*(p.Value as *const WorkAreaMap);
+            if m.magic == 0x5741_5731 {
+                let n = (m.count as usize).min(8);
+                for idx in 0..n {
+                    if m.items[idx].0 == mi.rcMonitor {
+                        shell_wa = Some(m.items[idx].1);
+                        break;
+                    }
+                }
+            }
+            let _ = UnmapViewOfFile(p);
+        }
+        let _ = CloseHandle(hm_map);
+    }
+    let mut wa = shell_wa.unwrap_or(mi.rcWork);
+    wa.top = wa.top.max(bar_top);
+    wa
+}
 pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM, _id: usize, rf_: usize) -> LRESULT {
     // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
     crate::guarda(LRESULT(0), || {
@@ -559,6 +605,22 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 }
                 DefSubclassProc(h, m, w_, l)
             }
+            WM_SETTINGCHANGE if w_.0 == SPI_SETWORKAREA.0 as usize => {
+                let hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(hm, &mut mi).as_bool() {
+                    let wa = effective_work_area(hm, &mi);
+                    if mi.rcWork != wa {
+                        return LRESULT(0);
+                    }
+                }
+                let r = DefSubclassProc(h, m, w_, l);
+                if i.custom && !i.overlay.0.is_null() {
+                    i.fast_until = tick().wrapping_add(1500);
+                    SetTimer(i.overlay, 1, RELE_COR_MS, None);
+                }
+                r
+            }
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED if i.custom && !i.overlay.0.is_null() => {
                 // o app trocou de tema (claro/escuro, cor de destaque): relê a cor da barra a cada 33 ms por 1,5 s em vez
                 // de esperar a volta lenta do relógio (1,5 s ativa, 4 s inativa)
@@ -596,19 +658,65 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             WM_GETMINMAXINFO => {
                 // sem WS_MAXIMIZEBOX/WS_SYSMENU o Windows maximiza sobre o monitor inteiro: maximizado = área de trabalho
                 let r = DefSubclassProc(h, m, w_, l);
-                if i.custom {
-                    return r;
-                }
                 // issue #378: jogo/emulador que tira a barra de título e maximiza para a tela cheia sem borda: monitor inteiro
                 if (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) != WS_CAPTION.0 {
                     return r;
                 }
-                let mm = &mut *(l.0 as *mut MINMAXINFO);
+                let hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-                    let r = area_maximizada(h, mi.rcWork);
-                    mm.ptMaxPosition = POINT { x: r.left - mi.rcMonitor.left, y: r.top - mi.rcMonitor.top };
-                    mm.ptMaxSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
+                if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+                    return r;
+                }
+                let target_wa = effective_work_area(hm, &mi);
+                let mm = &mut *(l.0 as *mut MINMAXINFO);
+                let dpi = GetDpiForWindow(h);
+                let by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                if i.custom {
+                    let cur_bottom = mm.ptMaxPosition.y + mm.ptMaxSize.y;
+                    if target_wa.top > mi.rcWork.top && mm.ptMaxPosition.y + by < (target_wa.top - mi.rcMonitor.top) {
+                        let d = target_wa.top - mi.rcWork.top;
+                        mm.ptMaxPosition.y += d;
+                        mm.ptMaxSize.y = (mm.ptMaxSize.y - d).max(100);
+                    }
+                    if target_wa.bottom > mi.rcWork.bottom && cur_bottom < (target_wa.bottom - mi.rcMonitor.top) {
+                        mm.ptMaxSize.y += target_wa.bottom - mi.rcWork.bottom;
+                    }
+                    return r;
+                }
+                let rr_ = area_maximizada(h, target_wa);
+                mm.ptMaxPosition = POINT { x: rr_.left - mi.rcMonitor.left, y: rr_.top - mi.rcMonitor.top };
+                mm.ptMaxSize = POINT { x: rr_.right - rr_.left, y: rr_.bottom - rr_.top };
+                r
+            }
+            WM_WINDOWPOSCHANGING if l.0 != 0 => {
+                let r = DefSubclassProc(h, m, w_, l);
+                if zoomed(h)
+                    && !iconic(h)
+                    && !fullscreen(h)
+                    && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0
+                    && GetPropW(h, w!("MacJanelaAmpliada")).0.is_null()
+                {
+                    let wp = &mut *(l.0 as *mut WINDOWPOS);
+                    let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                    let arrastando = GetGUIThreadInfo(GetCurrentThreadId(), &mut gi).is_ok() && gi.flags.0 & GUI_INMOVESIZE.0 != 0;
+                    if !arrastando && wp.flags.0 & SWP_HIDEWINDOW.0 == 0 && wp.x > -30000 && wp.y > -30000 {
+                        let hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                        if GetMonitorInfoW(hm, &mut mi).as_bool() {
+                            let wa = effective_work_area(hm, &mi);
+                            if wa != mi.rcMonitor {
+                                let dpi = GetDpiForWindow(h);
+                                let by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                                if wp.flags.0 & SWP_NOMOVE.0 == 0 && (wp.y < wa.top - by - 2 || wp.y > wa.top + 2) {
+                                    wp.y = wa.top - by;
+                                }
+                                if wp.flags.0 & SWP_NOSIZE.0 == 0 && (wp.y + wp.cy < wa.bottom - 2 || wp.y + wp.cy > wa.bottom + by + 2) {
+                                    let extra_b = if wp.y < wa.top { by } else { 0 };
+                                    wp.cy = (wa.bottom + extra_b - wp.y).max(100);
+                                }
+                            }
+                        }
+                    }
                 }
                 r
             }

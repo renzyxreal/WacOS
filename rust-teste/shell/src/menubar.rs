@@ -4289,6 +4289,29 @@ fn todas() -> Vec<HWND> {
     all.extend(s().extras.iter().copied());
     all
 }
+/// recoloca as barras de menu visíveis no topo da ordem Z depois de destravar ou do Explorador mexer na área de trabalho
+pub fn garantir_topo() {
+    if s().bar.0.is_null() || desligada() {
+        return;
+    }
+    unsafe {
+        let alheias = shell::alheias_no_topo();
+        for b in todas() {
+            if b.0.is_null() {
+                continue;
+            }
+            let mon = MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST);
+            if escondida(b, mon) {
+                continue;
+            }
+            if !IsWindowVisible(b).as_bool() {
+                let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
+            }
+            let _ = SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        shell::devolve_alheias(&alheias);
+    }
+}
 pub fn set_overview(mon: HMONITOR) {
     let old = std::mem::replace(&mut s().overview_mon, mon);
     if old == mon {
