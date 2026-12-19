@@ -1015,6 +1015,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wacos-disco"
+version = "0.1.0"
+dependencies = [
+ "wacos-comum",
+ "windows",
+]
+
+[[package]]
 name = "wacos-ferramentas"
 version = "0.1.0"
 dependencies = [

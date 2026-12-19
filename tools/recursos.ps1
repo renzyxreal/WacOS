@@ -13,6 +13,7 @@ $itens = @(
     'WacOSFinder|Finder|Finder.png',
     'WacOSSettings|System Settings|Settings.png',
     'WacOSActivityMonitor|Activity Monitor|Activity Monitor.png',
+    'WacOSDiskUtility|Disk Utility|Disk Utility.png',
     'WacOSTerminal|Terminal|Terminal.png',
     'WacOSCalculator|Calculator|Calculator.png',
     'WacOSNotes|Notes|Notes.png',

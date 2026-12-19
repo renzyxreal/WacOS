@@ -1,0 +1,15 @@
+[package]
+name = "wacos-disco"
+version = "0.1.0"
+edition = "2021"
+description = "Utilitário de Disco"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "WacOSDiskUtility"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "wacos-comum", path = "../../comum" }
+windows = { version = "0.58", features = ["Win32_System_Ioctl"] }

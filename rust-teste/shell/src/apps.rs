@@ -266,6 +266,7 @@ pub fn our_name(exe: &str) -> String {
         ("wacosfinder.exe", "Finder", "Finder"),
         ("wacossettings.exe", "Ajustes do Sistema", "System Settings"),
         ("wacosactivitymonitor.exe", "Monitor de Atividade", "Activity Monitor"),
+        ("wacosdiskutility.exe", "Utilitário de Disco", "Disk Utility"),
         ("wacosterminal.exe", "Terminal", "Terminal"),
         ("wacoscalculator.exe", "Calculadora", "Calculator"),
         ("wacosnotes.exe", "Notas", "Notes"),
@@ -298,6 +299,7 @@ pub fn our_name_label(nome: &str) -> String {
         ("Archive Utility", "WacOSArchiveUtility.exe"), ("Calendar", "WacOSCalendar.exe"), ("Clock", "WacOSClock.exe"), ("Weather", "WacOSWeather.exe"),
         ("Maps", "WacOSMaps.exe"), ("Contacts", "WacOSContacts.exe"), ("Photos", "WacOSPhotos.exe"), ("Music", "WacOSMusic.exe"),
         ("Force Quit Applications", "WacOSForceQuit.exe"),
+        ("Disk Utility", "WacOSDiskUtility.exe"),
     ];
     EXES.iter().find(|e| e.0.eq_ignore_ascii_case(nome.trim())).map(|e| our_name(e.1)).unwrap_or_default()
 }

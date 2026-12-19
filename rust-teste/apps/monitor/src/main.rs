@@ -432,6 +432,7 @@ fn identify(co: &Coleta, p: &mut Proc) {
             ("wacosshell.exe", "Dock", "Launchpad.png"),
             ("wacossettings.exe", "Ajustes do Sistema", "Settings.png"),
             ("wacosactivitymonitor.exe", "Monitor de Atividade", "Activity Monitor.png"),
+            ("wacosdiskutility.exe", "Utilitário de Disco", "Disk Utility.png"),
             ("wacosterminal.exe", "Terminal", "Terminal.png"),
             ("wacoscalculator.exe", "Calculadora", "Calculator.png"),
             ("wacosnotes.exe", "Notas", "Notes.png"),

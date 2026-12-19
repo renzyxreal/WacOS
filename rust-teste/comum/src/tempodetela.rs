@@ -280,6 +280,7 @@ pub fn nome_app(path: &str) -> String {
         "wacosfinder.exe" => Some(crate::tr("Finder")),
         "wacossettings.exe" => Some(crate::tr("Ajustes do Sistema")),
         "wacosactivitymonitor.exe" => Some(crate::tr("Monitor de Atividade")),
+        "wacosdiskutility.exe" => Some(crate::tr("Utilitário de Disco")),
         "wacosterminal.exe" => Some(crate::tr("Terminal")),
         "wacoscalculator.exe" => Some(crate::tr("Calculadora")),
         "wacosnotes.exe" => Some(crate::tr("Notas")),
