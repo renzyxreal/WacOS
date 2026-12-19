@@ -2520,7 +2520,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawBitmap(&bmp, Some(&rf(l0, t0, l0 + px as f32 / sc, t0 + px as f32 / sc)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
         }
     }
-    let mut any_hidden = icons.iter().any(|t| !t.hidden && !t.icon.0.is_null() && !is_shown(t) && !tray::is_privacy(t));
+    // ícones ocultos pela opção "Ocultar ícones do sistema" não contam como escondidos: não devem
+    // aparecer na seta/gaveta (isso é só para ícones que não couberam ou não foram fixados).
+    let mut any_hidden = icons.iter().any(|t| !t.hidden && !t.icon.0.is_null() && !is_shown(t) && !tray::is_privacy(t) && !tray::hidden_by_option(t));
     if liquid::golden() && (s().overflow || any_hidden) {
         // macOS 27: quando os ícones não cabem, uma seta dupla » mostra os escondidos
         let bx = slot(14.0, Kind::More, 0, &mut r);
@@ -3305,7 +3307,7 @@ fn click(p: Ponto, right: bool) {
             // as opções do WacOS de cada ícone (abrir, mostrar na barra, ícone, encerrar), num submenu no fim da lista
             let mut opcoes = Vec::new();
             for (i, t) in icons.iter().enumerate() {
-                if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) {
+                if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) || tray::hidden_by_option(t) {
                     continue;
                 }
                 let mut name = tray_key(t);

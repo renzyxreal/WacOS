@@ -150,6 +150,18 @@ fn find(n: &NotifyIconData32) -> Option<usize> {
 pub fn is_privacy(t: &TrayIcon) -> bool {
     t.guid.data1 == 0x7820AE82
 }
+/// ícones de sistema do Explorador (volume 0x7820AE73, bateria 0x7820AE75): com a bandeja própria
+/// do Shell os cliques nestes não chegam ao Explorador — ficam como ícones mortos — e duplicam os
+/// símbolos que o Shell já desenha. "Ocultar ícones do sistema" (barra_ocultar_sistema, ligado por
+/// padrão) remove estes da barra por completo: não entram na lista visível nem na contagem de
+/// escondidos, então também não aparecem na seta/gaveta da direita. É uma opção própria, distinta
+/// de "não fixado na barra" (is_shown) e da gaveta de ícones que não couberam.
+pub fn is_system_status(t: &TrayIcon) -> bool {
+    matches!(t.guid.data1, 0x7820AE73 | 0x7820AE75)
+}
+pub fn hidden_by_option(t: &TrayIcon) -> bool {
+    is_system_status(t) && shell::setting("barra_ocultar_sistema", "1") == "1"
+}
 /// pelo texto do ícone (em qualquer idioma do Windows que conhecemos): 1 microfone, 2 câmera
 pub fn privacy_bits() -> i32 {
     let mut bits = 0;
