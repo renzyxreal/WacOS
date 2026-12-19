@@ -29,6 +29,20 @@ $atual = ''
 $vf = Join-Path $Bin 'versao.txt'
 if (Test-Path $vf) { $v = @(Get-Content $vf); if ($v.Count -ge 1) { $atual = $v[0].Trim() } }
 $out.Add("atual=$atual")
+$cfg = Join-Path $env:APPDATA 'Shell\ajustes.txt'
+if ((Get-Content -LiteralPath $cfg -ErrorAction SilentlyContinue | Where-Object { $_ -match '^atualizacao_gitlab_primeiro=' } | Select-Object -Last 1) -ceq 'atualizacao_gitlab_primeiro=1') {
+    $first = $fontes[0]; $fontes[0] = $fontes[1]; $fontes[1] = $first
+}
+$proxyArgs = @{}
+$proxy = ([string]$env:WACOS_UPDATE_PROXY).Trim()
+if ($proxy) {
+    [uint16]$port = 0
+    if ($proxy -cnotmatch '\A([a-zA-Z0-9]+(?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9]+(?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*):([0-9]+)\z' -or
+        $Matches[1].Length -gt 253 -or -not [uint16]::TryParse($Matches[2], [ref]$port) -or $port -eq 0) {
+        Erro 'WACOS_UPDATE_PROXY must be a host and port, for example proxy.example:8080.'
+    }
+    $proxyArgs.Proxy = "http://$proxy"
+}
 if (-not $Verificar) { Write-Host "Installed WacOS: $(if ($atual) { $atual } else { 'unknown version' })" }
 
 $h = @{ 'User-Agent' = 'WacOS-atualizador' }
@@ -38,7 +52,7 @@ $rel = $null; $origem = ''; $falhas = @()
 foreach ($f in $fontes) {
   if (-not $Verificar) { Write-Host "Looking for the latest version on $($f.Nome)..." }
   try {
-    $r = Invoke-RestMethod -Headers $h -Uri $f.Manifesto -TimeoutSec 20
+    $r = Invoke-RestMethod @proxyArgs -Headers $h -Uri $f.Manifesto -TimeoutSec 20
     if ($r -and $r.tag_name) { $rel = $r; $origem = $f.Origem; break }
     $falhas += "$($f.Nome): no release"
   } catch { $falhas += "$($f.Nome): $($_.Exception.Message)" }
@@ -83,7 +97,7 @@ $zip = Join-Path $tmp ([IO.Path]::GetFileName([string]$asset.name))
 Write-Host "Downloading $($asset.name)$(if ($asset.size) { " ($([math]::Round($asset.size / 1MB)) MB)" })..."
 $ProgressPreference = 'SilentlyContinue'  # the PowerShell progress bar makes downloads very slow
 try {
-    Invoke-WebRequest -UseBasicParsing -Headers $h -Uri $url -OutFile $zip -TimeoutSec 1200
+    Invoke-WebRequest @proxyArgs -UseBasicParsing -Headers $h -Uri $url -OutFile $zip -TimeoutSec 1200
     if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'The downloaded package failed SHA-256 verification.' }
     Write-Host 'SHA-256 checked.'
     Write-Host 'Extracting...'

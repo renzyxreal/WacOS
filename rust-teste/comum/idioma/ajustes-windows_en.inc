@@ -153,6 +153,7 @@
 { L"Restaurar padrões…", L"Restore defaults…" },
 { L"Inclui a aparência e o comportamento do Dock, da mesa e da barra de menus. Não inclui contas, senhas, arquivos ou atalhos.", L"Includes Dock, desktop and menu bar appearance and behavior. Accounts, passwords, files and shortcuts are excluded." },
 { L"Substituir as preferências da mesa pelo backup selecionado?", L"Replace desktop preferences with the selected backup?" },
+{ L"Consultar primeiro o espelho oficial no GitLab", L"Check the official GitLab mirror first" },
 { L"Restaurar as preferências padrão da mesa?", L"Restore default desktop preferences?" },
 { L"Não foi possível ler ou gravar o backup. Confira o arquivo e as permissões.", L"Could not read or write the backup. Check the file and permissions." },
 { L"Reverter última alteração", L"Undo last import or reset" },

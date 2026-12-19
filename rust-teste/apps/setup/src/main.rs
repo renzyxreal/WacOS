@@ -1540,7 +1540,13 @@ fn http_get(host: &str, path: &str, accept: &str, out_file: Option<&str>, prog_:
     let mut body = Vec::new();
     HTTP_CODE.store(0, Ordering::SeqCst);
     unsafe {
-        let s = WinHttpOpen(w!("WacOS-Setup/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        let proxy = comum::rede::update_proxy();
+        if proxy.as_deref().is_some_and(|p| !comum::rede::valid_update_proxy(p)) {
+            return body;
+        }
+        let proxy = proxy.as_deref().map(wz);
+        let access = if proxy.is_some() { WINHTTP_ACCESS_TYPE_NAMED_PROXY } else { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY };
+        let s = WinHttpOpen(w!("WacOS-Setup/1.0"), access, proxy.as_deref().map(pc).unwrap_or(PCWSTR::null()), PCWSTR::null(), 0);
         if s.is_null() {
             return body;
         }
@@ -1699,7 +1705,11 @@ fn check_github() {
     ];
     let mut j = String::new();
     let mut origem = "";
-    for (host, path, orig) in FONTES {
+    let mut sources = FONTES;
+    if comum::rede::prefer_gitlab() {
+        sources.swap(0, 1);
+    }
+    for (host, path, orig) in sources {
         let b = String::from_utf8_lossy(&http_get(host, path, "application/json", None, &|_, _| {})).to_string();
         if json_str(&b, "tag_name", 0).is_some_and(|x| !x.0.is_empty()) {
             j = b;

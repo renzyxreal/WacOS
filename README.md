@@ -206,6 +206,11 @@ Everything it changes is logged in `instalacao.log` there. To uninstall, use **S
 WacOS > Uninstall** (or open `WacOSSetup.exe` again). The old `instalar.cmd` / `desinstalar.cmd` scripts are still in
 the package for advanced use.
 
+In **General → Software Update**, turn on the official GitLab mirror preference to try it before GitHub.
+If your network requires a separate HTTP proxy for updates, set the user environment variable
+`WACOS_UPDATE_PROXY` to a hostname or IPv4 address and port such as `proxy.example:8080`. Reopen WacOS
+and Setup to pick up the variable. HTTPS certificate and package hash checks still apply.
+
 - Quit WacOS: `Ctrl+Alt+Shift+F12`. Emergency exit (brings Explorer back): `Ctrl+Alt+Shift+F11`.
 
 ### Use only the apps, or only the title bars

@@ -5,11 +5,54 @@ use windows::Win32::Networking::WinHttp::*;
 
 use crate::{pc, wz};
 
-/// GET https://<host><path>; None se falhar. Limite de `max` bytes.
+/// Proxy for WacOS updates only. Other features continue to use Windows networking settings.
+pub fn update_proxy() -> Option<String> {
+    let value = std::env::var("WACOS_UPDATE_PROXY").ok()?;
+    let value = value.trim();
+    if value.is_empty() { None } else { Some(value.to_owned()) }
+}
+
+pub fn valid_update_proxy(value: &str) -> bool {
+    let Some((host, port)) = value.split_once(':') else { return false };
+    !host.is_empty() && host.len() <= 253
+        && host.split('.').all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0)
+}
+
+pub fn prefer_gitlab() -> bool {
+    crate::ajustes::setting("atualizacao_gitlab_primeiro", "0") == "1"
+}
+
+#[test]
+fn update_proxy_has_no_scheme_credentials_or_path() {
+    for value in ["localhost:8080", "proxy.example:3128", "127.0.0.1:80"] {
+        assert!(valid_update_proxy(value), "{value}");
+    }
+    for value in ["", "http://proxy:80", "user@proxy:80", "proxy:80/", "proxy:0", "proxy:65536", "proxy:+80", "proxy..org:80", "::1:80"] {
+        assert!(!valid_update_proxy(value), "{value}");
+    }
+}
+
+/// GET https://<host><path>; None se falhar. Limite de `max`.
+pub fn get_update(host: &str, path: &str, max: usize) -> Option<Vec<u8>> {
+    let proxy = update_proxy();
+    get_inner(host, path, "WacOS", max, proxy.as_deref())
+}
+
 pub fn get(host: &str, path: &str, agente: &str, max: usize) -> Option<Vec<u8>> {
+    get_inner(host, path, agente, max, None)
+}
+
+fn get_inner(host: &str, path: &str, agente: &str, max: usize, proxy: Option<&str>) -> Option<Vec<u8>> {
+    if proxy.is_some_and(|p| !valid_update_proxy(p)) {
+        return None;
+    }
+    let proxy = proxy.map(wz);
+    let access = if proxy.is_some() { WINHTTP_ACCESS_TYPE_NAMED_PROXY } else { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY };
     unsafe {
         let ag = wz(agente);
-        let ses = WinHttpOpen(pc(&ag), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        let ses = WinHttpOpen(pc(&ag), access, proxy.as_deref().map(pc).unwrap_or(PCWSTR::null()), PCWSTR::null(), 0);
         if ses.is_null() {
             return None;
         }

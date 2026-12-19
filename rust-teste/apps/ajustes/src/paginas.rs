@@ -740,13 +740,16 @@ fn upd_check() {
             let versao = std::fs::read_to_string(format!("{}\\versao.txt", bin_dir())).unwrap_or_default();
             u.atual = versao.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().to_string();
             // Same order as the updater. The public manifest also works without the releases API.
-            let achou = [
+            let mut sources = [
                 ("api.github.com", "/repos/renzyxreal/WacOS/releases/latest"),
                 ("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json"),
                 ("raw.githubusercontent.com", "/renzyxreal/WacOS/main/atualizacao.json"),
-            ]
-                .into_iter()
-                .filter_map(|(h, p)| comum::rede::get(h, p, "WacOS", 4 << 20))
+            ];
+            if comum::rede::prefer_gitlab() {
+                sources.swap(0, 1);
+            }
+            let achou = sources.into_iter()
+                .filter_map(|(h, p)| comum::rede::get_update(h, p, 4 << 20))
                 .find(|b| !comum::rede::json_field(&String::from_utf8_lossy(b), "tag_name").is_empty());
             match achou {
                 Some(b) => {
@@ -862,6 +865,9 @@ pub fn atualizacao() -> Page {
     }, "");
     check.enabled = u.state != 1;
     rows.push(check);
+    rows.push(toggle("Consultar primeiro o espelho oficial no GitLab", || setting("atualizacao_gitlab_primeiro", "0") == "1", |on| {
+        set_setting("atualizacao_gitlab_primeiro", if on { "1" } else { "0" });
+    }, ""));
     p.groups.push(g(rows, "Atualização do WacOS", ""));
     let (a, b) = set_toggle("avisar_atualizacao", "1");
     let (a2, b2) = set_toggle("atualizacao_automatica", "0");

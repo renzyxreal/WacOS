@@ -153,6 +153,7 @@
 { L"Restaurar padrões…", L"恢复默认设置…" },
 { L"Inclui a aparência e o comportamento do Dock, da mesa e da barra de menus. Não inclui contas, senhas, arquivos ou atalhos.", L"仅包含程序坞、桌面和菜单栏的外观和行为，不包含账户、密码、文件或快捷方式。" },
 { L"Substituir as preferências da mesa pelo backup selecionado?", L"用所选备份替换桌面偏好设置？" },
+{ L"Consultar primeiro o espelho oficial no GitLab", L"优先查询 GitLab 官方镜像" },
 { L"Restaurar as preferências padrão da mesa?", L"恢复桌面默认偏好设置？" },
 { L"Não foi possível ler ou gravar o backup. Confira o arquivo e as permissões.", L"无法读取或写入备份。请检查文件和权限。" },
 { L"Reverter última alteração", L"撤销上次导入或重置" },
