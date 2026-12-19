@@ -575,13 +575,14 @@ struct GanchoMapa {
 struct Host {
     m: HMODULE,
     proc_: isize,
-    hooks: HashMap<u32, (isize, u64)>,
+    hooks: HashMap<u32, HostHook>,
+    batch: std::rc::Weak<HostBatch>,
 }
 static HOST: Global<Option<Host>> = Global::new(None);
 const HOST_HOOK: u32 = WM_APP + 1;
 const HOST_QUIT: u32 = WM_APP + 2;
 fn host_gancho() {
-    let st = HOST.get().get_or_insert_with(|| Host { m: HMODULE::default(), proc_: 0, hooks: HashMap::new() });
+    let st = HOST.get().get_or_insert_with(|| Host { m: HMODULE::default(), proc_: 0, hooks: HashMap::new(), batch: Default::default() });
     if st.proc_ != 0 {
         return;
     }
@@ -608,60 +609,157 @@ fn host_gancho() {
         }
     }
 }
-/// quando a thread nasceu (0 se já não existe): o Windows reaproveita os números de thread
-fn thread_born(tid: u32) -> u64 {
-    unsafe {
-        let Ok(th) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid) else { return 0 };
-        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-        let r = if GetThreadTimes(th, &mut c, &mut e, &mut k, &mut u).is_ok() { (c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64 } else { 0 };
-        let _ = CloseHandle(th);
-        r
+// O HHOOK deixa de ser válido quando a thread de destino termina. Nesse
+// ponto, só o fim da thread que o instalou devolve a cota USER no Windows.
+// Limitar o total de instalações por lote evita prender uma quantidade
+// ilimitada de objetos por causa de uma única janela de longa duração.
+const HOST_BATCH_SIZE: usize = 16;
+const HOST_REAP: usize = 0x4D54;
+
+struct HostBatch {
+    requests: Option<std::sync::mpsc::Sender<HostRequest>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    remaining: std::cell::Cell<usize>,
+}
+struct HostRequest {
+    tid: u32,
+    window: isize,
+    result: std::sync::mpsc::SyncSender<std::result::Result<isize, u32>>,
+}
+
+impl HostBatch {
+    fn new(module: isize, callback: HOOKPROC, capacity: usize) -> std::io::Result<std::rc::Rc<Self>> {
+        let (send, receive) = std::sync::mpsc::channel::<HostRequest>();
+        let worker = std::thread::Builder::new().name("WacOS-barras32".into()).spawn(move || {
+            for req in receive {
+                unsafe {
+                    if req.window == 0 || GetWindowThreadProcessId(HWND(req.window as *mut _), None) != req.tid {
+                        let _ = req.result.send(Err(ERROR_INVALID_WINDOW_HANDLE.0));
+                        continue;
+                    }
+                    let handle = SetWindowsHookExW(WH_GETMESSAGE, callback, HINSTANCE(module as *mut _), req.tid)
+                        .map(|hook| hook.0 as isize)
+                        .map_err(|e| (e.code().0 as u32 & 0xFFFF).max(1));
+                    if let Err(std::sync::mpsc::SendError(Ok(h))) = req.result.send(handle) {
+                        let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
+                    }
+                }
+            }
+        })?;
+        Ok(std::rc::Rc::new(Self { requests: Some(send), worker: Some(worker), remaining: capacity.into() }))
     }
 }
+
+impl Drop for HostBatch {
+    fn drop(&mut self) {
+        // A DLL não pode ser descarregada com uma thread ainda executando seu código.
+        drop(self.requests.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct HostHook {
+    handle: HHOOK,
+    target: std::os::windows::io::OwnedHandle,
+    _owner: std::rc::Rc<HostBatch>,
+}
+
+impl HostHook {
+    fn finished(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        // O handle continua identificando a thread original mesmo após o reuso do TID.
+        unsafe { WaitForSingleObject(HANDLE(self.target.as_raw_handle()), 0) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for HostHook {
+    fn drop(&mut self) {
+        if !self.finished() {
+            unsafe { let _ = UnhookWindowsHookEx(self.handle); }
+        }
+    }
+}
+
+impl Host {
+    fn reap(&mut self) {
+        self.hooks.retain(|_, hook| !hook.finished());
+    }
+
+    fn register(&mut self, tid: u32, window: isize) -> std::result::Result<(), u32> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        if tid == 0 || window == 0 {
+            return Err(ERROR_INVALID_PARAMETER.0);
+        }
+        if unsafe { GetWindowThreadProcessId(HWND(window as *mut _), None) } != tid {
+            return Err(ERROR_INVALID_WINDOW_HANDLE.0);
+        }
+        if self.hooks.get(&tid).is_some_and(|h| !h.finished()) {
+            return Ok(());
+        }
+        self.hooks.remove(&tid);
+        let target = unsafe {
+            let thread = OpenThread(THREAD_SYNCHRONIZE, false, tid)
+                .map_err(|e| (e.code().0 as u32 & 0xFFFF).max(1))?;
+            OwnedHandle::from_raw_handle(thread.0)
+        };
+        let owner = match self.batch.upgrade().filter(|b| b.remaining.get() > 0) {
+            Some(b) => b,
+            None => {
+                self.reap();
+                let callback = unsafe { std::mem::transmute::<isize, HOOKPROC>(self.proc_) };
+                // Comece com a primeira janela isolada. Aumente os lotes apenas
+                // quando houver mais threads vivas para compartilhar o custo.
+                let capacity = (self.hooks.len() + 1).min(HOST_BATCH_SIZE);
+                let b = HostBatch::new(self.m.0 as isize, callback, capacity)
+                    .map_err(|_| ERROR_NOT_ENOUGH_MEMORY.0)?;
+                self.batch = std::rc::Rc::downgrade(&b);
+                b
+            }
+        };
+        let (result, reply) = std::sync::mpsc::sync_channel(0);
+        owner.requests.as_ref().ok_or(ERROR_INVALID_HANDLE.0)?
+            .send(HostRequest { tid, window, result }).map_err(|_| ERROR_INVALID_HANDLE.0)?;
+        let h = reply.recv().map_err(|_| ERROR_INVALID_HANDLE.0)??;
+        owner.remaining.set(owner.remaining.get() - 1);
+        self.hooks.insert(tid, HostHook { handle: HHOOK(h as *mut _), target, _owner: owner });
+        Ok(())
+    }
+}
+
 unsafe extern "system" fn host_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
     crate::guarda(LRESULT(0), || {
         if m == HOST_HOOK {
             let tid = w_.0 as u32;
-            let born = thread_born(tid);
             host_gancho();
             let st = HOST.get().as_mut().unwrap();
-            // número de uma thread que já morreu, agora de outra (outro programa): o gancho antigo sumiu com ela
-            if let Some(&(hk, b)) = st.hooks.get(&tid) {
-                if b != born {
-                    let _ = UnhookWindowsHookEx(HHOOK(hk as *mut _));
-                    st.hooks.remove(&tid);
+            if st.hooks.is_empty() && SetTimer(h, HOST_REAP, 1000, None) == 0 {
+                return LRESULT(ERROR_NOT_ENOUGH_MEMORY.0 as isize);
+            }
+            if let Err(err) = st.register(tid, l.0) {
+                return LRESULT(err as isize);
+            }
+            let _ = PostMessageW(HWND(l.0 as *mut _), WM_NULL, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+        if m == WM_TIMER && w_.0 == HOST_REAP {
+            if let Some(st) = HOST.get().as_mut() {
+                st.reap();
+                if st.hooks.is_empty() {
+                    let _ = KillTimer(h, HOST_REAP);
                 }
             }
-            // devolve 0 (gancho posto ou já havia) ou o erro do Windows (tabela de DLLs de gancho cheia: erro 126)
-            let mut err = 0isize;
-            if !st.hooks.contains_key(&tid) {
-                let proc_: HOOKPROC = std::mem::transmute(st.proc_);
-                match SetWindowsHookExW(WH_GETMESSAGE, proc_, st.m, tid) {
-                    Ok(hk) => {
-                        st.hooks.insert(tid, (hk.0 as isize, born));
-                    }
-                    Err(_) => {
-                        let e = GetLastError().0;
-                        err = if e != 0 { e as isize } else { ERROR_GEN_FAILURE.0 as isize };
-                    }
-                }
-            }
-            if l.0 != 0 && err == 0 {
-                let _ = PostMessageW(HWND(l.0 as *mut _), WM_NULL, WPARAM(0), LPARAM(0)); // a thread processa uma mensagem e a DLL entra
-            }
-            return LRESULT(err);
+            return LRESULT(0);
         }
         if m == HOST_QUIT {
             let _ = DestroyWindow(h);
             return LRESULT(0);
         }
         if m == WM_DESTROY {
-            if let Some(st) = HOST.get().as_mut() {
-                for (_, (hk, _)) in st.hooks.drain() {
-                    let _ = UnhookWindowsHookEx(HHOOK(hk as *mut _));
-                }
-            }
+            let _ = KillTimer(h, HOST_REAP);
+            drop(HOST.get().take());
             PostQuitMessage(0);
             return LRESULT(0);
         }
@@ -683,6 +781,7 @@ pub unsafe extern "system" fn WacOSHostW(_: HWND, _: HINSTANCE, _: PWSTR, _: i32
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             DispatchMessageW(&m);
         }
+        drop(HOST.get().take());
     })
 }
 /// segunda trava (a primeira é o Shell): carregada dentro de um jogo, launcher ou programa com anti-cheat, recusa
@@ -753,4 +852,165 @@ pub unsafe extern "system" fn DllMain(h: HINSTANCE, reason: u32, _: *mut core::f
         }
         TRUE
     })
+}
+
+#[cfg(test)]
+mod host_lifetime_tests {
+    use super::*;
+    use std::{sync::mpsc, thread, time::{Duration, Instant}};
+
+    static DELIVERED: AtomicU32 = AtomicU32::new(0);
+    const TEST: u32 = WM_APP + 31;
+
+    unsafe extern "system" fn forward(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code >= 0 && l.0 != 0 && (*(l.0 as *const MSG)).message == TEST {
+            DELIVERED.fetch_add(1, Ordering::SeqCst);
+        }
+        CallNextHookEx(None, code, w, l)
+    }
+
+    fn local_host() -> Host {
+        Host { m: HMODULE::default(), proc_: forward as *const () as isize, hooks: HashMap::new(), batch: Default::default() }
+    }
+
+    // Somente janelas de mensagens do próprio teste.
+    fn open_window() -> (HWND, u32, mpsc::Sender<()>, thread::JoinHandle<()>) {
+        let (ready, rx) = mpsc::sync_channel(0);
+        let (tx, leave) = mpsc::channel::<()>();
+        let target = thread::spawn(move || unsafe {
+            let w = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_OVERLAPPED,
+                0, 0, 1, 1, HWND_MESSAGE, None, None, None).unwrap();
+            ready.send((w.0 as isize, GetCurrentThreadId())).unwrap();
+            let _ = leave.recv_timeout(Duration::from_secs(10));
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, w, TEST, TEST, PM_REMOVE);
+            DestroyWindow(w).unwrap();
+        });
+        let (w, tid) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        (HWND(w as *mut _), tid, tx, target)
+    }
+
+    fn own_window(f: impl FnOnce(HWND, u32)) {
+        let (w, tid, tx, target) = open_window();
+        f(w, tid);
+        drop(tx);
+        target.join().unwrap();
+    }
+
+    #[test]
+    fn host_keeps_live_thread_and_releases_finished_batches() {
+        let mut host = local_host();
+        DELIVERED.store(0, Ordering::SeqCst);
+        own_window(|w, tid| {
+            host.register(tid, w.0 as isize).unwrap();
+            let first = host.hooks[&tid].handle;
+            host.register(tid, w.0 as isize).unwrap();
+            assert_eq!(host.batch.upgrade().unwrap().remaining.get(), 0);
+            for _ in 0..(2 * HOST_BATCH_SIZE) {
+                own_window(|w, t| host.register(t, w.0 as isize).unwrap());
+            }
+            host.reap();
+            assert_eq!(host.hooks.len(), 1);
+            assert_eq!(host.hooks[&tid].handle, first);
+            assert!(host.batch.upgrade().is_none());
+            unsafe { PostMessageW(w, TEST, WPARAM(0), LPARAM(0)).unwrap(); }
+        });
+        assert_eq!(DELIVERED.load(Ordering::SeqCst), 1);
+        host.reap();
+        assert!(host.hooks.is_empty());
+    }
+
+    #[test]
+    fn host_ignores_stale_window_and_can_stop_with_a_live_target() {
+        let mut host = local_host();
+        own_window(|w, tid| {
+            assert!(host.register(0, w.0 as isize).is_err());
+            assert!(host.register(tid, 0).is_err());
+            assert!(host.register(tid, -1).is_err());
+            assert!(host.hooks.is_empty());
+            host.register(tid, w.0 as isize).unwrap();
+            let owner = host.batch.clone();
+            drop(host);
+            assert!(owner.upgrade().is_none());
+        });
+    }
+
+    // Uma resposta pode se perder depois de o hospedeiro aceitar o pedido.
+    // Repetir a mensagem não deve instalar outro gancho nem impedir a coleta.
+    #[test]
+    fn host_accepts_retries_and_reaps_after_the_last_window_exits() {
+        unsafe {
+            let module = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+            let class = w!("WacOSHostRetryTest");
+            let wc = WNDCLASSW { lpfnWndProc: Some(host_proc), hInstance: module, lpszClassName: class, ..Default::default() };
+            assert_ne!(RegisterClassW(&wc), 0);
+            let host = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WINDOW_STYLE(0),
+                0, 0, 0, 0, HWND_MESSAGE, None, module, None).unwrap();
+            *HOST.get() = Some(local_host());
+            own_window(|w, tid| {
+                let request = || SendMessageW(host, HOST_HOOK, WPARAM(tid as usize), LPARAM(w.0 as isize)).0;
+                assert_eq!(request(), 0);
+                let first = HOST.get().as_ref().unwrap().hooks[&tid].handle;
+                assert_eq!(request(), 0);
+                let st = HOST.get().as_ref().unwrap();
+                assert_eq!(st.hooks.len(), 1);
+                assert_eq!(st.hooks[&tid].handle, first);
+            });
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut msg = MSG::default();
+            while !HOST.get().as_ref().unwrap().hooks.is_empty() {
+                assert!(Instant::now() < deadline, "host cleanup timer did not run");
+                if PeekMessageW(&mut msg, host, WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            assert!(HOST.get().as_ref().unwrap().batch.upgrade().is_none());
+            assert!(KillTimer(host, HOST_REAP).is_err());
+            DestroyWindow(host).unwrap();
+            let _ = PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE);
+            UnregisterClassW(class, module).unwrap();
+        }
+    }
+
+    #[test]
+    fn host_concurrent_targets_share_owners_and_reuse_is_safe() {
+        let mut host = local_host();
+        let mut windows = Vec::new();
+        let mut owners = Vec::new();
+        for _ in 0..48 {
+            let (window, tid, tx, target) = open_window();
+            host.register(tid, window.0 as isize).unwrap();
+            if !owners.iter().any(|o| std::rc::Weak::ptr_eq(o, &host.batch)) {
+                owners.push(host.batch.clone());
+            }
+            windows.push((tx, target));
+        }
+        assert_eq!(host.hooks.len(), 48);
+        assert!(owners.len() <= 7);
+        let (last, join) = windows.pop().unwrap();
+        for (tx, thread) in windows {
+            drop(tx);
+            thread.join().unwrap();
+        }
+        host.reap();
+        assert_eq!(host.hooks.len(), 1);
+        assert_eq!(owners.iter().filter(|w| w.upgrade().is_some()).count(), 1);
+        drop(last);
+        join.join().unwrap();
+
+        // Simula o reuso de um TID sem depender do escalonador do Windows.
+        let old = host.hooks.drain().next().unwrap().1;
+        assert!(old.finished());
+        own_window(|w, tid| {
+            host.hooks.insert(tid, old);
+            host.register(tid, w.0 as isize).unwrap();
+            assert!(!host.hooks[&tid].finished());
+        });
+        host.reap();
+        assert!(host.hooks.is_empty());
+        assert!(owners.iter().all(|w| w.upgrade().is_none()));
+    }
 }
