@@ -671,7 +671,7 @@ pub fn sobre() -> Page {
     p
 }
 // ---- Atualização do WacOS pelo GitHub (tools\atualizar-github.ps1). Ao abrir a página o Ajustes confere sozinho,
-// numa thread, a versão instalada (bin\versao.txt), a mais nova publicada e os commits que faltam; o botão só
+// numa thread, a versão instalada (bin\versao.txt), a mais nova publicada e as notas da versão; o botão só
 // aparece quando há o que instalar e roda o mesmo script, que baixa e troca só o que mudou.
 #[derive(Clone, Default)]
 struct Upd {
@@ -826,7 +826,7 @@ pub fn atualizacao() -> Page {
         }),
     ];
     if tem {
-        let label = if u.faltam.is_empty() { tr("Há uma versão nova do WacOS.") } else { format!("{}{}", u.faltam.len(), tr(if u.faltam.len() == 1 { " mudança para instalar." } else { " mudanças para instalar." })) };
+        let label = tr("Há uma versão nova do WacOS.");
         rows.push(button(&label, "Atualizar Agora", || {
             // o instalador do WacOS (WacOSSetup.exe, na pasta da instalação): baixa, confere e instala, com janela própria
             let setup = format!("{}\\WacOSSetup.exe", upd_root());
@@ -872,9 +872,9 @@ pub fn atualizacao() -> Page {
     if tem && !u.faltam.is_empty() {
         let mut ch: Vec<Row> = u.faltam.iter().take(15).map(|f| note(&format!("• {f}"))).collect();
         if u.faltam.len() > 15 {
-            ch.push(note(&format!("… +{}", u.faltam.len() - 15)));
+            ch.push(note("…"));
         }
-        p.groups.push(g(ch, "O que falta", ""));
+        p.groups.push(g(ch, &tr_pick("Notas da versão", "Release notes"), ""));
     }
     crate::w_update::adicionar(&mut p, &format!("{} ({})", i.windows, i.build));
     p
