@@ -187,6 +187,8 @@ fn comp_animate(closing: bool) {
 const T_LP_HOLD: usize = 10;
 /// arrastando um app e parado na borda da tela: troca de página (como no Mac)
 const T_LP_BORDA: usize = 11;
+/// o cursor piscando na busca (Sequoia)
+const T_LP_CURSOR: usize = 12;
 /// um app sendo arrastado para o Dock
 struct ArrDock {
     /// índice em view (a cela fica apagada)
@@ -248,6 +250,11 @@ struct S {
     /// itens recém-adicionados pelo menu de contexto (balançam por 5 s ao abrir para destacar a posição)
     novos: std::collections::HashSet<String>,
     novos_at: f64,
+    /// Sequoia: o campo de busca com foco (a lupa e o texto à esquerda, o cursor piscando) e desde quando
+    foco: bool,
+    foco_at: f64,
+    /// a última tecla na busca: o cursor fica aceso ao digitar e volta a piscar depois
+    cursor_at: f64,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -281,6 +288,9 @@ fn s() -> &'static mut S {
         fant_s: ui::Surface::default(),
         novos: std::collections::HashSet::new(),
         novos_at: 0.0,
+        foco: false,
+        foco_at: 0.0,
+        cursor_at: 0.0,
     })
 }
 fn pulsando_novo(now: f64) -> bool {
@@ -1560,6 +1570,65 @@ struct Geo {
     icon: f32,
     top: f32,
     left: f32,
+    /// o centro do nome, abaixo do centro do ícone
+    lab: f32,
+}
+/// Sequoia: a grade do Launchpad medida no macOS 15 (1x) em cada resolução: largura, altura, passo das colunas, passo
+/// das linhas, corpo do ícone, pé do corpo do ícone da primeira linha e topo do nome. O Mac não escala a grade pela
+/// altura: o ícone para em 104 e as colunas seguem a largura (a 2560 × 1440 são 252, e não 288)
+const GRADE_MAC: [(f32, f32, f32, f32, f32, f32, f32); 14] = [
+    (1280.0, 800.0, 157.0, 119.0, 56.0, 137.0, 152.0),
+    (1366.0, 768.0, 169.0, 112.0, 50.0, 132.0, 146.0),
+    (1440.0, 900.0, 180.0, 138.0, 70.0, 152.0, 168.0),
+    (1536.0, 864.0, 176.0, 131.0, 64.0, 147.0, 162.0),
+    (1600.0, 900.0, 184.0, 138.0, 70.0, 152.0, 168.0),
+    (1680.0, 1050.0, 195.0, 166.0, 90.0, 176.0, 194.0),
+    (1920.0, 1080.0, 215.0, 174.0, 96.0, 183.0, 202.0),
+    (1920.0, 1200.0, 215.0, 192.0, 104.0, 202.0, 222.0),
+    (2048.0, 1152.0, 196.0, 187.0, 104.0, 195.0, 215.0),
+    (2560.0, 1080.0, 252.0, 174.0, 96.0, 183.0, 202.0),
+    (2560.0, 1440.0, 252.0, 237.0, 104.0, 252.0, 272.0),
+    (2560.0, 1600.0, 252.0, 257.0, 104.0, 296.0, 316.0),
+    (2880.0, 1620.0, 285.0, 268.0, 104.0, 293.0, 313.0),
+    (3440.0, 1440.0, 341.0, 246.0, 104.0, 254.0, 274.0),
+];
+/// interpolação linear numa lista de (x, valor) ordenada por x (fora dela, o valor da ponta)
+fn interp(pts: &[(f32, f32)], x: f32) -> f32 {
+    let mut v: Vec<(f32, f32)> = pts.to_vec();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v.dedup_by(|a, b| {
+        let igual = (a.0 - b.0).abs() < 0.5;
+        if igual {
+            b.1 = (a.1 + b.1) / 2.0;
+        }
+        igual
+    });
+    if x <= v[0].0 {
+        return v[0].1;
+    }
+    for j in 1..v.len() {
+        if x <= v[j].0 {
+            let (a, c) = (v[j - 1], v[j]);
+            return a.1 + (c.1 - a.1) * (x - a.0) / (c.0 - a.0);
+        }
+    }
+    v[v.len() - 1].1
+}
+/// a grade do Sequoia para a tela w × h: (passo das colunas, passo das linhas, corpo do ícone, centro do ícone da
+/// primeira linha, centro do nome abaixo do centro do ícone). Resolução medida: os valores dela; senão, interpolados
+/// (as colunas pela largura, o resto pela altura)
+fn grade_mac(w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
+    let t = |e: &(f32, f32, f32, f32, f32, f32, f32)| {
+        let centro = e.5 - e.4 / 2.0;
+        // o topo das letras de 12 fica 4,5 acima do meio delas
+        (e.2, e.3, e.4, centro, e.6 + 4.5 - centro)
+    };
+    if let Some(e) = GRADE_MAC.iter().find(|e| (e.0 - w).abs() < 1.0 && (e.1 - h).abs() < 1.0) {
+        return t(e);
+    }
+    let por_h = |f: &dyn Fn(&(f32, f32, f32, f32, f32)) -> f32| interp(&GRADE_MAC.iter().map(|e| (e.1, f(&t(e)))).collect::<Vec<_>>(), h);
+    let col = interp(&GRADE_MAC.iter().map(|e| (e.0, e.2)).collect::<Vec<_>>(), w);
+    (col, por_h(&|v| v.1), por_h(&|v| v.2), por_h(&|v| v.3), por_h(&|v| v.4))
 }
 fn layout() -> Geo {
     let st = s();
@@ -1576,7 +1645,12 @@ fn layout() -> Geo {
     let step = 216.0 * k;
     // launchpad_icones (issue #40): 1 grande (padrão), 0,85 médio, 0,7 pequeno; a grade fica
     let tam = shell::setting("launchpad_icones", "1").replace(',', ".").parse::<f32>().unwrap_or(1.0).clamp(0.6, 1.0);
-    Geo { w, h, k, step, row_step: 166.0 * k, icon: 108.0 * k * tam, top: (if liquid::on() { 178.0 } else { 140.0 }) * k, left: w / 2.0 - step * (COLS - 1) as f32 / 2.0 }
+    if busca_seq() {
+        // o corpo do ícone do Mac ocupa 0,805 do quadro (824 de 1024)
+        let (col, lin, corpo, topo, lab) = grade_mac(w, h);
+        return Geo { w, h, k, step: col, row_step: lin, icon: corpo / 0.805 * tam, top: topo, left: w / 2.0 - col * (COLS - 1) as f32 / 2.0, lab };
+    }
+    Geo { w, h, k, step, row_step: 166.0 * k, icon: 108.0 * k * tam, top: (if liquid::on() { 178.0 } else { 140.0 }) * k, left: w / 2.0 - step * (COLS - 1) as f32 / 2.0, lab: 67.0 * k }
 }
 fn cell_center(g: &Geo, k: usize) -> Ponto {
     pt(g.left + (k % COLS) as f32 * g.step, g.top + (k / COLS) as f32 * g.row_step)
@@ -1587,7 +1661,57 @@ fn search_rect(g: &Geo) -> RectF {
     if liquid::on() {
         return rf(g.w / 2.0 - 240.0 * g.k, 24.0 * g.k, g.w / 2.0 + 240.0 * g.k, 64.0 * g.k);
     }
+    if busca_seq() {
+        let y = busca_topo(g.h);
+        return rf(g.w / 2.0 - 125.0, y, g.w / 2.0 + 125.0, y + 25.0);
+    }
     rf(g.w / 2.0 - 150.0 * g.k, 29.0 * g.k, g.w / 2.0 + 150.0 * g.k, 59.0 * g.k)
+}
+/// Sequoia (sem o Liquid Glass e sem o Leopard): o campo de busca do macOS 15, de tamanho fixo em qualquer resolução
+fn busca_seq() -> bool {
+    !liquid::on() && !liquid::leopard()
+}
+/// o topo do campo, medido no macOS 15: 25 até cerca de 1312 de altura (1080, 1152, 1200) e descendo depois disso
+/// (32 a 1440, 42 a 1620)
+fn busca_topo(h: f32) -> f32 {
+    25.0 + ((h - 1312.0) * 0.055).max(0.0)
+}
+/// a lupa e o texto deslizam do meio para a esquerda ao focar (0,18 s, medido quadro a quadro no macOS 15)
+const BUSCA_ANIM_MS: f64 = 180.0;
+/// o cursor aparece depois do deslize e pisca a cada 530 ms
+const CURSOR_ATRASO_MS: f64 = 250.0;
+const CURSOR_MS: f64 = 530.0;
+fn focar_busca() {
+    let st = s();
+    if st.foco || !busca_seq() {
+        return;
+    }
+    st.foco = true;
+    st.foco_at = anim::now();
+    st.cursor_at = 0.0;
+    if st.foto.is_none() {
+        ui::frame_clock(st.wnd, WM_LP_FRAME, true);
+        unsafe {
+            SetTimer(st.wnd, T_LP_CURSOR, CURSOR_MS as u32, None);
+        }
+    }
+}
+fn soltar_busca() {
+    let st = s();
+    st.foco = false;
+    if st.foto.is_none() {
+        unsafe {
+            let _ = KillTimer(st.wnd, T_LP_CURSOR);
+        }
+    }
+}
+fn busca_deslizando(now: f64) -> bool {
+    let st = s();
+    st.foco && now - st.foco_at < BUSCA_ANIM_MS + CURSOR_ATRASO_MS
+}
+/// o botão de limpar (o "xmark.circle.fill" do Mac): círculo de 14 com o centro a 12,5 da borda direita
+fn limpar_centro(sr: &RectF) -> Ponto {
+    pt(sr.right - 12.5, sr.top + 12.0)
 }
 /// o texto inteiro, ou "…" com o maior final dele que cabe na largura
 fn fim_que_cabe(t: &str, largura: f32, mede: impl Fn(&str) -> f32) -> String {
@@ -1637,7 +1761,8 @@ fn make_formats(k: f32) {
     if st.fmt_k == k && st.tf.is_some() {
         return;
     }
-    let label = ui::format(14.0 * k, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    // Sequoia: o nome em 12 fixo, como no Mac ("App Store" tem 60 de largura em qualquer resolução)
+    let label = ui::format(if busca_seq() { 12.0 } else { 14.0 * k }, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
     unsafe {
         let dots = ui::dw().CreateEllipsisTrimmingSign(&label).ok();
         let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -1730,6 +1855,86 @@ fn icone_px(a: &LApp) -> Vec<u8> {
         ui::style_icon(a.w, a.h, &mut c, &sty);
     }
     c
+}
+/// Sequoia, medido no macOS 15 (1x): campo fixo de 250 × 25 com canto 5, quase sem preenchimento e um fio branco
+/// a 18 %; lupa branca a 7 da borda e o texto (SF 16) a 27. Sem foco, a lupa e "Buscar" ficam no meio; ao focar,
+/// deslizam para a esquerda e só então o cursor aparece
+unsafe fn desenhar_busca_seq(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, sr: RectF, now: f64) {
+    let st = s();
+    thread_local!(static TF16: IDWriteTextFormat = ui::fmt(16.0, DWRITE_FONT_WEIGHT_NORMAL));
+    let tf = TF16.with(|t| t.clone());
+    br.SetColor(&col(1.0, 1.0, 1.0, 0.03));
+    dc.FillRoundedRectangle(&comum::rr(sr, 5.0, 5.0), br);
+    br.SetColor(&col(1.0, 1.0, 1.0, 0.18));
+    dc.DrawRoundedRectangle(&comum::rr(rf(sr.left + 0.5, sr.top + 0.5, sr.right - 0.5, sr.bottom - 0.5), 4.5, 4.5), br, 1.0, None);
+    let vazio = st.query.is_empty();
+    let x1 = if vazio { sr.right - 8.0 } else { sr.right - 24.0 };
+    let shown = if vazio { tr("Buscar") } else { fim_que_cabe(&st.query, x1 - sr.left - 27.0, |t| ui::text_width(&tf, t)) };
+    let tw = ui::text_width(&tf, &shown);
+    // 0 = no meio (sem foco), 1 = à esquerda; desacelera no fim
+    let p = if !st.foco {
+        0.0
+    } else if anim::reduce_motion() || st.foto.is_some() {
+        1.0
+    } else {
+        let t = ((now - st.foco_at) / BUSCA_ANIM_MS).clamp(0.0, 1.0) as f32;
+        1.0 - (1.0 - t) * (1.0 - t)
+    };
+    let meio = (sr.left + sr.right) / 2.0 - (20.0 + tw) / 2.0 - 7.0;
+    let ox = meio + (sr.left - meio) * p;
+    // lupa: aro de 9 com o centro a 11 da origem e 10 do topo, cabo até (17,5, 16,5)
+    br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
+    let (cx, cy) = (ox + 11.0, sr.top + 10.0);
+    dc.DrawEllipse(&ell(pt(cx, cy), 3.75, 3.75), br, 1.5, None);
+    dc.DrawLine(pt(cx + 2.8, cy + 2.8), pt(ox + 17.5, sr.top + 16.5), br, 1.7, None);
+    let x0 = ox + 27.0;
+    let sobra = (x0 + tw - x1).max(0.0);
+    *IME_CURSOR.get() = (if vazio { x0 } else { (x0 + tw).min(x1) }, sr.top, sr.bottom);
+    dc.PushAxisAlignedClip(&rf(sr.left + 1.0, sr.top, x1, sr.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    br.SetColor(&col(1.0, 1.0, 1.0, if vazio { 0.30 } else { 1.0 }));
+    dc.DrawText(&w(&shown), &tf, &rf(x0 - sobra, sr.top, x0 - sobra + tw + 40.0, sr.bottom), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    dc.PopAxisAlignedClip();
+    // cursor de 2 × 19, branco, piscando; aceso enquanto se digita
+    if st.foco {
+        let desde = (st.foco_at + BUSCA_ANIM_MS + CURSOR_ATRASO_MS - 180.0).max(st.cursor_at);
+        let aceso = st.foto.is_some() || (now >= st.foco_at + CURSOR_ATRASO_MS && (((now - desde) / CURSOR_MS).max(0.0) as i64) % 2 == 0);
+        if aceso {
+            let x = if vazio { x0 } else { (x0 + tw - sobra).min(x1) };
+            br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+            dc.FillRectangle(&rf(x - 1.0, sr.top + 3.0, x + 1.0, sr.bottom - 3.0), br);
+        }
+    }
+    // limpar: círculo branco a 30 % com o X vazado (o fundo aparece pelo X)
+    if !vazio {
+        let c = limpar_centro(&sr);
+        let f = ui::d2d();
+        if let (Ok(circ), Ok(cruz)) = (f.CreateEllipseGeometry(&ell(c, 7.0, 7.0)), f.CreatePathGeometry()) {
+            if let Ok(sk) = cruz.Open() {
+                let a = 2.6;
+                sk.BeginFigure(pt(c.x - a, c.y - a), D2D1_FIGURE_BEGIN_HOLLOW);
+                sk.AddLine(pt(c.x + a, c.y + a));
+                sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                sk.BeginFigure(pt(c.x + a, c.y - a), D2D1_FIGURE_BEGIN_HOLLOW);
+                sk.AddLine(pt(c.x - a, c.y + a));
+                sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                let _ = sk.Close();
+            }
+            let grossa = f.CreatePathGeometry().ok();
+            let vazada = f.CreatePathGeometry().ok();
+            if let (Some(grossa), Some(vazada)) = (grossa, vazada) {
+                if let Ok(sk) = grossa.Open() {
+                    let _ = cruz.Widen(1.6, None, None, 0.1, &sk);
+                    let _ = sk.Close();
+                }
+                if let Ok(sk) = vazada.Open() {
+                    let _ = circ.CombineWithGeometry(&grossa, D2D1_COMBINE_MODE_EXCLUDE, None, 0.1, &sk);
+                    let _ = sk.Close();
+                }
+                br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
+                dc.FillGeometry(&vazada, br, None);
+            }
+        }
+    }
 }
 pub fn paint() {
     let st = s();
@@ -1845,13 +2050,15 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
             let cx = (cr.left + cr.right) / 2.0;
             txt(&n, &tf_search, rf(cx - tw / 2.0, cr.top, cx + tw / 2.0 + 4.0, cr.bottom), col(1.0, 1.0, 1.0, if i as i32 == st.cat { 1.0 } else { 0.85 }));
         }
+    } else if busca_seq() {
+        desenhar_busca_seq(dc, &br, sr, now);
     } else if !leo_vazio {
         br.SetColor(&col(1.0, 1.0, 1.0, 0.08));
         dc.FillRoundedRectangle(&comum::rr(sr, rad, rad), &br);
         br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
         dc.DrawRoundedRectangle(&comum::rr(sr, rad, rad), &br, 1.0, None);
     }
-    if !leo_vazio {
+    if !leo_vazio && !busca_seq() {
         let gw = 20.0 * g.k;
         let shown = if st.query.is_empty() {
             tr(if tahoe { "Buscar apps" } else { "Buscar" })
@@ -1982,7 +2189,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                         br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
                         dc.FillRoundedRectangle(&comum::rr(dr, a * 0.24, a * 0.24), &br);
                     }
-                    let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
+                    let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + g.lab - 10.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + g.lab + 10.0 * g.k);
                     let nome = dados().pastas.get(pk).map(|p| p.nome.clone()).unwrap_or_default();
                     txt(&nome, &tf_label, rf(lr.left, lr.top + 1.0, lr.right, lr.bottom + 1.0), col(0.0, 0.0, 0.0, 0.35));
                     txt(&nome, &tf_label, lr, col(1.0, 1.0, 1.0, 0.96));
@@ -2044,7 +2251,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                 if let Some(zz) = volta_t {
                     dc.SetTransform(&zz);
                 }
-                let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
+                let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + g.lab - 10.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + g.lab + 10.0 * g.k);
                 let nome = nome_de(&st.all[ai]);
                 if liquid::leopard() {
                     // Mac OS X: Lucida negrito com a sombra escura do Lion
@@ -2067,7 +2274,29 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
             }
         }
         if st.view.is_empty() {
-            txt(&tr("Nenhum resultado"), &tf_label, rf(0.0, g.h / 2.0 - 20.0, g.w, g.h / 2.0 + 20.0), col(1.0, 1.0, 1.0, 0.6));
+            if busca_seq() {
+                // macOS 15: SF 40 fino (Light), centrado, com o meio das maiúsculas a 46 % da altura da tela
+                thread_local!(static TF_VAZIO: IDWriteTextFormat = {
+                    let fam = ui::family();
+                    let f = if fam.starts_with("SF Pro") { ui::format_face("SF Pro Display", 40.0, DWRITE_FONT_WEIGHT_LIGHT) } else { ui::fmt(40.0, DWRITE_FONT_WEIGHT_LIGHT) };
+                    let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER);
+                    f
+                });
+                let tf = TF_VAZIO.with(|t| t.clone());
+                // a linha de 40 centrada põe o meio das maiúsculas cerca de 1,5 acima do centro da caixa; o Mac abre 0,6 entre
+                // as letras nesse tamanho (o "Hiç Sonuç Yok" tem 240 de largura)
+                let cy = 0.46 * g.h + 1.5;
+                let t16 = w(&tr("Nenhum resultado"));
+                if let Ok(lay) = ui::dw().CreateTextLayout(&t16, &tf, g.w, 60.0) {
+                    if let Ok(l1) = lay.cast::<IDWriteTextLayout1>() {
+                        let _ = l1.SetCharacterSpacing(0.3, 0.3, 0.0, DWRITE_TEXT_RANGE { startPosition: 0, length: t16.len() as u32 });
+                    }
+                    br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
+                    dc.DrawTextLayout(pt(0.0, cy - 30.0), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+            } else {
+                txt(&tr("Nenhum resultado"), &tf_label, rf(0.0, g.h / 2.0 - 20.0, g.w, g.h / 2.0 + 20.0), col(1.0, 1.0, 1.0, 0.6));
+            }
         }
         let n = pages();
         if n > 1 {
@@ -2224,7 +2453,7 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
             br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
             dc.FillRoundedRectangle(&comum::rr(dr, art * 0.2, art * 0.2), br);
         }
-        let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
+        let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + g.lab - 10.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + g.lab + 10.0 * g.k);
         let n = nome_de(&st.all[ai]);
         br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
         dc.DrawText(&w(&n), tf_label, &rf(lr.left, lr.top + 1.0, lr.right, lr.bottom + 1.0), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -2257,6 +2486,7 @@ fn close() {
     limpar_anim_grade();
     st.closing = true;
     st.closing_at = anim::now();
+    soltar_busca();
     if *COMP_ON.get() {
         ui::frame_clock(st.wnd, WM_LP_FRAME, false);
         comp_animate(true);
@@ -2614,6 +2844,10 @@ fn right_click(h: HWND, l: LPARAM) {
 }
 fn query_changed() {
     let st = s();
+    if !st.query.is_empty() {
+        focar_busca();
+    }
+    st.cursor_at = anim::now();
     st.page = 0;
     filter();
     paint();
@@ -2641,6 +2875,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             return LRESULT(0);
         }
         WM_TIMER => {
+            if wp.0 == T_LP_CURSOR {
+                if !st.open || !st.foco {
+                    let _ = KillTimer(h, T_LP_CURSOR);
+                } else {
+                    paint();
+                }
+                return LRESULT(0);
+            }
             if wp.0 == T_LP_CLOSE {
                 let _ = KillTimer(h, T_LP_CLOSE);
                 if st.closing {
@@ -2744,7 +2986,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 st.novos.clear();
                 st.novos_at = 0.0;
             }
-            if !st.closing && now - st.opened_at >= 650.0 && !sliding() && !st.jiggle && !pn_animando() && !pulsando_novo(now) && !drag && !animando_grade() {
+            if !st.closing && now - st.opened_at >= 650.0 && !sliding() && !st.jiggle && !pn_animando() && !pulsando_novo(now) && !drag && !animando_grade() && !busca_deslizando(now) {
                 ui::frame_clock(h, WM_LP_FRAME, false); // a mola assenta
             }
             paint();
@@ -3052,6 +3294,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 }
                 launch(st.view[hit as usize]);
                 return LRESULT(0);
+            } else if busca_seq() && p.x >= sr.left && p.x < sr.right && p.y >= sr.top && p.y < sr.bottom {
+                // Sequoia: clicar no campo dá o foco; o X apaga a busca (o foco fica)
+                let c = limpar_centro(&sr);
+                if !st.query.is_empty() && (p.x - c.x).hypot(p.y - c.y) <= 9.0 {
+                    st.query.clear();
+                    query_changed();
+                }
+                focar_busca();
             } else if !(p.x >= sr.left && p.x < sr.right && p.y >= sr.top && p.y < sr.bottom) {
                 // bolinhas trocam de página; qualquer outro lugar vazio fecha
                 let n = pages();
@@ -3335,6 +3585,7 @@ pub fn toggle() {
     DESCEU.store(false, std::sync::atomic::Ordering::Relaxed);
     st.closing = false;
     st.opened_at = anim::now();
+    soltar_busca();
     if !st.novos.is_empty() {
         st.novos_at = st.opened_at;
         ui::frame_clock(st.wnd, WM_LP_FRAME, true);
@@ -3393,6 +3644,8 @@ pub fn foto(tela_w: f32, tela_h: f32, busca: &str, tremendo: bool) {
     st.page = 0;
     filter();
     st.open = true;
+    st.foco = !busca.is_empty() && busca_seq();
+    st.foco_at = anim::now() - 10_000.0;
     DESCEU.store(false, std::sync::atomic::Ordering::Relaxed);
     st.jiggle = tremendo;
     st.jiggle_at = anim::now() - 130.0;
