@@ -286,6 +286,12 @@ pub fn our_name(exe: &str) -> String {
         ("wacosquicktime.exe", "QuickTime Player", "QuickTime Player"),
         ("wacosforcequit.exe", "Forçar Encerrar Aplicativos", "Force Quit Applications"),
         ("wacosarchiveutility.exe", "Utilitário de Arquivamento", "Archive Utility"),
+        ("wacosstickies.exe", "Notas Autoadesivas", "Stickies"),
+        ("wacosfontbook.exe", "Catálogo de Fontes", "Font Book"),
+        ("wacosdictionary.exe", "Dicionário", "Dictionary"),
+        ("wacosvoicememos.exe", "Gravador", "Voice Memos"),
+        ("wacospasswords.exe", "Senhas", "Passwords"),
+        ("wacosdigitalcolormeter.exe", "Medidor de Cor Digital", "Digital Color Meter"),
     ];
     NAMES.iter().find(|n| n.0 == f).map(|n| tr_pick(n.1, n.2)).unwrap_or_default()
 }
@@ -298,6 +304,8 @@ pub fn our_name_label(nome: &str) -> String {
         ("Archive Utility", "WacOSArchiveUtility.exe"), ("Calendar", "WacOSCalendar.exe"), ("Clock", "WacOSClock.exe"), ("Weather", "WacOSWeather.exe"),
         ("Maps", "WacOSMaps.exe"), ("Contacts", "WacOSContacts.exe"), ("Photos", "WacOSPhotos.exe"), ("Music", "WacOSMusic.exe"),
         ("Force Quit Applications", "WacOSForceQuit.exe"),
+        ("Stickies", "WacOSStickies.exe"), ("Font Book", "WacOSFontBook.exe"), ("Dictionary", "WacOSDictionary.exe"),
+        ("Voice Memos", "WacOSVoiceMemos.exe"), ("Passwords", "WacOSPasswords.exe"), ("Digital Color Meter", "WacOSDigitalColorMeter.exe"),
     ];
     EXES.iter().find(|e| e.0.eq_ignore_ascii_case(nome.trim())).map(|e| our_name(e.1)).unwrap_or_default()
 }
@@ -1535,6 +1543,7 @@ fn pack_icon_for(a: &App) -> String {
         return pack.get("finder").cloned().unwrap_or_default();
     }
     const ALIAS: &[(&str, &str)] = &[
+        ("stickies", "stickynotes"), ("passwords", "keychainaccess"), ("senhas", "keychainaccess"), ("wacospasswords", "keys"), ("digitalcolormeter", "colorsync"),
         ("msedge", "edge"), ("code", "vscode"), ("winword", "word"), ("powerpnt", "powerpoint"), ("chrome", "googlechrome"), ("notepad", "textedit"), ("mspaint", "paint"), ("calculatorapp", "calculator"),
         ("calculadora", "calculator"), ("windowsterminal", "terminal"), ("wt", "terminal"), ("taskmgr", "activitymonitor"), ("monitoratividade", "activitymonitor"), ("monitordeatividade", "activitymonitor"),
         ("notas", "notes"), ("sequoiacalculator", "calculator"), ("sequoiaterminal", "terminal"), ("sequoiaactivitymonitor", "activitymonitor"), ("sequoianotes", "notes"), ("sequoiasettings", "settings"),
@@ -1554,6 +1563,9 @@ fn pack_icon_for(a: &App) -> String {
     // PR #277: os nossos apps (WacOS<App>.exe) têm o nome na língua do WacOS ("Danh bạ", "Lembretes"), que não é o nome
     // do arquivo do ícone; sem o "WacOS" o nome do .exe é o nome em inglês (WacOSContacts -> Contacts.png)
     let nossa = norm(&exe_base).strip_prefix("wacos").map(|s| s.to_string()).unwrap_or_default();
+    if let Some(p) = icone_app_novo(tema, &nossa) {
+        return p;
+    }
     for k in [norm(&a.name), norm(&exe_base), nossa] {
         if k.is_empty() {
             continue;
@@ -1568,6 +1580,42 @@ fn pack_icon_for(a: &App) -> String {
         }
     }
     String::new()
+}
+/// Os seis apps pequenos (Notas Autoadesivas, Catálogo de Fontes, Dicionário, Gravador, Senhas, Medidor de Cor
+/// Digital) com o ícone do app de verdade do Mac: o pacote do tema primeiro, depois o mais parecido que tiver o ícone
+/// (no Tahoe o pacote tahoe não tem nenhum deles: os do macOSicons e os do Golden Gate, o macOS 27, antes dos do
+/// Sequoia). O ícone de outro app (o Acesso às Chaves, o ColorSync) só se nenhum pacote tiver o de verdade
+fn icone_app_novo(tema: i32, nossa: &str) -> Option<String> {
+    let leo = tema == 3;
+    let (reais, outros): (&[&str], &[&str]) = match nossa {
+        "stickies" => (&["Stickies", "stickynotes"], &[]),
+        "fontbook" => (&["Font Book"], &[]),
+        "dictionary" => (&["Dictionary"], &[]),
+        "voicememos" => (&["Voice Memos"], &[]),
+        // no Leopard o app era o Acesso às Chaves
+        "passwords" => (if leo { &["Keychain Access"] } else { &["Passwords"] }, &["Keychain Access", "keys"]),
+        "digitalcolormeter" => (&["Digital Color Meter"], &["color sync"]),
+        _ => return None,
+    };
+    let pastas: &[&str] = match tema {
+        3 => &["leopard", "sequoia", "goldengate"],
+        2 => &["goldengate", "tahoe-macosicons", "tahoe", "sequoia"],
+        1 => &["tahoe", "tahoe-macosicons", "goldengate", "sequoia"],
+        _ => &["sequoia", "goldengate"],
+    };
+    let dir = shell::dir();
+    let root = dir[..dir.rfind('\\').unwrap_or(dir.len())].to_string() + "\\icones";
+    for nomes in [reais, outros] {
+        for pasta in pastas {
+            for n in nomes {
+                let f = format!("{root}\\{pasta}\\{n}.png");
+                if std::path::Path::new(&f).is_file() {
+                    return Some(f);
+                }
+            }
+        }
+    }
+    None
 }
 /// ícone do pacote do Mac pelo nome (ou pelo .exe)
 pub fn pack_icon_by_name(name: &str, exe: &str) -> String {
