@@ -4950,7 +4950,8 @@ fn main() {
         std::process::exit(w_teste::rodar(out));
     }
     let foto_dir = args.iter().position(|x| x == "--foto").and_then(|i| args.get(i + 1).cloned());
-    let new_window = args.iter().any(|arg| arg == "--nova-janela");
+    let editor = args.iter().any(|arg| arg == "--editor-tema");
+    let new_window = editor || args.iter().any(|arg| arg == "--nova-janela");
     FOTO.store(foto_dir.is_some(), Ordering::Relaxed);
     let page = args.iter().skip(1).find_map(|a_| a_.strip_prefix("--pagina=").map(|s| s.to_string()).or_else(|| if a_.starts_with("ms-settings:") { Some(a_.clone()) } else { None })).unwrap_or_default();
     unsafe {
@@ -5091,7 +5092,9 @@ fn main() {
         }
         return;
     }
-    if page == "atualizacao" {
+    if editor {
+        paginas::push_page(&comum::tr_pick("Editor de temas", "Theme editor"), paginas::theme_editor);
+    } else if page == "atualizacao" {
         open_update_page();
     } else if !page.is_empty() {
         w_mapa::abre_sub(&page); // ms-settings:... e ids como "apps": a subpágina equivalente

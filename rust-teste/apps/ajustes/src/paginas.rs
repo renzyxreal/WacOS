@@ -1463,6 +1463,84 @@ fn barras_rolagem_row() -> Row {
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("Accessibility").as_ptr() as isize), SMTO_ABORTIFHUNG, 200, None);
     })
 }
+#[derive(Clone, Copy)]
+struct ThemeDraft { accent: usize, folder: usize, icons: usize }
+
+impl ThemeDraft {
+    fn read() -> Self {
+        let accent = GG_KEYS.iter().position(|k| *k == setting("destaque", "azul")).unwrap_or(1);
+        let folder = setting("cor_pastas", "-1").parse::<i32>().unwrap_or(-1).clamp(-1, 8) + 1;
+        let icons = ESTILOS.iter().position(|k| *k == setting("estilo_icones", "padrao")).unwrap_or(0);
+        Self { accent, folder: folder as usize, icons }
+    }
+    fn colors(self) -> (u32, u32) {
+        let accent = GG_COLS[self.accent.max(1)];
+        let folder = if self.folder == 0 { accent } else { GG_PASTAS[self.folder - 1] };
+        (accent, folder)
+    }
+}
+
+#[test]
+fn theme_preview_uses_accent_for_automatic_folders() {
+    let d = ThemeDraft { accent: 3, folder: 0, icons: 0 };
+    assert_eq!(d.colors(), (GG_COLS[3], GG_COLS[3]));
+    assert_eq!(ThemeDraft { folder: 9, ..d }.colors().1, GG_PASTAS[8]);
+}
+
+thread_local! {
+    static DRAFT: std::cell::Cell<ThemeDraft> = std::cell::Cell::new(ThemeDraft::read());
+}
+pub fn theme_editor() -> Page {
+    let mut page = Page::default();
+    let preview = custom(114.0, |c, rr| unsafe {
+        let d = DRAFT.with(|value| value.get());
+        let (accent, folder) = d.colors();
+        let (x, y) = (rr.left + 16.0, rr.top + 8.0);
+        fill_rr(c, rf(x, y, rr.right - 16.0, y + 98.0), 12.0, col(0.14, 0.18, 0.27, 1.0));
+        fill_rr(c, rf(x + 14.0, y + 14.0, x + 140.0, y + 84.0), 8.0, col(0.95, 0.96, 1.0, 1.0));
+        fill_rr(c, rf(x + 23.0, y + 31.0, x + 131.0, y + 48.0), 5.0, gg_rgb(accent));
+        fill_rr(c, rf(x + 158.0, y + 27.0, x + 181.0, y + 40.0), 4.0, gg_rgb(folder));
+        fill_rr(c, rf(x + 158.0, y + 33.0, x + 211.0, y + 71.0), 5.0, gg_rgb(folder));
+        let tile = match d.icons {
+            1 => col(0.08, 0.08, 0.09, 1.0),
+            2 => col(1.0, 1.0, 1.0, 0.35),
+            3 => gg_rgb(accent),
+            _ => col(0.98, 0.98, 1.0, 1.0),
+        };
+        fill_rr(c, rf(x + 230.0, y + 25.0, x + 278.0, y + 73.0), 11.0, tile);
+        fill_rr(c, rf(x + 242.0, y + 37.0, x + 266.0, y + 61.0), 12.0, if d.icons == 3 { col(1.0,1.0,1.0,0.9) } else { gg_rgb(accent) });
+    });
+    let edit = |label: &str, names: &[&str], get: fn(ThemeDraft) -> usize, set: fn(&mut ThemeDraft, usize)| {
+        let limit = names.len() - 1;
+        popup(label, names, move || DRAFT.with(|v| get(v.get()) as i32), move |i| {
+            DRAFT.with(|v| {
+                let mut d = v.get();
+                set(&mut d, (i.max(0) as usize).min(limit));
+                v.set(d);
+            });
+            redraw();
+        })
+    };
+    page.groups.push(g0(vec![
+        preview,
+        edit("Cor de destaque", &GG_NAMES, |d| d.accent, |d, i| d.accent = i),
+        edit("Cor das pastas", &["Automática", "Vermelho", "Laranja", "Amarelo", "Verde", "Menta", "Azul", "Roxo", "Rosa", "Cinza"], |d| d.folder, |d, i| d.folder = i),
+        edit("Ícones", &["Padrão", "Escuro", "Transparente", "Tingido"], |d| d.icons, |d, i| d.icons = i),
+        button(&tr_pick("Descartar alterações", "Discard edits"), "Redefinir", || {
+            DRAFT.with(|v| v.set(ThemeDraft::read()));
+            rebuild();
+        }, ""),
+        button(&tr_pick("Usar tema", "Use theme"), "Aplicar", || {
+            let d = DRAFT.with(|v| v.get());
+            set_setting("destaque", GG_KEYS[d.accent]);
+            set_setting("cor_pastas", &(d.folder as i32 - 1).to_string());
+            set_setting("estilo_icones", ESTILOS[d.icons]);
+            rebuild();
+        }, &tr_pick("Os estilos de ícones exigem Liquid Glass.", "Icon styles require Liquid Glass.")),
+    ]));
+    page
+}
+
 pub fn aparencia() -> Page {
     // System 1: só o que existe no tema (sem as miniaturas, cores e estilos de ícone do macOS moderno)
     if setting("system1", "0") == "1" && setting("liquid_glass", "0") != "1" {
@@ -1473,7 +1551,13 @@ pub fn aparencia() -> Page {
         return aparencia_leopard();
     }
     // a página do macOS 27 vale para os três temas (o usuário pediu)
-    aparencia_golden()
+    let mut page = aparencia_golden();
+    page.groups.push(g0(vec![button(&tr_pick("Editor de temas", "Theme editor"), "Abrir", || {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).args(["--editor-tema", "--pagina=aparencia"]).spawn();
+        }
+    }, "")]));
+    page
 }
 const GG_COLS: [u32; 10] = [0, 0x007AFF, 0x953D96, 0xF74F9E, 0xE0383E, 0xF7821B, 0xFFC726, 0x62BA46, 0x989898, 0x98A8D9];
 const GG_KEYS: [&str; 10] = ["multicor", "azul", "roxo", "rosa", "vermelho", "laranja", "amarelo", "verde", "grafite", "lavanda"];
