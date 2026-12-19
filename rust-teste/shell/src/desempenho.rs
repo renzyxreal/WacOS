@@ -142,6 +142,7 @@ fn cpu_ms() -> f64 {
 
 fn relatorio(cpu0: &mut f64, t0: &mut f64) {
     let (cpu, t) = (cpu_ms(), anim::now());
+    let seconds = ((t - *t0) / 1000.0).max(0.001);
     let pct = if t > *t0 { (cpu - *cpu0) * 100.0 / (t - *t0) } else { 0.0 };
     *cpu0 = cpu;
     *t0 = t;
@@ -151,14 +152,14 @@ fn relatorio(cpu0: &mut f64, t0: &mut f64) {
         let mut v: Vec<_> = e.timers.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));
         let total: u32 = v.iter().map(|x| x.1).sum();
-        s += &format!("; timers {:.1}/s:", total as f64 / 10.0);
+        s += &format!("; timers {:.1}/s:", total as f64 / seconds);
         for (k, n) in v.iter().take(8) {
             s += &format!(" {k}={n}");
         }
     }
     for (k, r) in e.relogios.iter() {
         let media = if r.quadros > 0 { r.soma_atraso / r.quadros as f64 } else { 0.0 };
-        s += &format!("; quadros {k}: {} ({} perdidos, {} trancos, pior intervalo {:.1} ms, atraso médio {:.1} ms, pior {:.1} ms", r.quadros, r.perdidos, r.trancos, r.pior_intervalo, media, r.pior_atraso);
+        s += &format!("; quadros {k}: {:.1} fps, {} ({} perdidos, {} trancos, pior intervalo {:.1} ms, atraso médio {:.1} ms, pior {:.1} ms", r.quadros as f64 / seconds, r.quadros, r.perdidos, r.trancos, r.pior_intervalo, media, r.pior_atraso);
         if !r.primeiro.is_empty() {
             let m = r.primeiro.iter().sum::<f64>() / r.primeiro.len() as f64;
             s += &format!(", 1º quadro em {m:.1} ms");

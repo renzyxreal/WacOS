@@ -269,8 +269,48 @@ pub fn transparencia_efeitos() -> Page {
     let mut eco = toggle("Manter o vidro na Economia de Energia", is1("vidro_economia", "0"), flag_set("vidro_economia"), "Com o Liquid Glass, o vidro continua transparente na bateria e com a Economia de Energia do Windows ligada, em vez da cor sólida. Gasta um pouco mais de bateria.");
     eco.enabled = liquid && !reduce;
     p.groups.push(g(vec![leve, note("Menos vidro e animações a 60 quadros por segundo, para PCs com vídeo integrado ou pouca memória. No Automático, liga na bateria e em PCs com até 8 GB de memória ou 4 núcleos."), eco], "Desempenho", ""));
+    let label = tr_pick("Diagnóstico de desempenho", "Performance diagnostics");
+    p.groups.push(g0(vec![link_subpagina(&label, &label, performance_page, 0xE9D9, C_BLUE)]));
     p
 }
+fn latest_sample(bytes: &[u8]) -> Option<String> {
+    let log = String::from_utf8_lossy(bytes);
+    log.lines().rev().find_map(|line| line.split_once("desempenho: CPU ").map(|(_, data)| format!("CPU {data}")))
+}
+
+#[test]
+fn only_latest_performance_record_is_displayed() {
+    assert_eq!(latest_sample(b"no data"), None);
+    let log = b"desempenho: CPU 2%\r\n[12] desempenho: CPU 3%; 60 fps\r\nother log\n";
+    assert_eq!(latest_sample(log).as_deref(), Some("CPU 3%; 60 fps"));
+}
+
+fn performance_page() -> Page {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut page = Page::default();
+    let mut rows = vec![
+        toggle(&tr_pick("Medir desempenho", "Measure performance"), is1("diag_desempenho", "0"), flag_set_rb("diag_desempenho"),
+            &tr_pick("Reinicie o Shell para aplicar. Amostras a cada 10 s.", "Restart the Shell to apply. Samples every 10 seconds.")),
+    ];
+    if setting("diag_desempenho", "0") == "1" {
+        let sample = std::fs::File::open(exe_dir().join("shell.log")).ok().and_then(|mut file| {
+            let start = file.metadata().ok()?.len().saturating_sub(65536);
+            file.seek(SeekFrom::Start(start)).ok()?;
+            let mut bytes = Vec::new();
+            file.take(65536).read_to_end(&mut bytes).ok()?;
+            latest_sample(&bytes)
+        });
+        rows.push(button(&tr_pick("Última amostra", "Latest sample"), "Atualizar", || rebuild(), ""));
+        if let Some(sample) = sample {
+            rows.extend(sample.split("; ").take(32).map(note));
+        } else {
+            rows.push(note(&tr_pick("Aguardando dados do Shell.", "Waiting for Shell data.")));
+        }
+    }
+    page.groups.push(g0(rows));
+    page
+}
+
 pub fn shell_msg_window() -> Option<HWND> {
     unsafe { FindWindowExW(HWND_MESSAGE, None, comum::windows::core::w!("ShellMensagens"), comum::windows::core::PCWSTR::null()).ok().or_else(|| find_window("ShellMensagens")) }
 }
