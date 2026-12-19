@@ -15,7 +15,8 @@ $ErrorActionPreference = 'Stop'
 # where to look, in order: name, list of the latest version, and the only place its package may come from
 $fontes = @(
   @{ Nome = 'GitHub'; Manifesto = 'https://api.github.com/repos/renzyxreal/WacOS/releases/latest'; Origem = 'https://github.com/renzyxreal/WacOS/releases/download/' },
-  @{ Nome = 'GitLab'; Manifesto = 'https://gitlab.com/renzyx/WacOS/-/raw/main/atualizacao.json'; Origem = 'https://gitlab.com/renzyx/WacOS/' }
+  @{ Nome = 'GitLab'; Manifesto = 'https://gitlab.com/renzyx/WacOS/-/raw/main/atualizacao.json'; Origem = 'https://gitlab.com/renzyx/WacOS/' },
+  @{ Nome = 'GitHub manifest'; Manifesto = 'https://raw.githubusercontent.com/renzyxreal/WacOS/main/atualizacao.json'; Origem = 'https://github.com/renzyxreal/WacOS/releases/download/'; Raw = $true }
 )
 if (-not $Bin) { $Bin = Join-Path $env:LOCALAPPDATA 'Programs\WacOS\bin' }
 $out = New-Object System.Collections.Generic.List[string]
@@ -38,7 +39,19 @@ $rel = $null; $origem = ''; $falhas = @()
 foreach ($f in $fontes) {
   if (-not $Verificar) { Write-Host "Looking for the latest version on $($f.Nome)..." }
   try {
-    $r = Invoke-RestMethod -Headers $h -Uri $f.Manifesto -TimeoutSec 20
+    $r = Invoke-RestMethod -Headers $h -Uri $f.Manifesto -TimeoutSec 12
+    if ($f.Raw) {
+      $tag = [string]$r.tag_name
+      if ($tag -cnotmatch '\Abuild-[0-9]{1,10}\z') { throw 'Invalid manifest build.' }
+      $name = "WacOS-$tag.zip"
+      $path = "https://gitlab.com/renzyx/WacOS/-/raw/downloads/$name"
+      $matching = @($r.assets | Where-Object {
+        $_.name -ceq $name -and $_.digest -cmatch '\Asha256:[0-9a-fA-F]{64}\z' -and $_.browser_download_url -ceq $path
+      })
+      if ($matching.Count -ne 1) { throw 'Missing or ambiguous package in manifest.' }
+      $matching[0].browser_download_url = "$($f.Origem)$tag/$name"
+      $r.assets = $matching
+    }
     if ($r -and $r.tag_name) { $rel = $r; $origem = $f.Origem; break }
     $falhas += "$($f.Nome): no release"
   } catch { $falhas += "$($f.Nome): $($_.Exception.Message)" }
