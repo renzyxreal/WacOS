@@ -3091,6 +3091,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     if tick % 15 == 0 {
                         janelas::recolher_processos();
                         slideshow_wallpaper();
+                        janelas::recolher_ganchos();
                     }
                     check_fullscreen();
                     // Window events still refresh immediately. Only slow the fallback scan

@@ -72,7 +72,7 @@ struct S {
     /// "mostrar": o Proton VPN ficava sem a barra até o app ser fechado e aberto de novo)
     ev_frente: [HWINEVENTHOOK; 2],
     /// thread -> gancho (64 bits)
-    hooks: HashMap<u32, HHOOK>,
+    hooks: Ganchos,
     /// threads entregues ao host de 32 bits
     hooks32: HashSet<u32>,
     /// thread -> quando nasceu (o Windows reaproveita os números de thread)
@@ -214,19 +214,133 @@ fn nasc_thread(tid: u32) -> u64 {
         r
     }
 }
+// O Windows invalida o HHOOK quando a thread de destino acaba. Nesse ponto
+// UnhookWindowsHookEx já não libera a cota USER da thread que o instalou.
+// Agrupe instalações em threads de vida limitada: a última referência ao lote
+// fecha o canal e deixa o Windows recolher a cota. Nunca reinstale os ganchos
+// das janelas que continuam abertas.
+const TAMANHO_LOTE: usize = 16;
+
+struct PedidoGancho {
+    janela: isize,
+    tid: u32,
+    resposta: std::sync::mpsc::SyncSender<std::result::Result<isize, u32>>,
+}
+
+struct DonoGanchos {
+    pedidos: std::sync::mpsc::Sender<PedidoGancho>,
+    usados: std::cell::Cell<usize>,
+}
+
+struct Gancho {
+    h: HHOOK,
+    _dono: std::rc::Rc<DonoGanchos>,
+}
+
+impl DonoGanchos {
+    fn criar(proc_: HOOKPROC, modulo: HMODULE) -> std::io::Result<std::rc::Rc<Self>> {
+        let (pedidos, fila) = std::sync::mpsc::channel::<PedidoGancho>();
+        // O módulo fica carregado até o fim do processo. O estado de janelas
+        // continua exclusivo da thread da interface.
+        let dll = modulo.0 as isize;
+        std::thread::Builder::new().name("WacOS-barras".into()).spawn(move || {
+            for p in fila {
+                unsafe {
+                    if GetWindowThreadProcessId(HWND(p.janela as *mut _), None) != p.tid {
+                        let _ = p.resposta.send(Err(ERROR_INVALID_WINDOW_HANDLE.0));
+                        continue;
+                    }
+                    let resultado = SetWindowsHookExW(WH_GETMESSAGE, proc_, HINSTANCE(dll as *mut _), p.tid)
+                        .map(|hk| hk.0 as isize)
+                        .map_err(|e| (e.code().0 as u32) & 0xFFFF);
+                    if let Err(std::sync::mpsc::SendError(Ok(h))) = p.resposta.send(resultado) {
+                        let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
+                    }
+                }
+            }
+        })?;
+        Ok(std::rc::Rc::new(Self { pedidos, usados: std::cell::Cell::new(0) }))
+    }
+}
+
+#[derive(Default)]
+struct Ganchos {
+    ativos: HashMap<u32, Gancho>,
+    atual: std::rc::Weak<DonoGanchos>,
+    ultima: Option<std::time::Instant>,
+}
+
+impl Ganchos {
+    fn limpar(&mut self, nasc: &mut HashMap<u32, u64>) {
+        self.ativos.retain(|&tid, _| {
+            if terminou(tid, nasc.get(&tid).copied().unwrap_or_default()) {
+                nasc.remove(&tid);
+                false
+            } else {
+                true
+            }
+        });
+        self.ultima = Some(std::time::Instant::now());
+    }
+
+    fn instalar(&mut self, h: HWND, tid: u32, proc_: HOOKPROC, dll: HMODULE, nasc: &mut HashMap<u32, u64>) -> std::result::Result<(), u32> {
+        let dono = match self.atual.upgrade().filter(|d| d.usados.get() < TAMANHO_LOTE) {
+            Some(d) => d,
+            None => {
+                self.limpar(nasc);
+                let d = DonoGanchos::criar(proc_, dll).map_err(|_| ERROR_NOT_ENOUGH_MEMORY.0)?;
+                self.atual = std::rc::Rc::downgrade(&d);
+                d
+            }
+        };
+        let nascimento = nasc_thread(tid);
+        // A entrega síncrona deixa o HHOOK com o dono para desfazer se o prazo vencer.
+        let (resposta, rx) = std::sync::mpsc::sync_channel(0);
+        let pedido = PedidoGancho { janela: h.0 as isize, tid, resposta };
+        dono.pedidos.send(pedido).map_err(|_| ERROR_INVALID_HANDLE.0)?;
+        let r = rx.recv_timeout(std::time::Duration::from_millis(200)).map_err(|_| ERROR_TIMEOUT.0)??;
+        dono.usados.set(dono.usados.get() + 1);
+        self.ativos.insert(tid, Gancho { h: HHOOK(r as *mut _), _dono: dono });
+        nasc.insert(tid, nascimento);
+        Ok(())
+    }
+
+    fn soltar(&mut self) {
+        for (_, g) in self.ativos.drain() {
+            unsafe { let _ = UnhookWindowsHookEx(g.h); }
+        }
+        self.atual = std::rc::Weak::new();
+    }
+}
+
+fn terminou(tid: u32, nasc: u64) -> bool {
+    unsafe {
+        let th = match OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE, false, tid) {
+            Ok(th) => th,
+            // Acesso negado não prova que a thread morreu.
+            Err(e) => return e.code() == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0),
+        };
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        let fim = WaitForSingleObject(th, 0) == WAIT_OBJECT_0
+            || (nasc != 0 && GetThreadTimes(th, &mut c, &mut e, &mut k, &mut u).is_ok() && ft(&c) != nasc);
+        let _ = CloseHandle(th);
+        fim
+    }
+}
+
 /// a thread já recebeu o gancho? Só se ainda for a mesma: o número de uma thread que morreu volta em outra
 fn ja_tem(tid: u32) -> bool {
     let st = s();
-    if !st.hooks.contains_key(&tid) && !st.hooks32.contains(&tid) {
+    if !st.hooks.ativos.contains_key(&tid) && !st.hooks32.contains(&tid) {
         return false;
     }
     let n = nasc_thread(tid);
     if st.nasc.get(&tid) == Some(&n) {
         return true;
     }
-    if let Some(h) = st.hooks.remove(&tid) {
+    if let Some(g) = st.hooks.ativos.remove(&tid) {
         unsafe {
-            let _ = UnhookWindowsHookEx(h);
+            let _ = UnhookWindowsHookEx(g.h);
         }
     }
     st.hooks32.remove(&tid);
@@ -542,13 +656,12 @@ fn hook(h: HWND, tid: u32, is32: bool, onde: &str) {
         }
         // Erro 126: o Windows guarda no máximo 32 DLLs de gancho diferentes. NUNCA cair para a DLL sem cópia: um programa
         // com uma versão antiga carregada pelo mesmo caminho recebe o endereço do gancho da versão nova e trava
-        match SetWindowsHookExW(WH_GETMESSAGE, st.proc_, HINSTANCE(st.dll.0), tid) {
-            Ok(hk) => {
-                st.hooks.insert(tid, hk);
-                st.nasc.insert(tid, nasc_thread(tid));
+        match st.hooks.instalar(h, tid, st.proc_, st.dll, &mut st.nasc) {
+            Ok(()) => {
                 let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0)); // a thread processa uma mensagem e a DLL entra
             }
-            Err(e) => gancho_falhou(tid, (e.code().0 as u32) & 0xFFFF, onde, false),
+            Err(err) if err == ERROR_INVALID_WINDOW_HANDLE.0 => {}
+            Err(err) => gancho_falhou(tid, err, onde, false),
         }
     }
 }
@@ -998,7 +1111,14 @@ pub fn lista_mudou() {
         let _ = EnumWindows(Some(consider_cb), LPARAM(0));
     }
 }
+pub fn recolher_ganchos() {
+    let st = s();
+    if !st.hooks.ativos.is_empty() && st.hooks.ultima.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+        st.hooks.limpar(&mut st.nasc);
+    }
+}
 pub fn foreground(h: HWND) {
+    recolher_ganchos(); // também no WacOSTitleBars, que não tem o timer do Shell
     consider(h);
     recolher_processos(); // também no WacOSTitleBars, que não tem o timer do Shell
 }
@@ -1007,11 +1127,7 @@ pub fn manter_ao_reiniciar() {
 }
 fn soltar() {
     let st = s();
-    for (_, hk) in st.hooks.drain() {
-        unsafe {
-            let _ = UnhookWindowsHookEx(hk);
-        }
-    }
+    st.hooks.soltar();
     st.hooks32.clear();
     st.proc_ok.clear();
     st.ultima_limpeza_proc = None;
@@ -1222,5 +1338,90 @@ mod zen_tests {
         // arquivo só com o bloco do WacOS volta a vazio ao remover
         let so_bloco = aplicar_bloco_marcado("", ZEN_JS_INI, ZEN_JS_FIM, Some(ZEN_USER_JS));
         assert_eq!(aplicar_bloco_marcado(&so_bloco, ZEN_JS_INI, ZEN_JS_FIM, None), "");
+    }
+}
+
+#[cfg(test)]
+mod user_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+
+    static ENTREGAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    const TESTE: u32 = WM_APP + 18;
+
+    unsafe extern "system" fn repassar(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code >= 0 && l.0 != 0 && (*(l.0 as *const MSG)).message == TESTE {
+            ENTREGAS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        CallNextHookEx(None, code, w, l)
+    }
+
+    // Apenas janelas de mensagens do próprio teste. Nada é instalado em outros aplicativos.
+    fn com_janela(f: impl FnOnce(HWND, u32)) {
+        let (tx, rx) = mpsc::sync_channel(0);
+        let (fim, sair) = mpsc::channel::<()>();
+        let alvo = thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_OVERLAPPED, 0, 0, 0, 0, HWND_MESSAGE, None, None, None).unwrap();
+            tx.send((h.0 as isize, GetCurrentThreadId())).unwrap();
+            let _ = sair.recv();
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, h, TESTE, TESTE, PM_REMOVE);
+            DestroyWindow(h).unwrap();
+        });
+        let (h, tid) = rx.recv().unwrap();
+        f(HWND(h as *mut _), tid);
+        drop(fim);
+        alvo.join().unwrap();
+    }
+
+    #[test]
+    fn conserva_janela_viva_e_recolhe_lotes_encerrados() {
+        let mut hooks = Ganchos::default();
+        let mut nasc = HashMap::new();
+        com_janela(|h, tid| {
+            hooks.instalar(h, tid, Some(repassar), HMODULE::default(), &mut nasc).unwrap();
+            let primeiro = hooks.ativos[&tid].h;
+            let dono = hooks.atual.clone();
+            for _ in 0..TAMANHO_LOTE * 2 {
+                com_janela(|outro, t| {
+                    hooks.instalar(outro, t, Some(repassar), HMODULE::default(), &mut nasc).unwrap();
+                });
+            }
+            hooks.limpar(&mut nasc);
+            assert_eq!(nasc.len(), 1);
+            assert_eq!(hooks.ativos.len(), 1);
+            assert_eq!(hooks.ativos[&tid].h, primeiro);
+            assert_eq!(dono.strong_count(), 1);
+            assert_eq!(hooks.atual.strong_count(), 0);
+            unsafe { PostMessageW(h, TESTE, WPARAM(0), LPARAM(0)).unwrap(); }
+        });
+        assert_eq!(ENTREGAS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        hooks.limpar(&mut nasc);
+        assert!(hooks.ativos.is_empty() && nasc.is_empty());
+    }
+
+    #[test]
+    fn soltar_libera_o_dono_com_a_janela_ainda_aberta() {
+        let mut hooks = Ganchos::default();
+        let mut nasc = HashMap::new();
+        com_janela(|h, tid| {
+            hooks.instalar(h, tid, Some(repassar), HMODULE::default(), &mut nasc).unwrap();
+            let ativo = hooks.atual.clone();
+            hooks.soltar();
+            assert!(hooks.ativos.is_empty());
+            assert_eq!(ativo.strong_count(), 0);
+        });
+    }
+
+    #[test]
+    fn janela_que_ja_sumiu_nao_ocupa_o_lote() {
+        let mut hooks = Ganchos::default();
+        let mut nasc = HashMap::new();
+        let tid = unsafe { GetCurrentThreadId() };
+        let r = hooks.instalar(HWND::default(), tid, Some(repassar), HMODULE::default(), &mut nasc);
+        assert_eq!(r, Err(ERROR_INVALID_WINDOW_HANDLE.0));
+        assert!(hooks.ativos.is_empty() && nasc.is_empty());
+        assert_eq!(hooks.atual.strong_count(), 0);
     }
 }
