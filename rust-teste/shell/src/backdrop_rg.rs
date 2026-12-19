@@ -1015,6 +1015,40 @@ pub mod rg {
     }
     /// as áreas das peças e as reservadas (só para escolher o que fica capturado: a montagem do fundo continua só onde
     /// há peça à mostra, e quando a peça aparece a montagem já acha os quadros guardados)
+    // A new piece can bridge previously disjoint regions. Do not pay for
+    // a large empty bounding box just to save a draw call.
+    fn compact_regions(v: &mut Vec<RECT>) {
+        let pixels = |a: &RECT| i64::from(a.right - a.left) * i64::from(a.bottom - a.top);
+        let mut i = 0;
+        while i < v.len() {
+            let mut j = i + 1;
+            while j < v.len() {
+                if inter(&v[i], &v[j]).is_some() {
+                    let both = union(&v[i], &v[j]);
+                    if pixels(&both) <= pixels(&v[i]) + pixels(&v[j]) {
+                        v[i] = both;
+                        v.remove(j);
+                        j = i + 1;
+                        continue;
+                    }
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+    }
+
+    #[test]
+    fn capture_merges_bridges_without_inflating_sparse_shapes() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let mut v = vec![rect(0,0,10,8), rect(15,0,25,8), rect(8,0,18,8), rect(3,1,6,5)];
+        compact_regions(&mut v);
+        assert_eq!(v, vec![rect(0,0,25,8)]);
+        let mut v = vec![rect(0,0,100,2), rect(0,0,2,100)];
+        compact_regions(&mut v);
+        assert_eq!(v.len(), 2);
+    }
+
     fn areas_captura(menu: Option<&MenuFrame>) -> Vec<RECT> {
         let r_ = rg();
         let all = RECT { left: 0, top: 0, right: r_.tex_w as i32, bottom: r_.tex_h as i32 };
@@ -1024,6 +1058,7 @@ pub mod rg {
                 v.push(a);
             }
         }
+        compact_regions(&mut v);
         v
     }
     fn glass_areas(menu: Option<&MenuFrame>) -> Vec<RECT> {
@@ -1050,6 +1085,7 @@ pub mod rg {
                 None => v.push(r),
             }
         }
+        compact_regions(&mut v);
         v
     }
     /// Peça que cresce a cada quadro (o Dock ampliando, a Central/Spotlight abrindo): sair alguns px da área montada
