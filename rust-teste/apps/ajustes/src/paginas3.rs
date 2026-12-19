@@ -158,6 +158,11 @@ pub fn personalizar_dock() -> Page {
         comum::siri::chave_mascarada(mi_key.trim())
     };
     p.groups.push(g(vec![
+        popup_v(&tr_pick("Ícones do Dock (Liquid Glass)", "Dock icons (Liquid Glass)"),
+            vec![tr_pick("Seguir o sistema", "Follow system"), tr("Padrão"), tr("Escuro"), tr("Transparente"), tr("Tingido")],
+            || ["", "padrao", "escuro", "transparente", "tingido"].iter()
+                .position(|key| *key == setting("dock_estilo_icones", "")).unwrap_or(0) as i32,
+            |i| set_setting("dock_estilo_icones", ["", "padrao", "escuro", "transparente", "tingido"][i.clamp(0, 4) as usize])),
         button("Ícones próprios", "Abrir a Pasta…", || {
             let d = icones_dock_dir();
             if d.is_empty() {

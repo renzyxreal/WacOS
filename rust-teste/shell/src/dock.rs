@@ -1337,6 +1337,47 @@ fn layout() {
         }
     }
 }
+fn chosen_icon_style(glass: bool, value: String, default: impl FnOnce() -> String) -> String {
+    if glass && matches!(value.as_str(), "padrao" | "escuro" | "transparente" | "tingido") {
+        value
+    } else {
+        default()
+    }
+}
+
+fn dock_styles() -> (String, String) {
+    // Match ui::estilo_memo: do not re-read Settings for every tile in a frame.
+    static CACHE: Mutex<Option<((u64, bool, bool, bool), String, String)>> = Mutex::new(None);
+    let key = (shell::geracao(), ui::dark(), crate::liquid::on(), backdrop::vidro_gpu());
+    if let Some((_, style, id)) = CACHE.lock().unwrap().as_ref().filter(|v| v.0 == key) {
+        return (style.clone(), id.clone());
+    }
+    let style = chosen_icon_style(key.2, shell::setting("dock_estilo_icones", ""), ui::icon_style);
+    let id = if style == ui::icon_style() {
+        ui::icon_style_key()
+    } else {
+        format!("{style}/{}/{}/{}", shell::setting("destaque", "azul"), key.1, key.3)
+    };
+    *CACHE.lock().unwrap() = Some((key, style.clone(), id.clone()));
+    (style, id)
+}
+
+fn dock_icon_style() -> String {
+    dock_styles().0
+}
+
+fn dock_style_key() -> String {
+    dock_styles().1
+}
+
+#[test]
+fn dock_icon_theme_falls_back_outside_glass_and_on_unknown_values() {
+    let default = || "padrao".to_string();
+    assert_eq!(chosen_icon_style(true, "escuro".into(), default), "escuro");
+    assert_eq!(chosen_icon_style(false, "escuro".into(), default), "padrao");
+    assert_eq!(chosen_icon_style(true, "invalid".into(), default), "padrao");
+}
+
 fn reset_bmps(rt: &ID2D1RenderTarget) {
     let k = ui::chave_alvo(rt);
     if d().bmp_rt != k {
@@ -1349,9 +1390,9 @@ fn pack_bitmap(rt: &ID2D1RenderTarget, name: &str) -> Option<ID2D1Bitmap> {
     reset_bmps(rt);
     // as pastas e a Lixeira não seguem o estilo dos ícones (como no macOS 26); no Transparente escuro ficam cinza
     let keep = name.starts_with("folder") || name.starts_with("trash");
-    let gray = keep && ui::icon_style() == "transparente" && ui::dark();
-    let st = if keep { "padrao".to_string() } else { ui::icon_style() };
-    let key = format!("pack:{}:{name}", if keep { st.clone() + if gray { "/cinza" } else { "" } } else { ui::icon_style_key() });
+    let gray = keep && dock_icon_style() == "transparente" && ui::dark();
+    let st = if keep { "padrao".to_string() } else { dock_icon_style() };
+    let key = format!("pack:{}:{name}", if keep { st.clone() + if gray { "/cinza" } else { "" } } else { dock_style_key() });
     if let Some(b) = d().bmps.get(&key) {
         return b.clone();
     }
@@ -1412,7 +1453,7 @@ fn refresh_stack(px: i32) {
 }
 /// a pilha no lugar do ícone (de trás para a frente: o mais novo por cima, um pouco girado cada um)
 unsafe fn draw_stack(rt: &ID2D1RenderTarget, ir: RectF) -> bool {
-    let st = ui::icon_style();
+    let st = dock_icon_style();
     let k = ui::chave_alvo(rt);
     if d().stack_rt != k || st != d().stack_style {
         for s in d().stack.iter_mut() {
@@ -1676,7 +1717,7 @@ fn fixo_proprio(rt: &ID2D1RenderTarget, nome: &str) -> Option<ID2D1Bitmap> {
     let img = if f.is_empty() { None } else { apps::load_custom_icon(&f) };
     d().custom_icon.insert(ck, img.is_some());
     let mut img = img?;
-    let st = ui::icon_style();
+    let st = dock_icon_style();
     if st != "padrao" {
         ui::style_icon(img.w, img.h, &mut img.px, &st);
     }
@@ -1695,7 +1736,7 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
         let img = if f.is_empty() { None } else { apps::load_custom_icon(&f) };
         d().custom_icon.insert(a.id.clone(), img.is_some());
         if let Some(mut img) = img {
-            let st = ui::icon_style();
+            let st = dock_icon_style();
             if st != "padrao" {
                 ui::style_icon(img.w, img.h, &mut img.px, &st);
             }
@@ -1729,8 +1770,8 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
         }
     }
     let jail_on = tahoe() && !a.mac && !a.finder && shell::setting("dock_icones_cinza", "1") == "1";
-    let st = ui::icon_style();
-    let key = format!("{}{}{}", ui::icon_style_key(), if jail_on { "|j:" } else { ":" }, a.id);
+    let st = dock_icon_style();
+    let key = format!("{}{}{}", dock_style_key(), if jail_on { "|j:" } else { ":" }, a.id);
     if let Some(b) = d().bmps.get(&key) {
         return b.clone();
     }
@@ -2498,7 +2539,7 @@ unsafe fn draw_calendar_date(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, 
     let body = rf(iw.left + m, iw.top + m, iw.right - m, iw.bottom - m);
     // pedido de 02/12/2026: com os ícones Escuros (ou Transparentes) do macOS 26/27 o calendário branco destoava no
     // Dock. Escuro: corpo grafite e número claro, como o Calendário escuro do Mac; Transparente/Tingido: vidro claro
-    let estilo = ui::icon_style();
+    let estilo = dock_icon_style();
     let (corpo, semana, numero) = match estilo.as_str() {
         "escuro" => (col(0.11, 0.11, 0.12, 1.0), col(1.0, 0.27, 0.25, 1.0), col(0.96, 0.96, 0.97, 1.0)),
         // opaco: o ícone de vidro do pacote traz a data fixa gravada e ela aparecia por baixo (foto de 02/12/2026).
@@ -2947,7 +2988,7 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
     let l = apps::list();
     // ícones de vidro (Transparente/Tingido) com o vidro pela GPU: cada ícone ganha uma lente do shader atrás, na
     // janela de fundo do Dock (o corpo do ícone é 80 % do quadro, cantos de 22,5 %, como a grade do macOS)
-    let com_lentes = !leo && st.glass && st.foto.is_none() && backdrop::real() && backdrop::vidro_gpu() && matches!(ui::icon_style().as_str(), "transparente" | "tingido");
+    let com_lentes = !leo && st.glass && st.foto.is_none() && backdrop::real() && backdrop::vidro_gpu() && matches!(dock_icon_style().as_str(), "transparente" | "tingido");
     let bgw = rect_to_win(bg);
     st.lentes.clear();
     for i in 0..st.items.len() {
