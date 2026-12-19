@@ -1770,11 +1770,17 @@ fn mag_integral(u: f32) -> f32 {
 const HOP_MS: f64 = 620.0;
 const LAUNCH_BOUNCE_MS: f64 = 13.0 * HOP_MS;
 const ATTENTION_BOUNCE_MS: f64 = 3.0 * HOP_MS;
-fn bounce_hop(ms: f64, period: f64) -> f32 {
+#[derive(Clone, Copy, Debug)]
+enum BounceCurve {
+    Classic,
+    Liquid,
+}
+
+fn bounce_hop(ms: f64, period: f64, curve: BounceCurve) -> f32 {
     if !ms.is_finite() || ms <= 0.0 || period <= 0.0 {
         return 0.0;
     }
-    if comum::liquido::ligado() && !anim::reduce_motion() {
+    if matches!(curve, BounceCurve::Liquid) {
         // "Animações líquidas": cada pulo é o impulso de uma mola do rust-glass (BOUNCY, amortecimento 0,68): sobe
         // rápido, desacelera e pousa no fim do pulo (o primeiro zero do seno amortecido cai no fim do período)
         let u = (ms / period).rem_euclid(1.0) as f32;
@@ -1827,21 +1833,28 @@ fn attention_phase(elapsed: f64, pulo_mac: bool) -> Option<f64> {
         (0.0..ATTENTION_BOUNCE_MS).contains(&elapsed).then_some(elapsed)
     }
 }
+#[derive(Clone, Copy)]
+struct BounceOptions {
+    launch_anim: bool,
+    pulo_mac: bool,
+    curve: BounceCurve,
+}
+
 fn bounce_offset_with(
     a: &App,
     now: f64,
     tile: f32,
-    launch_anim: bool,
-    pulo_mac: bool,
+    options: BounceOptions,
     bounce_tail: &mut HashMap<String, (f64, f64, f32)>,
     nudge: &mut HashMap<String, f64>,
 ) -> f32 {
+    let BounceOptions { launch_anim, pulo_mac, curve } = options;
     if a.launched_at > 0.0 && launch_anim {
         let dt = now - a.launched_at;
         if dt < LAUNCH_BOUNCE_MS {
             let end = bounce_end_of_hop(a.launched_at, now, HOP_MS).min(a.launched_at + LAUNCH_BOUNCE_MS);
             bounce_tail.insert(a.id.clone(), (a.launched_at, end, 0.5));
-            return -bounce_hop(dt, HOP_MS) * tile * 0.5;
+            return -bounce_hop(dt, HOP_MS, curve) * tile * 0.5;
         }
     }
     if a.attention_at > 0.0 {
@@ -1851,19 +1864,19 @@ fn bounce_offset_with(
             let end = bounce_end_of_hop(origin, now, HOP_MS);
             let end = if pulo_mac { end } else { end.min(a.attention_at + ATTENTION_BOUNCE_MS) };
             bounce_tail.insert(a.id.clone(), (origin, end, 0.65));
-            return -bounce_hop(phase, HOP_MS) * tile * 0.65;
+            return -bounce_hop(phase, HOP_MS, curve) * tile * 0.65;
         }
     }
     if let Some(&(orig, end, amp)) = bounce_tail.get(&a.id) {
         if now < end {
-            return -bounce_hop(now - orig, HOP_MS) * tile * amp;
+            return -bounce_hop(now - orig, HOP_MS, curve) * tile * amp;
         }
         bounce_tail.remove(&a.id);
     }
     if let Some(&n) = nudge.get(&a.id) {
         let dt = now - n;
         if dt < HOP_MS {
-            return -bounce_hop(dt, HOP_MS) * tile * 0.45;
+            return -bounce_hop(dt, HOP_MS, curve) * tile * 0.45;
         }
         nudge.remove(&a.id);
     }
@@ -1874,7 +1887,13 @@ fn bounce_offset(a: &App) -> f32 {
     let tile = d().tile;
     let launch_anim = shell::setting("animar_abertura", "1") == "1";
     let st = d();
-    bounce_offset_with(a, now, tile, launch_anim, st.pulo_mac, &mut st.bounce_tail, &mut st.nudge)
+    let curve = if comum::liquido::ligado() && !anim::reduce_motion() {
+        BounceCurve::Liquid
+    } else {
+        BounceCurve::Classic
+    };
+    let options = BounceOptions { launch_anim, pulo_mac: st.pulo_mac, curve };
+    bounce_offset_with(a, now, tile, options, &mut st.bounce_tail, &mut st.nudge)
 }
 fn bounce_animating_at(
     apps: &[App],
@@ -5452,56 +5471,75 @@ mod dock_physics_tests {
         assert!((mag_curve_with(0.25, true) - mag_falloff(0.25)).abs() < 1e-6);
     }
 
+    const BOUNCE_CURVES: [BounceCurve; 2] = [BounceCurve::Classic, BounceCurve::Liquid];
+
     #[test]
     fn bounce_hop_never_wraps_negative_elapsed_time() {
-        assert_eq!(bounce_hop(-15.0, HOP_MS), 0.0);
-        assert_eq!(bounce_hop(0.0, HOP_MS), 0.0);
-        assert!((bounce_hop(HOP_MS * 0.5, HOP_MS) - 1.0).abs() < 1e-6);
+        for curve in BOUNCE_CURVES {
+            assert_eq!(bounce_hop(-15.0, HOP_MS, curve), 0.0);
+            assert_eq!(bounce_hop(0.0, HOP_MS, curve), 0.0);
+            assert_eq!(bounce_hop(HOP_MS, HOP_MS, curve), 0.0);
+        }
+        let midpoint = HOP_MS * 0.5;
+        assert!((bounce_hop(midpoint, HOP_MS, BounceCurve::Classic) - 1.0).abs() < 1e-6);
+        let early = bounce_hop(HOP_MS * 0.25, HOP_MS, BounceCurve::Liquid);
+        let mid = bounce_hop(midpoint, HOP_MS, BounceCurve::Liquid);
+        assert!(0.0 < mid && mid < early && early <= 1.0);
     }
 
     #[test]
     fn attention_bounce_stays_active_until_final_landing_and_lands_at_zero() {
-        let mut app = App { id: "app:chat".into(), attention_at: 1000.0, ..Default::default() };
-        let mut tail = HashMap::new();
-        let mut nudge = HashMap::new();
+        for curve in BOUNCE_CURVES {
+            let options = BounceOptions { launch_anim: true, pulo_mac: false, curve };
+            let app = App { id: "app:chat".into(), attention_at: 1000.0, ..Default::default() };
+            let mut tail = HashMap::new();
+            let mut nudge = HashMap::new();
 
-        let at_1800 = 1000.0 + 1800.0;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1800, true, false, &tail, &nudge));
-        let dy_1800 = bounce_offset_with(&app, at_1800, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_1800 < -5.0, "expected mid-hop at 1800 ms, got {dy_1800}");
+            let landed = app.attention_at + ATTENTION_BOUNCE_MS;
+            let falling = landed - 60.0;
+            let near_landing = landed - 5.0;
+            let mut previous = f32::NEG_INFINITY;
+            for now in [falling, near_landing] {
+                assert!(bounce_animating_at(std::slice::from_ref(&app), now, true, false, &tail, &nudge), "{curve:?}");
+                let offset = bounce_offset_with(&app, now, 54.0, options, &mut tail, &mut nudge);
+                assert!(previous < offset && offset < 0.0, "{curve:?}: offset {offset} at {now}");
+                previous = offset;
+            }
 
-        let at_1855 = 1000.0 + 1855.0;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1855, true, false, &tail, &nudge));
-        let _ = bounce_offset_with(&app, at_1855, 54.0, true, false, &mut tail, &mut nudge);
-
-        let at_1860 = 1000.0 + ATTENTION_BOUNCE_MS;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
-        let dy_1860 = bounce_offset_with(&app, at_1860, 54.0, true, false, &mut tail, &mut nudge);
-        assert_eq!(dy_1860, 0.0);
-        app.attention_at = 0.0;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
+            assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge), "{curve:?}");
+            assert_eq!(bounce_offset_with(&app, landed, 54.0, options, &mut tail, &mut nudge), 0.0, "{curve:?}");
+            assert!(tail.is_empty(), "{curve:?}");
+        }
     }
 
     #[test]
     fn launch_bounce_cleared_mid_hop_finishes_smoothly_to_ground() {
-        let mut app = App { id: "app:launch".into(), launched_at: 500.0, ..Default::default() };
-        let mut tail = HashMap::new();
-        let mut nudge = HashMap::new();
+        for curve in BOUNCE_CURVES {
+            let options = BounceOptions { launch_anim: true, pulo_mac: false, curve };
+            let started = 500.0;
+            let mut app = App { id: "app:launch".into(), launched_at: started, ..Default::default() };
+            let mut tail = HashMap::new();
+            let mut nudge = HashMap::new();
 
-        let peak = 500.0 + HOP_MS * 0.5;
-        let dy_peak = bounce_offset_with(&app, peak, 54.0, true, false, &mut tail, &mut nudge);
-        assert!((dy_peak + 27.0).abs() < 1e-4);
+            let midpoint = started + HOP_MS * 0.5;
+            let before = bounce_offset_with(&app, midpoint, 54.0, options, &mut tail, &mut nudge);
+            match curve {
+                BounceCurve::Classic => assert!((before + 27.0).abs() < 1e-4, "classic offset {before}"),
+                BounceCurve::Liquid => assert!((-27.0..0.0).contains(&before), "liquid offset {before}"),
+            }
 
-        app.launched_at = 0.0;
-        let falling = 500.0 + HOP_MS * 0.75;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &mut nudge));
-        let dy_fall = bounce_offset_with(&app, falling, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_fall < -10.0 && dy_fall > dy_peak);
+            app.launched_at = 0.0;
+            assert_eq!(bounce_offset_with(&app, midpoint, 54.0, options, &mut tail, &mut nudge), before, "{curve:?}");
+            let falling = started + HOP_MS * 0.75;
+            assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &nudge), "{curve:?}");
+            let offset = bounce_offset_with(&app, falling, 54.0, options, &mut tail, &mut nudge);
+            assert!(before < offset && offset < 0.0, "{curve:?}: offset {offset}");
 
-        let landed = 500.0 + HOP_MS;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge));
-        assert_eq!(bounce_offset_with(&app, landed, 54.0, true, false, &mut tail, &mut nudge), 0.0);
-        assert!(tail.is_empty());
+            let landed = started + HOP_MS;
+            assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge), "{curve:?}");
+            assert_eq!(bounce_offset_with(&app, landed, 54.0, options, &mut tail, &mut nudge), 0.0, "{curve:?}");
+            assert!(tail.is_empty(), "{curve:?}");
+        }
     }
 
     #[test]
