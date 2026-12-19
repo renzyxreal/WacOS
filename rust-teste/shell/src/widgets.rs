@@ -494,6 +494,29 @@ fn parse(j: &str) -> Option<Weather> {
 fn cache_path() -> String {
     format!("{}\\Shell\\tempo.json", std::env::var("APPDATA").unwrap_or_default())
 }
+fn needs_forecast(bar: bool, widgets: impl Iterator<Item = (Kind, bool)>) -> bool {
+    bar || widgets.into_iter().any(|(kind, on)| on && matches!(kind, Kind::Weather | Kind::Sun))
+}
+
+#[test]
+fn weather_demand_tracks_independent_consumers() {
+    assert!(!needs_forecast(false, [(Kind::Weather, false), (Kind::Moon, true)].into_iter()));
+    assert!(needs_forecast(true, std::iter::empty()));
+    assert!(needs_forecast(false, [(Kind::Sun, true)].into_iter()));
+    assert!(needs_forecast(false, [(Kind::Weather, true)].into_iter()));
+}
+
+static WEATHER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn sync_forecast(refresh: bool) {
+    let active = needs_forecast(shell::setting("barra_clima", "0") == "1",
+        s().w.iter().map(|w| (w.kind, w.on)));
+    let previous = WEATHER_ACTIVE.swap(active, Ordering::Relaxed);
+    if active && (refresh || !previous) {
+        fetch();
+    }
+}
+
 fn fetch() {
     if FETCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -2353,6 +2376,9 @@ fn encaixa(i: usize, g: &Grid, animate_: bool) {
 fn show(i: usize, on: bool) {
     let st = s();
     st.w[i].on = on;
+    if !st.last_place.is_empty() && matches!(st.w[i].kind, Kind::Weather | Kind::Sun) {
+        sync_forecast(false);
+    }
     if !on {
         st.w[i].rc = -1; // a casa fica livre
     }
@@ -2949,7 +2975,7 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_TIMER if wp.0 == 2 => {
-            fetch();
+            sync_forecast(true);
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_WEATHER_MOTION => {
@@ -2994,13 +3020,8 @@ pub fn settings_changed() {
     // a cidade do tempo mudou (Tempo > Usar como Meu Local, ou "Editar Local…" do widget): busca já
     let (_, dlat, dlon) = cidade_padrao();
     let place = format!("{},{}", shell::setting("tempoLat", &dlat), shell::setting("tempoLon", &dlon));
-    if place != st.last_place {
-        let first = st.last_place.is_empty();
-        st.last_place = place;
-        if !first {
-            fetch();
-        }
-    }
+    let city_changed = place != st.last_place;
+    st.last_place = place;
     // as cidades (app Relógio) ou o formato da hora mudaram: os relógios pintam já
     let rel = ["relogioCidades", "relogio_formato", "widget.relogio.cidade", "widget.digital.cidade", "widget.digital.formato"].map(|k| shell::setting(k, "")).join("\n");
     if rel != st.last_rel {
@@ -3020,6 +3041,7 @@ pub fn settings_changed() {
             show(i, want);
         }
     }
+    sync_forecast(city_changed);
     unsafe { sync_weather_animation(st, foreground_bounds()) };
 }
 /// widget.<id>.on quando a pessoa nunca escolheu: os do Mac ligados; os novos (relógio digital, Lua, Notas,
@@ -3109,7 +3131,6 @@ pub fn create(hi: HINSTANCE) -> bool {
         let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
     }
     settings_changed(); // guarda o lugar atual do tempo
-    fetch();
     log!("widgets: {} na mesa (tempo de {})", st.w.len(), city());
     true
 }
