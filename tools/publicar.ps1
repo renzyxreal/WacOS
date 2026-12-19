@@ -13,21 +13,39 @@
 #   (rust-teste\build-rust.ps1 -Unica -Versao build-N, mesma pasta Programs\WacOS e mesmo atualizador do C++) e o
 #   pacote leva os programas dela no lugar dos do C++ (a WacOSGancho.dll continua a do C++). Sem WacOS-Rust.zip e sem
 #   WacOSTroca: não há mais duas edições. O atualizador de quem tem o C++ baixa este zip e troca os programas no lugar.
-param([string]$Notas = '', [string]$RustDist = '', [switch]$SoRust, [string]$TagFixa = '')
+# -Channel Beta or Nightly publishes a manual preview, never the stable updater target.
+param([string]$Notas = '', [string]$RustDist = '', [switch]$SoRust, [string]$TagFixa = '',
+    [ValidateSet('Stable','Beta','Nightly')][string]$Channel = 'Stable')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
-$repo = 'renzyxx/WacOS'
+$repo = 'renzyxreal/WacOS'
 $log = Join-Path $root 'dist\publicar.log'
 function L($s) { $s | Tee-Object -FilePath $log -Append | Write-Host }
 New-Item -ItemType Directory -Force (Join-Path $root 'dist') | Out-Null
 "" | Set-Content $log
 
+function Get-WacOSReleasePlan([string]$Channel, [int]$Number, [string]$Fixed, [datetime]$Utc) {
+    $preview = $Channel -ne 'Stable'
+    if ($preview -and $Fixed) { throw '-TagFixa is only for stable releases.' }
+    $name = if ($Fixed) { $Fixed } else { "build-$Number" }
+    if ($preview) {
+        $name = '{0}-{1}-{2}' -f $Channel.ToLowerInvariant(), $Number, $Utc.ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $flags = if ($preview) { @('--prerelease', '--latest=false') } else { '--latest' }
+    [pscustomobject]@{ Tag = $name; Flags = @($flags) }
+}
+
 # o maior build-N + 1 (não a contagem: as builds 1 a 16 foram apagadas em 20/11/2026, na troca de licença)
 $n = (@(gh release list -R $repo --limit 1000 --json tagName --jq '.[].tagName' | Where-Object { $_ -match '^build-(\d+)$' } | ForEach-Object { [int]($_ -replace '^build-', '') }) + @(17) | Measure-Object -Maximum).Maximum + 1
-$tag = "build-$n"
-if ($TagFixa) { $tag = $TagFixa }  # (o PowerShell não diferencia $Tag de $tag: o nome tem de ser outro)  # correção na mesma build (ex.: build-64.1): o atualizador compara o nome inteiro
-git push -q origin main 2>&1 | Out-Null
+$plan = Get-WacOSReleasePlan $Channel $n $TagFixa ([datetime]::UtcNow)
+$tag = $plan.Tag
+$releaseFlags = $plan.Flags
+if ($Channel -eq 'Stable') {
+    git push -q origin main 2>&1 | Out-Null
+} elseif (-not $SoRust) {
+    throw 'Preview channels require -SoRust.'
+}
 $sha = (git rev-parse HEAD).Trim()
 L "versão: $tag ($sha)"
 Set-Content -Encoding utf8 (Join-Path $root 'bin\versao.txt') @($tag, $sha, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
@@ -36,7 +54,10 @@ $binPacote = ''
 $rustZip = $null
 if ($SoRust) {
     $rt = Join-Path $root '.claude\worktrees\rust-port-teste-23da8b\rust-teste'
-    if (-not (Test-Path (Join-Path $rt 'build-rust.ps1'))) { L 'ERRO: worktree do Rust não encontrado'; exit 1 }
+    if ($Channel -ne 'Stable' -or -not (Test-Path (Join-Path $rt 'build-rust.ps1'))) {
+        $rt = Join-Path $root 'rust-teste'
+    }
+    if (-not (Test-Path (Join-Path $rt 'build-rust.ps1'))) { throw 'Missing Rust build script' }
     L "edição única em Rust: compilando ($tag)..."
     # o cargo escreve o progresso na saída de erro: com 'Stop' isso derrubava a publicação no meio
     $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -66,16 +87,24 @@ if ($RustDist -and (Test-Path (Join-Path $RustDist 'WacOS-Rust.zip'))) {
 }
 
 $empArgs = @('-SemSistema', '-SemAjustes')
+if ($Channel -ne 'Stable') {
+    $previewZip = Join-Path $root "dist\WacOS-$tag.zip"
+    $empArgs += @('-Zip', $previewZip)
+}
 if ($binPacote) { $empArgs += @('-Bin', $binPacote) }
 $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'empacotar.ps1') @empArgs *>&1 | ForEach-Object { L "$_" }
 $codigoEmp = $LASTEXITCODE; $ErrorActionPreference = $eap
 if ($codigoEmp -ne 0) { L 'ERRO: o empacotar.ps1 falhou'; exit 1 }  # senão subia o zip mais recente, de outra rodada
-$zip = Get-ChildItem (Join-Path $root 'dist') -Filter 'WacOS-*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$zip = if ($Channel -ne 'Stable') {
+    Get-Item -LiteralPath $previewZip
+} else {
+    Get-ChildItem (Join-Path $root 'dist') -Filter 'WacOS-*.zip' | Where-Object { $_.Name -notmatch '^WacOS-(beta|nightly)-' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
 if (-not $zip) { L 'ERRO: o pacote não foi gerado'; exit 1 }
 
 if (-not $Notas) {
-    $antes = gh release list -R $repo --limit 1 --json tagName --jq '.[0].tagName'
+    $antes = gh release list -R $repo --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
     $Notas = if ($antes) { (git log --pretty=format:'- %s' "$antes..HEAD") -join "`n" } else { '- New version' }
 }
 $nf = Join-Path $root 'dist\notas.md'
@@ -87,5 +116,6 @@ $fonteAuthUX = Get-ChildItem @((Join-Path $env:USERPROFILE 'Documents\AuthUX'), 
 if ($fonteAuthUX) { $assets += $fonteAuthUX.FullName; L "AuthUX: código-fonte anexado ($($fonteAuthUX.Name))" }
 elseif (Test-Path (Join-Path $root 'dist\WacOS\tools\authux')) { L 'ERRO: o pacote leva o AuthUX mas falta o zip do código-fonte (GPL-3.0)'; exit 1 }
 if ($rustZip) { $assets += $rustZip.FullName }  # o WacOSTroca --instalar procura WacOS-Rust*.zip na release mais nova
-gh release create $tag @assets -R $repo --target $sha --title "WacOS $tag" --notes-file $nf --latest 2>&1 | ForEach-Object { L "$_" }
+gh release create $tag @assets -R $repo --target $sha --title "WacOS $tag" --notes-file $nf @releaseFlags 2>&1 | ForEach-Object { L "$_" }
+if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
 L "publicado: $tag ($([math]::Round($zip.Length / 1MB)) MB)"
