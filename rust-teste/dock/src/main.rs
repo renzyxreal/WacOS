@@ -2,7 +2,6 @@
 #![windows_subsystem = "windows"]
 
 mod alertas;
-#[path = "../../shell/src/anim.rs"]
 mod anim;
 mod apps;
 mod atalhos;
@@ -13,7 +12,6 @@ mod dock;
 mod espacos;
 mod foto;
 mod genio;
-#[path = "../../shell/src/icns.rs"]
 mod icns;
 mod ilha;
 mod iconpicker;
@@ -26,7 +24,6 @@ mod missioncontrol;
 mod neve;
 mod notificacoes;
 mod pilhas;
-#[path = "../../shell/src/previa.rs"]
 mod previa;
 mod principal;
 mod progresso;

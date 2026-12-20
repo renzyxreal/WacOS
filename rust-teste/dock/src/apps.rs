@@ -2,7 +2,6 @@
 //! (janelas que apareceriam na barra de tarefas) e os recentes. Abrir, ativar, ocultar, encerrar, fixar, abrir ao iniciar.
 #![allow(dead_code)]
 
-#[path = "../../shell/src/apps/dock_target.rs"]
 mod dock_target;
 
 use std::collections::{BTreeMap, HashMap};

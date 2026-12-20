@@ -8,7 +8,6 @@ fn recursos() {
     let raiz = dir.ancestors().find(|d| d.join("recursos").join("app.manifest").exists()).map(|d| d.join("recursos")).expect("pasta recursos");
     println!("cargo:rerun-if-env-changed=WACOS_RES");
     println!("cargo:rerun-if-changed={}", raiz.join("app.manifest").display());
-    println!("cargo:rerun-if-changed={}", raiz.join("comctl6.manifest").display());
     let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
     // [[bin]] e [lib] com o nome do arquivo que sai
     let mut alvos: Vec<(String, bool)> = Vec::new();
@@ -32,10 +31,7 @@ fn recursos() {
         // a DLL das janelas de 32 bits tem os recursos dela (WacOSWindow32)
         let nome_res = if *dll && x86 { format!("{nome}32") } else { nome.clone() };
         if !*dll {
-            let mut m = vec![raiz.join("app.manifest")];
-            if nome == "WacOSFinder" || nome == "MenuTeste" || nome == "WacOSControlesTeste" {
-                m.push(raiz.join("comctl6.manifest"));
-            }
+            let m = vec![raiz.join("app.manifest")];
             println!("cargo:rustc-link-arg-bin={nome}=/MANIFEST:EMBED");
             for f in m {
                 println!("cargo:rustc-link-arg-bin={nome}=/MANIFESTINPUT:{}", f.display());

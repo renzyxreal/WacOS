@@ -738,19 +738,12 @@ pub fn siri_sound(name: &str, fallback: Option<&str>) {
 }
 /// abre o Ajustes do Sistema na página
 pub fn open_settings(page: &str) {
-    let args = if page.is_empty() {
-        String::new()
-    } else if page.starts_with("ms-settings:") {
-        page.to_string()
-    } else {
-        format!("--pagina={page}")
-    };
     let _ = page;
-    let exe = exe_nosso("WacOSDockSettings.exe");
+    let exe = exe_nosso(nomes::EXE_DOCK_SETTINGS);
     if std::path::Path::new(&exe).exists() {
-        abrir_simples(&exe, &args);
+        abrir_simples(&exe, "");
     } else {
-        abrir_simples("explorer.exe", "ms-settings:");
+        log!("Ajustes do Dock: {exe} nao encontrado");
     }
 }
 /// abre o Finder com estes argumentos
