@@ -2,6 +2,7 @@ target/
 *.bmp
 
 target-unica/
+target-dock/
 
 # ferramentas de teste: o "bin/" do .gitignore da raiz (pasta de saída) pegava estes fontes por engano
 !ferramentas/src/bin/

@@ -13,4 +13,3 @@ crate-type = ["cdylib"]
 
 [dependencies]
 comum = { package = "wacos-comum", path = "../comum" }
-windows-core = "0.58"

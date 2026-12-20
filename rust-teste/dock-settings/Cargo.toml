@@ -1,0 +1,14 @@
+[package]
+name = "wacos-dock-settings"
+version = "0.1.0"
+edition = "2021"
+description = "WacOS Dock Settings: lightweight settings window for WacOS Dock"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "WacOSDockSettings"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "wacos-comum", path = "../comum" }

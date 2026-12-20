@@ -1191,13 +1191,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wacos-barra-teste"
-version = "0.1.0"
-dependencies = [
- "windows",
-]
-
-[[package]]
 name = "wacos-calculadora"
 version = "0.1.0"
 dependencies = [
@@ -1262,6 +1255,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wacos-dock"
+version = "0.1.0"
+dependencies = [
+ "wacos-comum",
+ "windows-core",
+]
+
+[[package]]
+name = "wacos-dock-settings"
+version = "0.1.0"
+dependencies = [
+ "wacos-comum",
+]
+
+[[package]]
 name = "wacos-ferramentas"
 version = "0.1.0"
 dependencies = [
@@ -1301,14 +1309,6 @@ dependencies = [
 
 [[package]]
 name = "wacos-janelas"
-version = "0.1.0"
-dependencies = [
- "wacos-comum",
- "windows-core",
-]
-
-[[package]]
-name = "wacos-kit-galeria"
 version = "0.1.0"
 dependencies = [
  "wacos-comum",
@@ -1433,13 +1433,6 @@ dependencies = [
 
 [[package]]
 name = "wacos-titulos"
-version = "0.1.0"
-dependencies = [
- "wacos-comum",
-]
-
-[[package]]
-name = "wacos-troca"
 version = "0.1.0"
 dependencies = [
  "wacos-comum",

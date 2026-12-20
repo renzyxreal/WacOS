@@ -28,14 +28,13 @@ $progs = 'WacOSShell.exe', 'WacOSFinder.exe', 'WacOSSettings.exe', 'WacOSActivit
          'DialogoMac.dll', 'DialogoMac32.dll'
 if ($SemSistema) { $progs = $progs | Where-Object { $_ -notlike 'DialogoMac*' } }
 $progs += 'versao.txt'  # a versão (o GitHub Actions grava; o atualizador compara)
-if (Test-Path "$bin\WacOSTroca.exe") { $progs += 'WacOSTroca.exe' }  # BETA-TEST: troca para a edição em Rust (vem do publicar.ps1)
 foreach ($p in $progs) {
     if (Test-Path "$bin\$p") { Copy-Item "$bin\$p" "$pkg\bin\$p" } else { Write-Host "faltando: bin\$p" }
 }
 # -Bin (Rust, build-72): o build-rust.ps1 já decide quais apps entram (o -SemSafari tira o Safari); vão todos os
 # WacOS*.exe de lá (o Photo Booth e os próximos apps sem precisar desta lista) e os papéis de parede dinâmicos (bin\papeis)
 if ($Bin) {
-    Get-ChildItem $bin -Filter 'WacOS*.exe' | Where-Object { $_.Name -notin 'WacOSSetup.exe', 'WacOSTroca.exe' -and -not (Test-Path "$pkg\bin\$($_.Name)") } |
+    Get-ChildItem $bin -Filter 'WacOS*.exe' | Where-Object { $_.Name -notin 'WacOSSetup.exe' -and -not (Test-Path "$pkg\bin\$($_.Name)") } |
         ForEach-Object { Copy-Item $_.FullName "$pkg\bin\$($_.Name)"; Write-Host "app: $($_.Name)" }
     if (Test-Path "$bin\papeis") { robocopy "$bin\papeis" "$pkg\bin\papeis" /E /NFL /NDL /NJH /NJS /NP | Out-Null }
 }

@@ -745,11 +745,24 @@ pub fn open_settings(page: &str) {
     } else {
         format!("--pagina={page}")
     };
-    abrir_simples(&exe_nosso(nomes::EXE_SETTINGS), &args);
+    let exe = exe_nosso(nomes::EXE_SETTINGS);
+    if std::path::Path::new(&exe).exists() {
+        abrir_simples(&exe, &args);
+    } else {
+        let uri = if page.starts_with("ms-settings:") { page } else { "ms-settings:" };
+        abrir_simples("explorer.exe", uri);
+    }
 }
 /// abre o Finder com estes argumentos
 pub fn abrir_finder(args: &str) {
-    abrir_simples(&exe_nosso(nomes::EXE_FINDER), args);
+    let exe = exe_nosso(nomes::EXE_FINDER);
+    if std::path::Path::new(&exe).exists() {
+        abrir_simples(&exe, args);
+    } else {
+        let a = args.trim();
+        let a = if a.starts_with("--") { "" } else { a };
+        abrir_simples("explorer.exe", a);
+    }
 }
 // ---------------------------------------------------------------------------
 // rodar na thread da interface (pela janela de mensagens): o resultado de um trabalho feito numa thread

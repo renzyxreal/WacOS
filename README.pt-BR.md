@@ -26,7 +26,25 @@ Tudo é desenvolvido em Rust nativo (Win32, Direct2D, DirectComposition). Sem El
 
 https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375
 
-**Conteúdo:** [Capturas de tela](#capturas-de-tela) · [Recursos](#recursos) · [Siri com IA](#siri-com-ia) · [Instalação](#instalação) · [É seguro?](#é-seguro) · [Roteiro](#roteiro) · [Apoie o projeto](#apoie-o-projeto) · [Compilação](#compilação) · [Licença](#licença)
+**Conteúdo:** [Dock somente e novo Ajustes do Dock](#dock-somente-e-novo-ajustes-do-dock) · [Capturas de tela](#capturas-de-tela) · [Recursos](#recursos) · [Siri com IA](#siri-com-ia) · [Instalação](#instalação) · [É seguro?](#é-seguro) · [Roteiro](#roteiro) · [Apoie o projeto](#apoie-o-projeto) · [Compilação](#compilação) · [Licença](#licença)
+
+## Dock somente e novo Ajustes do Dock
+
+O projeto também inclui uma compilação leve **somente Dock** para quem precisa apenas do Dock do WacOS. A crate
+`wacos-dock` gera o `WacOSDock.exe`, e `wacos-dock-settings` gera o `WacOSDockSettings.exe`: uma janela de ajustes
+independente em Direct2D, no estilo do Ajustes do Sistema, com seções agrupadas, interruptores, sliders, menus
+suspensos, aparência clara e escura, escala por DPI e rolagem ao redimensionar a janela.
+
+| Claro | Escuro |
+| --- | --- |
+| <img src="docs/screenshots/dock-settings-light.png" alt="Ajustes do Dock na aparência clara" width="340"> | <img src="docs/screenshots/dock-settings-dark.png" alt="Ajustes do Dock na aparência escura" width="340"> |
+
+Compile em `rust-teste/`:
+
+```powershell
+cargo build --release -p wacos-dock
+cargo build --release -p wacos-dock-settings
+```
 
 ## Capturas de tela
 
@@ -237,12 +255,21 @@ cd rust-teste && cargo build -p wacos-shell            conferir um pacote só (s
 tools\empacotar.ps1 -Bin rust-teste\dist\WacOS-Unica\bin   o pacote de instalação (dist\WacOS-<data>.zip)
 ```
 
+Para compilar apenas o Dock e o Ajustes do Dock, a partir de `rust-teste/`:
+
+```
+cargo build --release -p wacos-dock
+cargo build --release -p wacos-dock-settings
+```
+
 ## Estrutura
 
 Todo o código fica em `rust-teste/` (um workspace do Cargo):
 
 - `shell`: o shell (barra de menus, Dock, Spotlight, Central de Controle, Mission Control, Ilha Dinâmica, Liquid Glass...).
 - `apps/*`: Finder, Ajustes do Sistema (`ajustes`), Monitor de Atividade (`monitor`) e os outros apps.
+- `dock`: o Dock independente (`WacOSDock.exe`) da compilação somente Dock.
+- `dock-settings`: a janela de Ajustes do Dock (`WacOSDockSettings.exe`), desenhada com Direct2D.
 - `janelas`: barras de título do Mac nas janelas dos outros apps; `dialogo`: os painéis Abrir/Salvar e alertas do Mac.
 - `comum`: código compartilhado (nomes, idiomas em `comum/idioma`, vidro, sombras, ajustes).
 - `instalador`: scripts de instalar, atualizar e desinstalar. `tools`: ferramentas de compilação e pacote.

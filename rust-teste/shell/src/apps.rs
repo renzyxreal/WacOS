@@ -2911,7 +2911,13 @@ pub fn show_in_finder(a: &App) {
     if target.is_empty() {
         target = a.launch.clone();
     }
-    shell::abrir(Some("open"), &s().finder_exe.clone(), &format!("\"{target}\""), "", SW_SHOWNORMAL);
+    let finder = s().finder_exe.clone();
+    if std::path::Path::new(&finder).exists() {
+        shell::abrir(Some("open"), &finder, &format!("\"{target}\""), "", SW_SHOWNORMAL);
+    } else {
+        // sem o WacOSFinder.exe (sA3 o Dock): mostra o arquivo no Explorador do Windows
+        shell::abrir(Some("open"), "explorer.exe", &format!("/select,\"{target}\""), "", SW_SHOWNORMAL);
+    }
 }
 
 #[cfg(test)]

@@ -3365,9 +3365,8 @@ fn open_finder(args: &str) {
         }
         *u = (args.to_string(), agora.max(1));
     }
-    if let Some(a) = apps::list().iter().find(|a| a.finder) {
-        shell::abrir(Some("open"), &a.launch, args, "", SW_SHOWNORMAL);
-    }
+    // o Finder do WacOS abre este pedido; sem ele (sA3 o Dock), o Explorer do Windows
+    shell::abrir_finder(args);
 }
 fn mi(l: &str, id: i32) -> MItem {
     MItem::new(l, id)

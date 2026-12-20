@@ -44,6 +44,24 @@ https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375
 **New in build 72:** the System 1 theme, liquid spring animations, dynamic wallpapers, Photo Booth, Mac alerts for
 every Windows box and SF Symbols in every app. Safari is coming in a later build.
 
+## Dock-only build and new Dock Settings
+
+The tree also includes a lightweight **Dock-only** build for PCs that only need the WacOS Dock. The `wacos-dock` crate
+builds `WacOSDock.exe`, and `wacos-dock-settings` builds `WacOSDockSettings.exe`: a standalone Direct2D settings
+window in the System Settings style with grouped sections, switches, sliders, dropdown menus, light and dark
+appearance, per-monitor DPI scaling and scrolling when the window is resized.
+
+| Light | Dark |
+| --- | --- |
+| <img src="docs/screenshots/dock-settings-light.png" alt="Dock Settings in light appearance" width="340"> | <img src="docs/screenshots/dock-settings-dark.png" alt="Dock Settings in dark appearance" width="340"> |
+
+Build them from `rust-teste/`:
+
+```powershell
+cargo build --release -p wacos-dock
+cargo build --release -p wacos-dock-settings
+```
+
 ## Install
 
 1. Download `WacOS-build-<N>.zip` from the [latest release](https://github.com/renzyxreal/WacOS/releases/latest) and extract it.

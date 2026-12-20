@@ -10,7 +10,6 @@ arquivo-morto/
 dist/
 
 # empty file created by mistake, and the release notes written by the build
-função)
 notes.md
 
 # kept out of GitHub: another project (audio files) and third-party binaries kept for study

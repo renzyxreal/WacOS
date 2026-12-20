@@ -1736,8 +1736,6 @@
 { L"Digitação por voz do Windows", L"الكتابة الصوتية في Windows" },
 { L"Mostrar o Finder", L"إظهار Finder" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"عند الإيقاف، لا يظهر Finder في Dock إلا عندما تكون له نافذة مفتوحة." },
-{ L"O WacOS em Rust já pode ser testado", L"WacOS بلغة Rust جاهز للتجربة" },
-{ L"Ligue a edição do WacOS reescrita em Rust em Ajustes do Sistema > Experimental > BETA-TEST. Ela ainda está em teste e dá para voltar para esta edição a qualquer momento.", L"شغّل إصدار WacOS المعاد كتابته بلغة Rust في إعدادات النظام > تجريبي > BETA-TEST. لا يزال قيد الاختبار، ويمكنك العودة إلى هذا الإصدار في أي وقت." },
 { L"Abrir Ajustes", L"فتح الإعدادات" },
 { L"Agora não", L"ليس الآن" },
 { L"Letra da Unidade", L"حرف محرك الأقراص" },
