@@ -23,6 +23,7 @@ use crate::{liquid, log, semwin, shell};
 
 /// lendo um menu (os submenus que abrimos para ler também avisam: esses não contam)
 static LENDO: AtomicBool = AtomicBool::new(false);
+static CONVERTENDO: AtomicBool = AtomicBool::new(false);
 static INICIADO: AtomicBool = AtomicBool::new(false);
 static MEU_PID: AtomicU32 = AtomicU32::new(0);
 
@@ -192,6 +193,14 @@ fn para_ctx(v: &[ItemLido], prox: &mut i32, ids: &mut Vec<(i32, Agil, bool)>) ->
     out
 }
 unsafe fn trata(menu: &IUIAutomationElement) {
+    if CONVERTENDO.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct ConvertGuard;
+    impl Drop for ConvertGuard {
+        fn drop(&mut self) { CONVERTENDO.store(false, Ordering::Release); }
+    }
+    let _guard = ConvertGuard;
     let pid = menu.CurrentProcessId().unwrap_or(0) as u32;
     if pid == 0 || pid == MEU_PID.load(Ordering::SeqCst) {
         return;

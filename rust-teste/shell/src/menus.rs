@@ -30,6 +30,7 @@ use crate::{anim, backdrop, log, shell, ui};
 
 const MN_SELECT: u32 = 0x01E5; // MN_SELECTITEM (não documentada): destaca o item no menu nativo
 const MN_GETHMENU: u32 = 0x01E1;
+const NATIVE_MENU_QUERY_TIMEOUT_MS: u32 = 80;
 const MN_BTNDOWN: u32 = 0x01ED; // MN_BUTTONDOWN/UP (não documentadas): clique no item pela posição
 const MN_BTNUP: u32 = 0x01EF;
 const MN_OPENHIER: u32 = 0x01E3; // MN_OPENHIERARCHY (não documentada): abre o submenu do item destacado
@@ -1196,9 +1197,9 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
                 // o pai está fora da tela: o nativo vem para perto do nosso
                 let mut pr = RECT::default();
                 let _ = GetWindowRect(p.wnd, &mut pr);
-                let _ = SetWindowPos(native, HWND_TOPMOST, pr.right - 4, pr.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SetWindowPos(native, HWND_TOPMOST, pr.right - 4, pr.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             } else {
-                let _ = SetWindowPos(native, None, nr.left, nr.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(native, None, nr.left, nr.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
             show_native(native);
             return;
@@ -1242,7 +1243,7 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
             y = mi.rcWork.top + (4.0 * l.scale) as i32;
         }
         // tira o nativo da tela (continua aberto, recebendo o teclado); programa elevado: fica o nativo
-        if SetWindowPos(native, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).is_err() {
+        if SetWindowPos(native, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
             show_native(native);
             return;
         }
@@ -1338,8 +1339,7 @@ unsafe extern "system" fn on_focus(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, 
         }
     }
 }
-/// submenu grande: o Windows mostra a janela antes do aviso de "abriu" chegar e ela piscava no canto; enquanto há menu
-/// nosso aberto, todo menu nativo novo nasce invisível (alfa 0)
+/// Only hide submenus on the thread whose native menu is being mirrored.
 unsafe extern "system" fn on_create(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj != OBJID_WINDOW.0 || h.0.is_null() {
         return;
@@ -1349,11 +1349,20 @@ unsafe extern "system" fn on_create(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32,
     if String::from_utf16_lossy(&c[..n.max(0) as usize]) != "#32768" {
         return;
     }
+    let menu_thread = GetWindowThreadProcessId(h, None);
+    let active_thread = s().levels.last().map(|level| GetWindowThreadProcessId(level.native, None)).unwrap_or(0);
+    if !should_hide_created_native_menu(active_thread, menu_thread) {
+        return;
+    }
     let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     if ex & WS_EX_LAYERED.0 as isize == 0 {
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
     }
     let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+}
+
+fn should_hide_created_native_menu(active_thread: u32, menu_thread: u32) -> bool {
+    active_thread != 0 && active_thread == menu_thread
 }
 fn start_hooks() {
     let st = s();
@@ -1363,12 +1372,40 @@ fn start_hooks() {
         if t != 0 {
             let _ = PostThreadMessageW(t, WM_HOOK_ON, WPARAM(0), LPARAM(0));
         }
-        if st.create_hook.is_invalid() {
-            st.create_hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(on_create), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        }
         if st.focus_hook.is_invalid() {
             st.focus_hook = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_focus), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_stability_tests {
+    use super::*;
+    #[test]
+    fn failed_native_menu_probe_does_not_move_or_hide_popup() {
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Menu probe test"),
+                WS_POPUP, -1200, -1200, 120, 80, None, None, None, None).unwrap();
+            let mut before = RECT::default();
+            GetWindowRect(h, &mut before).unwrap();
+            let (_, menu) = query_native_menu(h);
+            let mut after = RECT::default();
+            GetWindowRect(h, &mut after).unwrap();
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let _ = DestroyWindow(h);
+            assert!(menu.is_invalid());
+            assert_eq!(ex & WS_EX_LAYERED.0 as isize, 0);
+            assert_eq!((before.left, before.top, before.right, before.bottom),
+                (after.left, after.top, after.right, after.bottom));
+        }
+    }
+
+    #[test]
+    fn create_hook_requires_an_active_shell_menu_session() {
+        assert!(!should_hide_created_native_menu(0, 12));
+        assert!(!should_hide_created_native_menu(12, 0));
+        assert!(!should_hide_created_native_menu(12, 34));
+        assert!(should_hide_created_native_menu(12, 12));
     }
 }
 fn stop_hooks() {
@@ -1378,7 +1415,7 @@ fn stop_hooks() {
         if t != 0 {
             let _ = PostThreadMessageW(t, WM_HOOK_OFF, WPARAM(0), LPARAM(0));
         }
-        for hk in [&mut st.focus_hook, &mut st.create_hook] {
+        for hk in [&mut st.focus_hook] {
             if !hk.is_invalid() {
                 let _ = UnhookWinEvent(*hk);
                 *hk = HWINEVENTHOOK::default();
@@ -1393,6 +1430,15 @@ fn stop_hooks() {
         }
     }
 }
+// A read-only probe. Moving a foreign popup before this succeeds can close its
+// menu loop or make the application's own hit testing follow stale coordinates.
+fn query_native_menu(h: HWND) -> (bool, HMENU) {
+    let mut result = 0usize;
+    let ok = unsafe { SendMessageTimeoutW(h, MN_GETHMENU, WPARAM(0), LPARAM(0),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK, NATIVE_MENU_QUERY_TIMEOUT_MS, Some(&mut result)).0 != 0 };
+    (ok, HMENU(result as *mut _))
+}
+
 unsafe extern "system" fn on_menu(_: HWINEVENTHOOK, ev: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
     let st = s();
     match ev {
@@ -1407,7 +1453,6 @@ unsafe extern "system" fn on_menu(_: HWINEVENTHOOK, ev: u32, h: HWND, _: i32, _:
             if pid == st.self_pid {
                 return;
             }
-            // tira o nativo da tela já, antes de perguntar qualquer coisa ao programa (o menu piscava no lugar dele)
             let mut nr = RECT::default();
             let _ = GetWindowRect(h, &mut nr);
             // a DLL dentro do programa já o mandou para fora da tela antes de aparecer: o lugar dele ficou guardado
@@ -1417,11 +1462,8 @@ unsafe extern "system" fn on_menu(_: HWINEVENTHOOK, ev: u32, h: HWND, _: i32, _:
                 let (ww, hh) = (nr.right - nr.left, nr.bottom - nr.top);
                 nr = RECT { left: ox, top: oy, right: ox + ww, bottom: oy + hh };
             }
-            let moved = SetWindowPos(h, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).is_ok();
-            let mut r = 0usize;
-            let ok = SendMessageTimeoutW(h, MN_GETHMENU, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 600, Some(&mut r)).0 != 0;
-            let menu = HMENU(r as *mut _);
-            let valido = ok && r != 0 && IsMenu(menu).as_bool();
+            let (ok, menu) = query_native_menu(h);
+            let valido = ok && !menu.is_invalid() && IsMenu(menu).as_bool();
             log!("menu: nativo abriu (pid {pid}, nível {}, {},{} {}x{}, {} itens{})", st.levels.len(), nr.left, nr.top, nr.right - nr.left, nr.bottom - nr.top, if valido { GetMenuItemCount(menu) } else { -1 }, if ok { "" } else { ", sem resposta" });
             if !valido {
                 // submenu que não conseguimos ler: o nativo nasceu ao lado do pai, que está fora da tela; traz para perto
@@ -1429,9 +1471,9 @@ unsafe extern "system" fn on_menu(_: HWINEVENTHOOK, ev: u32, h: HWND, _: i32, _:
                 if let Some(p) = st.levels.last() {
                     let mut pr = RECT::default();
                     let _ = GetWindowRect(p.wnd, &mut pr);
-                    let _ = SetWindowPos(h, HWND_TOPMOST, pr.right - 4, pr.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-                } else if moved {
-                    let _ = SetWindowPos(h, None, nr.left, nr.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(h, HWND_TOPMOST, pr.right - 4, pr.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                } else if !px.is_invalid() {
+                    let _ = SetWindowPos(h, None, nr.left, nr.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
                 }
                 show_native(h);
                 return;
@@ -1790,6 +1832,7 @@ pub fn start() {
         st.host = CreateWindowExW(WINDOW_EX_STYLE(0), w!("ShellMenusHost"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, hi, None).unwrap_or_default();
         HOST.store(st.host.0 as isize, Ordering::Relaxed);
         std::thread::spawn(hook_thread);
+        st.create_hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(on_create), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         st.menu_hook = SetWinEventHook(EVENT_SYSTEM_MENUSTART, EVENT_SYSTEM_MENUPOPUPEND, None, Some(on_menu), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
     log!("menus do Windows: interceptando ({})", if st.menu_hook.is_invalid() { "falhou" } else { "ok" });
@@ -1797,11 +1840,11 @@ pub fn start() {
 pub fn stop() {
     close_all(false);
     let st = s();
-    if !st.menu_hook.is_invalid() {
-        unsafe {
-            let _ = UnhookWinEvent(st.menu_hook);
+    for hk in [&mut st.menu_hook, &mut st.create_hook] {
+        if !hk.is_invalid() {
+            unsafe { let _ = UnhookWinEvent(*hk); }
+            *hk = HWINEVENTHOOK::default();
         }
-        st.menu_hook = HWINEVENTHOOK::default();
     }
 }
 /// modo foto: um menu de exemplo (Abrir, Copiar, um marcado, um desativado, um submenu) no meio da tela
