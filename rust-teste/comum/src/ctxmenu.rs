@@ -1000,6 +1000,7 @@ struct Level {
     origem: RectF,
 }
 const T_LIQ: usize = 0x4C51;
+const T_ZORDER: usize = 0x4C52;
 /// Discord (Azeil, build-66): um menu mais alto que a tela era cortado embaixo e os últimos itens ficavam fora de
 /// alcance. Agora ele rola: roda do mouse, setas do teclado e o ponteiro parado na borda de cima/de baixo
 fn rolar(l: &mut Level, d: f32) -> bool {
@@ -1643,6 +1644,7 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
         }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = UpdateWindow(hwnd);
+        SetTimer(hwnd, T_ZORDER, 120, None);
         SetTimer(hwnd, 2, 30, None); // segunda pintura de garantia
         if s.levels.len() == 1 && s.t_show != 0 {
             log(&format!("  menu na tela em {} ms ({})", GetTickCount().wrapping_sub(s.t_show), if comp { "vidro" } else { "simples" }));
@@ -1670,6 +1672,16 @@ fn free_level(l: &mut Level) {
         l.back_v = None;
         if IsWindow(l.hwnd).as_bool() {
             let _ = DestroyWindow(l.hwnd);
+        }
+    }
+}
+fn keep_popup_stack_top() {
+    let Some(s) = ses() else { return };
+    unsafe {
+        for l in &s.levels {
+            if IsWindow(l.hwnd).as_bool() && IsWindowVisible(l.hwnd).as_bool() {
+                let _ = SetWindowPos(l.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
     }
 }
@@ -2356,6 +2368,14 @@ fn fade_out() {
     }
 }
 unsafe extern "system" fn popup_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_TIMER && w_.0 == T_ZORDER {
+        if ses().is_none() {
+            let _ = KillTimer(h, T_ZORDER);
+        } else {
+            keep_popup_stack_top();
+        }
+        return LRESULT(0);
+    }
     if m == WM_TIMER && w_.0 == T_DYING {
         let _ = KillTimer(h, T_DYING);
         kill_dying(h);
