@@ -1253,6 +1253,8 @@ fn dinamico_grupos(nome_lido: &str) -> Vec<Group> {
     nome.literal_value = true;
     let mut rows = vec![nome];
     if !atual.is_empty() {
+        rows.push(popup("Ajuste do vídeo", &["Preencher", "Ajustar", "Esticar"], || match setting("papel_dinamico_ajuste", "preencher").as_str() { "ajustar" => 1, "esticar" => 2, _ => 0 }, |i| set_setting("papel_dinamico_ajuste", ["preencher", "ajustar", "esticar"][i.clamp(0, 2) as usize])));
+        rows.push(popup("Velocidade", &["0,5×", "1×", "1,5×", "2×"], || match setting("papel_dinamico_velocidade", "1").as_str() { "0.5" => 0, "1.5" => 2, "2" => 3, _ => 1 }, |i| set_setting("papel_dinamico_velocidade", ["0.5", "1", "1.5", "2"][i.clamp(0, 3) as usize])));
         rows.push(flag("Tocar o som do papel de parede", "papel_dinamico_som", "0", ""));
         rows.push(flag("Pausar quando um app cobre a mesa", "papel_dinamico_pausar_cobertura", "1", ""));
         rows.push(flag("Pausar na economia de energia", "papel_dinamico_pausar_economia", "1", ""));

@@ -506,6 +506,27 @@ pub fn central_controle() -> Page {
 }
 
 // ================= Barra de Menus (os grupos dela, embaixo dos módulos da Central de Controle)
+/// guarda a imagem do logo (logo_barra_arquivo=, o Shell desenha)
+fn escolher_logo() {
+    use comum::windows::Win32::System::Com::*;
+    use comum::windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    unsafe {
+        if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
+            let spec = [COMDLG_FILTERSPEC { pszName: comum::windows::core::w!("PNG"), pszSpec: comum::windows::core::w!("*.png") }];
+            let _ = d.SetFileTypes(&spec);
+            if d.Show(HWND::default()).is_ok() {
+                if let Ok(p) = d.GetResult().and_then(|it| it.GetDisplayName(SIGDN_FILESYSPATH)) {
+                    if let Ok(caminho) = p.to_string() {
+                        set_setting("logo_barra_arquivo", &caminho);
+                        set_setting("logo_barra", "custom");
+                    }
+                    CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+                }
+            }
+        }
+    }
+    rebuild();
+}
 fn barra_menus() -> Page {
     let mut p = Page::default();
     // issue #179 (PR #187): a barra pode sair de vez (para usar outra, como a YASB). Como na Ilha Dinâmica, o resto
@@ -574,7 +595,15 @@ fn barra_menus() -> Page {
     );
     // issue #150: o logo do Windows no lugar da maçã, no canto da barra
     let logo = with_icon(
-        popup("Logo da barra de menus", &["Maçã", "Windows"], || (setting("logo_barra", "apple") == "windows") as i32, |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" })),
+        popup("Logo da barra de menus", &["Maçã", "Windows", "Personalizado"], || match setting("logo_barra", "apple").as_str() { "windows" => 1, "custom" => 2, _ => 0 }, |i| {
+            // "Personalizado" sem imagem escolhida abre o seletor; cancelar mantém o logo de antes
+            if i == 2 && !std::path::Path::new(&setting("logo_barra_arquivo", "")).is_file() {
+                escolher_logo();
+            } else {
+                set_setting("logo_barra", ["apple", "windows", "custom"][i.clamp(0, 2) as usize]);
+                rebuild();
+            }
+        }),
         0xE80F, // o E782 não existe na Segoe MDL2 Assets do Windows 10 (o ícone saía quebrado)
         C_GRAY,
     );
@@ -613,6 +642,10 @@ fn barra_menus() -> Page {
     // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
     let uso = |rotulo: &str, chave: &'static str, icone: u16| with_icon(toggle(rotulo, is1(chave, "0"), flag_set(chave), ""), icone, C_GRAY);
     barra.extend([ocultar, imersivo, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]);
+    if setting("logo_barra", "apple") == "custom" {
+        barra.push(buttons(vec![("Escolher Imagem do Logo…", f0(escolher_logo))]));
+        barra.push(note("Use um PNG quadrado com fundo transparente."));
+    }
     p.groups.push(g(barra, "Barra de Menus", ""));
     p.groups.push(g0(vec![clock, formato, segundos, temp]));
     p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
