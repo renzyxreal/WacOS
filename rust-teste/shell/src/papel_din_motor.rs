@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use comum::windows::core::*;
+static AJUSTE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
@@ -130,6 +131,7 @@ impl Drop for Motor {
 }
 impl Motor {
     pub fn new(cfg: MotorCfg) -> Motor {
+        AJUSTE.store(match cfg.ajuste.as_str() { "ajustar" => 1, "esticar" => 2, _ => 0 }, std::sync::atomic::Ordering::Relaxed);
         let mut m = Motor {
             fonte: None,
             id: String::new(),
@@ -633,7 +635,8 @@ impl Motor {
                 return;
             }
             let Some(tex) = tex else { return };
-            let dst = RECT { left: 0, top: 0, right: sw as i32, bottom: sh as i32 };
+            let dst = destino(v.nat, sw, sh);
+            limpar(&dev, &tex);
             let preto = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
             if v.eng.TransferVideoFrame(&tex, Some(&n), &dst, Some(&preto)).is_err() {
                 return;
@@ -677,6 +680,10 @@ impl Motor {
                 let _ = eng.SetLoop(true);
                 let _ = eng.SetAutoPlay(true);
                 eng.SetSource(&BSTR::from(arq))?;
+                if self.cfg.velocidade > 0.0 {
+                    let _ = eng.SetDefaultPlaybackRate(self.cfg.velocidade);
+                    let _ = eng.SetPlaybackRate(self.cfg.velocidade);
+                }
                 eng.Play()?;
                 Ok(Video { eng, _mgr: mgr, aviso, nat: (0, 0), ultimo_pts: -1, quadros: 0, dur_ms: 33.0, pts_antes: -1, procurar: (self.pos_video > 0.5).then_some(self.pos_video), fps_desde: None, fps_logs: 0 })
             })();
@@ -766,7 +773,10 @@ impl Motor {
                 let r = self.telas[i].r;
                 let (n, (sw, sh)) = cobrir(nat.0, nat.1, (r.right - r.left) as u32, (r.bottom - r.top) as u32);
                 let Ok(tex) = sc.GetBuffer::<ID3D11Texture2D>(0) else { continue };
-                let dst = RECT { left: 0, top: 0, right: sw as i32, bottom: sh as i32 };
+                let dst = destino(nat, sw, sh);
+                if let Some(d) = self.dev.as_ref() {
+                    limpar(d, &tex);
+                }
                 let preto = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
                 if eng.TransferVideoFrame(&tex, Some(&n), &dst, Some(&preto)).is_err() {
                     continue;
@@ -830,7 +840,7 @@ impl Motor {
         let Some((px, ms)) = a.proximo() else { return };
         // passo por tempo real: atrasou (a thread dormiu, o PC engasgou), não acelera para recuperar
         let agora = Instant::now();
-        self.anim_prox = (self.anim_prox + Duration::from_millis(ms as u64)).max(agora);
+        self.anim_prox = (self.anim_prox + Duration::from_millis((ms as f64 / if self.cfg.velocidade > 0.0 { self.cfg.velocidade } else { 1.0 }) as u64)).max(agora);
         unsafe {
             if self.anim_bmp.is_none() {
                 let bp = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
@@ -850,7 +860,8 @@ impl Motor {
                 let Some(alvo) = t.alvo.clone() else { continue };
                 let (n, (sw, sh)) = cobrir(aw, ah, (t.r.right - t.r.left) as u32, (t.r.bottom - t.r.top) as u32);
                 let src = D2D_RECT_F { left: n.left * aw as f32, top: n.top * ah as f32, right: n.right * aw as f32, bottom: n.bottom * ah as f32 };
-                let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: sw as f32, bottom: sh as f32 };
+                let d = destino((aw, ah), sw, sh);
+                let dst = D2D_RECT_F { left: d.left as f32, top: d.top as f32, right: d.right as f32, bottom: d.bottom as f32 };
                 dc.SetTarget(&alvo);
                 dc.BeginDraw();
                 dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
@@ -1227,12 +1238,36 @@ impl Motor {
 /// o recorte do centro da fonte que cobre o destino (normalizado) e o tamanho da swap chain (o recorte, no máximo o
 /// tamanho do destino)
 pub fn cobrir(sw: u32, sh: u32, dw: u32, dh: u32) -> (MFVideoNormalizedRect, (u32, u32)) {
+    // ajustar/esticar: a fonte inteira numa swap chain do tamanho da tela
+    if AJUSTE.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        return (MFVideoNormalizedRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 }, (dw.max(16), dh.max(16)));
+    }
     let (sw, sh, dw, dh) = (sw.max(1) as f64, sh.max(1) as f64, dw.max(1) as f64, dh.max(1) as f64);
     let (ka, sa) = (dw / dh, sw / sh);
     let (cw, ch) = if sa > ka { (sh * ka, sh) } else { (sw, sw / ka) };
     let n = MFVideoNormalizedRect { left: ((sw - cw) / 2.0 / sw) as f32, top: ((sh - ch) / 2.0 / sh) as f32, right: (1.0 - (sw - cw) / 2.0 / sw) as f32, bottom: (1.0 - (sh - ch) / 2.0 / sh) as f32 };
     let k = (dw / cw).min(1.0);
     (n, (((cw * k).round() as u32).max(16), ((ch * k).round() as u32).max(16)))
+}
+
+/// onde o quadro cai dentro da swap chain (com "ajustar", centrado e com faixas pretas)
+fn destino(nat: (u32, u32), sw: u32, sh: u32) -> RECT {
+    if AJUSTE.load(std::sync::atomic::Ordering::Relaxed) != 1 {
+        return RECT { left: 0, top: 0, right: sw as i32, bottom: sh as i32 };
+    }
+    let k = (sw as f64 / nat.0.max(1) as f64).min(sh as f64 / nat.1.max(1) as f64);
+    let (w, h) = ((nat.0 as f64 * k).round() as i32, (nat.1 as f64 * k).round() as i32);
+    let (x, y) = ((sw as i32 - w) / 2, (sh as i32 - h) / 2);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+unsafe fn limpar(dev: &ID3D11Device, tex: &ID3D11Texture2D) {
+    let mut rtv = None;
+    if dev.CreateRenderTargetView(tex, None, Some(&mut rtv)).is_ok() {
+        if let (Some(v), Ok(ctx)) = (rtv, dev.GetImmediateContext()) {
+            ctx.ClearRenderTargetView(&v, &[0.0, 0.0, 0.0, 1.0]);
+        }
+    }
 }
 
 /// a textura (BGRA) para a CPU

@@ -1310,6 +1310,40 @@ pub fn icon_pixels(ic: HICON, px: u32) -> Vec<u8> {
 }
 // ---- desenho
 /// logo próprio (não usamos a marca da Apple): quatro quadradinhos arredondados
+type Logo = std::rc::Rc<(u32, u32, Vec<u8>)>;
+/// o PNG escolhido, lido uma vez por caminho e reduzido a no máximo 64 px (sem serrilhado na barra)
+fn logo_proprio(caminho: &str) -> Option<Logo> {
+    thread_local!(static CACHE: std::cell::RefCell<(String, Option<Logo>)> = Default::default());
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != caminho {
+            let img = crate::ui::png_pixels(std::path::Path::new(caminho)).map(|(w, h, px)| {
+                let f = (w.max(h) + 63) / 64;
+                let (nw, nh) = ((w / f).max(1), (h / f).max(1));
+                let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+                for y in 0..nh {
+                    for x in 0..nw {
+                        let mut soma = [0u32; 4];
+                        let mut n = 0;
+                        for yy in y * f..((y + 1) * f).min(h) {
+                            for xx in x * f..((x + 1) * f).min(w) {
+                                for k in 0..4 {
+                                    soma[k] += px[((yy * w + xx) * 4) as usize + k] as u32;
+                                }
+                                n += 1;
+                            }
+                        }
+                        out.extend(soma.map(|v| (v / n) as u8));
+                    }
+                }
+                std::rc::Rc::new((nw, nh, out))
+            });
+            *c = (caminho.to_string(), img);
+        }
+        c.1.clone()
+    })
+}
+
 unsafe fn draw_logo(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy: f32) {
     let (sz, g) = (5.4f32, 1.6f32);
     for i in 0..4 {
@@ -2003,7 +2037,18 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     } else {
         rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5)
     };
-    if shell::setting("logo_barra", "apple") == "windows" {
+    let proprio = if shell::setting("logo_barra", "apple") == "custom" { logo_proprio(&shell::setting("logo_barra_arquivo", "")) } else { None };
+    if let Some((w, h, px)) = proprio.as_deref() {
+        // imagem do usuário, inteira dentro de 16x16 no lugar da maçã
+        let k = 16.0 / (*w).max(*h) as f32;
+        let (lw, lh) = (*w as f32 * k, *h as f32 * k);
+        let (cx, cy) = (x + logo_w / 2.0, hh / 2.0 - 0.5);
+        let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: comum::windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT { format: comum::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: comum::windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+        let tam = comum::windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: *w, height: *h };
+        if let Ok(bmp) = rt.CreateBitmap(tam, Some(px.as_ptr() as *const _), *w * 4, &bp) {
+            rt.DrawBitmap(&bmp, Some(&rf(cx - lw / 2.0, cy - lh / 2.0, cx + lw / 2.0, cy + lh / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
+    } else if shell::setting("logo_barra", "apple") == "windows" {
         // issue #150: logo do Windows no lugar da maçã: quatro quadrados retos
         let (cx, cy, sq, gp) = (x + 17.0, hh / 2.0, 6.2f32, 1.2f32);
         for i in 0..4 {

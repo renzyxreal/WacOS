@@ -2580,7 +2580,7 @@ fn ajustes_mudaram() {
     }
     u.altura = altura;
     // logo da barra (issue #150): maçã ou o do Windows
-    let logo = shell::setting("logo_barra", "apple");
+    let logo = format!("{}|{}", shell::setting("logo_barra", "apple"), shell::setting("logo_barra_arquivo", ""));
     if u.logo != "?" && logo != u.logo {
         menubar::displays();
     }

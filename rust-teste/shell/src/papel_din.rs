@@ -236,6 +236,8 @@ pub struct MotorCfg {
     pub geracao: u32,
     pub teste: Option<RECT>,
     pub pasta: String,
+    pub ajuste: String,
+    pub velocidade: f64,
 }
 fn hex(t: &str) -> String {
     t.bytes().map(|b| format!("{b:02x}")).collect()
@@ -247,7 +249,7 @@ fn de_hex(t: &str) -> String {
 impl MotorCfg {
     fn texto(&self) -> String {
         let t = self.teste.map(|r| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom)).unwrap_or_default();
-        format!("caminho={}\nsom={}\npos={}\nshell={}\ngeracao={}\nteste={t}\npasta={}\n", self.caminho, self.som as u8, self.pos, self.shell, self.geracao, self.pasta)
+        format!("caminho={}\nsom={}\npos={}\nshell={}\ngeracao={}\nteste={t}\npasta={}\najuste={}\nvelocidade={}\n", self.caminho, self.som as u8, self.pos, self.shell, self.geracao, self.pasta, self.ajuste, self.velocidade)
     }
     fn ler(t: &str) -> MotorCfg {
         let mut c = MotorCfg::default();
@@ -266,6 +268,8 @@ impl MotorCfg {
                     }
                 }
                 "pasta" => c.pasta = v.to_string(),
+                "ajuste" => c.ajuste = v.to_string(),
+                "velocidade" => c.velocidade = v.parse().unwrap_or(1.0),
                 _ => {}
             }
         }
@@ -416,6 +420,8 @@ pub fn heic_processo(args: &[String]) -> i32 {
 // ------------------------------------------------------------------ o controle (Shell, thread da interface)
 #[derive(Clone, PartialEq, Debug, Default)]
 struct Config {
+    ajuste: String,
+    velocidade: f64,
     caminho: String,
     som: bool,
     pausar_cobertura: bool,
@@ -473,6 +479,8 @@ fn ctrl() -> &'static mut Ctrl {
 fn ler_config() -> Config {
     let num = |k: &str| shell::setting(k, "").trim().replace(',', ".").parse::<f64>().ok();
     Config {
+        ajuste: shell::setting("papel_dinamico_ajuste", "preencher"),
+        velocidade: num("papel_dinamico_velocidade").unwrap_or(1.0).clamp(0.25, 4.0),
         caminho: shell::setting("papel_dinamico", "").trim().to_string(),
         som: shell::setting("papel_dinamico_som", "0") == "1",
         pausar_cobertura: shell::setting("papel_dinamico_pausar_cobertura", "1") != "0",
@@ -504,7 +512,7 @@ fn aplicar_config(c: Config) {
         return;
     }
     let antes = st.cfg.replace(c.clone()).unwrap_or_default();
-    if antes.caminho != c.caminho {
+    if antes.caminho != c.caminho || antes.ajuste != c.ajuste || antes.velocidade != c.velocidade {
         // outro papel (ou desligado): o motor antigo sai, a mesa volta a ser opaca antes dele sumir
         GERACAO.fetch_add(1, Ordering::Relaxed);
         if MOSTRANDO.swap(false, Ordering::Relaxed) {
@@ -686,7 +694,7 @@ fn iniciar_motor() -> bool {
     let st = ctrl();
     let Some(c) = st.cfg.clone() else { return false };
     let teste = *TESTE.lock().unwrap();
-    let mc = MotorCfg { caminho: c.caminho.clone(), som: c.som, pos: st.pos, shell: unsafe { GetCurrentProcessId() }, geracao: GERACAO.load(Ordering::Relaxed), teste, pasta: PASTA.lock().unwrap().clone() };
+    let mc = MotorCfg { caminho: c.caminho.clone(), som: c.som, pos: st.pos, shell: unsafe { GetCurrentProcessId() }, geracao: GERACAO.load(Ordering::Relaxed), teste, pasta: PASTA.lock().unwrap().clone(), ajuste: c.ajuste.clone(), velocidade: c.velocidade };
     let Ok(exe) = std::env::current_exe() else { return false };
     match std::process::Command::new(exe).arg("--papel-motor").arg(format!("--cfg={}", hex(&mc.texto()))).spawn() {
         Ok(ch) => {
@@ -1020,7 +1028,7 @@ pub fn teste(caminho: &str, saida: &str) -> i32 {
         t0.elapsed().as_millis()
     };
     // dentro da tela as janelas de verdade cobrem a área de teste: a pausa por cobertura não vale
-    let base = Config { caminho: caminho.to_string(), som: false, pausar_cobertura: x0 < 0, pausar_economia: false, pausado: false, escuro: false, lat: -23.5, lon: -46.6 };
+    let base = Config { ajuste: "preencher".into(), velocidade: 1.0, caminho: caminho.to_string(), som: false, pausar_cobertura: x0 < 0, pausar_economia: false, pausado: false, escuro: false, lat: -23.5, lon: -46.6 };
     aplicar_config(base.clone());
     let Some(tipo) = ctrl().fonte.as_ref().map(|f| f.tipo) else {
         anota!("FALHA: formato não reconhecido: {caminho}");
