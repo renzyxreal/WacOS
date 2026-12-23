@@ -2133,6 +2133,8 @@ fn screenshot(kind: i32, clip: bool) {
     shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_SCREENSHOT), &args, "", SW_SHOWNORMAL);
     log!("Captura de Tela aberta agora ({args})");
 }
+mod finder_exit;
+
 /// o Finder reserva: um Finder já inicializado e escondido (abrir uma pasta aparece na hora)
 fn ensure_reserve() {
     static LAST: AtomicU32 = AtomicU32::new(0);
@@ -2150,7 +2152,8 @@ fn ensure_reserve() {
     let exe = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
     std::thread::spawn(move || {
         use std::os::windows::process::CommandExt;
-        if std::process::Command::new(&exe).arg("--reserva").creation_flags(0x0800_0000).spawn().is_ok() {
+        if let Ok(child) = std::process::Command::new(&exe).arg("--reserva").creation_flags(0x0800_0000).spawn() {
+            finder_exit::track(child);
             log!("Finder reserva preparado");
         }
     });
@@ -3306,6 +3309,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     if !CONFERINDO.swap(true, Ordering::SeqCst) {
                         let reserva = shell::setting("finder_reserva", "1") == "1";
                         std::thread::spawn(move || {
+                            finder_exit::check();
                             if reserva {
                                 ensure_reserve();
                             } else if let Ok(spare) = FindWindowW(w!("ArquivosJanela"), w!("\u{200B}ArquivosReserva")) {
