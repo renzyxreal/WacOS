@@ -242,6 +242,11 @@ pub mod rg {
         tried: bool,
         ok: bool,
         active: bool,
+        /// ligado, mas as peças ainda no fosco: espera o primeiro quadro das janelas atrás delas (pode_mostrar)
+        aquecendo: bool,
+        /// quando começou a aquecer (ms) e se a lista de janelas já foi lida desde então
+        aquece_em: f64,
+        aquece_listou: bool,
         sem_captura: bool,
         cap_ja_funcionou: bool,
         app_recusada: bool,
@@ -356,7 +361,7 @@ pub mod rg {
         let r = rg();
         let motivo = r.d3d.as_ref().and_then(|d| unsafe { d.GetDeviceRemovedReason() }.err()).map(|e| e.code().0 as u32).unwrap_or(0);
         log!("vidro real: dispositivo gráfico caído ({code:08X}, motivo {motivo:08X}); recriando");
-        let estava = r.active;
+        let (estava, aquecia) = (r.active, r.aquecendo);
         set_active(false); // fecha as capturas (os pools são do dispositivo morto) e as peças voltam ao fosco
         gpu::reiniciar();
         r.ok = false;
@@ -390,6 +395,7 @@ pub mod rg {
             e.ws_glass_cache.clear();
         }
         if estava {
+            r.aquecendo = aquecia; // ainda aquecendo: o poll chama o reload quando os quadros chegarem
             set_active(true); // init() refaz o dispositivo; as peças passam para o vidro novo
             if r.active {
                 ALL_DIRTY.store(true, Ordering::SeqCst);
@@ -1072,7 +1078,7 @@ pub mod rg {
             }
         }
         for e in st().entries.values() {
-            if !e.real || !unsafe { IsWindowVisible(e.hwnd).as_bool() } || covered_by_fullscreen(e.hwnd) {
+            if !(e.real || r_.aquecendo) || !unsafe { IsWindowVisible(e.hwnd).as_bool() } || covered_by_fullscreen(e.hwnd) {
                 continue;
             }
             let r = offset(win_rect(e.hwnd), -r_.mon.left, -r_.mon.top);
@@ -1151,7 +1157,7 @@ pub mod rg {
             }
         }
         let mut want: Vec<isize> = Vec::new();
-        let any_glass = menu.is_some() || !MANTER.lock().unwrap().is_empty() || st().entries.values().any(|e| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() });
+        let any_glass = menu.is_some() || !MANTER.lock().unwrap().is_empty() || st().entries.values().any(|e| (e.real || r.aquecendo) && unsafe { IsWindowVisible(e.hwnd).as_bool() });
         if any_glass {
             // As SEMPRE de cima ficam sempre (o Alt+Tab traz uma delas e o vidro já tem o quadro); das outras, só as que
             // aparecem atrás de alguma peça de vidro (não cobertas ali pelas janelas opacas de cima)
@@ -1756,6 +1762,22 @@ pub mod rg {
         let t0 = crate::anim::now();
         if refresh {
             refresh_windows(menu.as_deref_mut());
+            r.aquece_listou = true;
+        }
+        if r.aquecendo && r.aquece_listou {
+            let sem_quadro = r.caps.iter().filter(|c| c.m.lock().unwrap().frame.is_none()).count();
+            let ms = crate::anim::now() - r.aquece_em;
+            if aquecido(r.pending.len(), sem_quadro, ms) {
+                r.aquecendo = false;
+                CAP_DIRTY.store(true, Ordering::SeqCst); // a montagem deste poll já sai com todos os quadros
+                ALL_DIRTY.store(true, Ordering::SeqCst);
+                log!("vidro real: fundo pronto em {ms:.0} ms ({} janelas, {sem_quadro} sem quadro)", r.caps.len());
+                // agora as peças passam para o vidro real; o Dock parado refaz a margem da sombra
+                shell::na_interface(Box::new(|| {
+                    super::reload();
+                    crate::dock::paint();
+                }));
+            }
         }
         // uma peça apareceu ou cresceu para fora da área montada
         if glass_areas(menu.as_deref()).iter().any(|a| !inside(a, &r.composed)) {
@@ -1964,6 +1986,40 @@ pub mod rg {
         r.ok
     }
 
+    /// as janelas atrás das peças já têm quadro? Uma que não manda nenhum não segura o vidro além de AQUECE_MAX_MS
+    fn aquecido(pedidas: usize, sem_quadro: usize, ms: f64) -> bool {
+        const AQUECE_MAX_MS: f64 = 700.0;
+        (pedidas == 0 && sem_quadro == 0) || ms >= AQUECE_MAX_MS
+    }
+    /// as peças podem passar para o vidro real? Desligado, liga as capturas e responde não: quando os quadros chegarem,
+    /// o poll chama o reload de novo
+    pub(super) fn pode_mostrar() -> bool {
+        let r = rg();
+        if r.active {
+            return !r.aquecendo;
+        }
+        r.aquecendo = true;
+        r.aquece_em = crate::anim::now();
+        r.aquece_listou = false;
+        set_active(true);
+        if !r.active {
+            r.aquecendo = false; // sem captura ou sem dispositivo: segue como antes
+        }
+        !r.aquecendo
+    }
+    #[cfg(test)]
+    mod aquecer_tests {
+        use super::aquecido;
+
+        #[test]
+        fn espera_todas_as_janelas_mas_nao_para_sempre() {
+            assert!(!aquecido(2, 0, 10.0)); // capturas ainda abrindo
+            assert!(!aquecido(0, 1, 50.0)); // aberta, sem o primeiro quadro
+            assert!(aquecido(0, 0, 50.0));
+            assert!(aquecido(1, 1, 700.0));
+        }
+    }
+
     pub fn set_active(on: bool) {
         let r = rg();
         if on && r.sem_captura {
@@ -1976,6 +2032,7 @@ pub mod rg {
             return;
         }
         r.active = on;
+        r.aquecendo &= on;
         if on {
             *SEG_INICIO.get() = Some(crate::anim::now());
             *SEG_MS.get() = 0.0;
