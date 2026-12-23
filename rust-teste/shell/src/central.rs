@@ -3305,8 +3305,16 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
     let (tf_title, tf_sub, tf_edit) = tahoe_fmts();
     let rt = rt_of(dc);
     // uma peça de vidro: vidro (Composição; na foto, o fundo desfocado) e contorno (D2D)
+    // durante a entrada o vidro (caro) dá lugar a um fundo simples, para a grade se mover sem engasgar
+    let entrando = cs.open && cs.foto.is_none() && !anim::reduce_motion() && anim::cc_tempo(cs.open_at, anim::now()) < anim::CC_VIDRO;
     let piece = |mut r: RectF, mut rad: f32, pieces: &mut Vec<backdrop::Piece>| {
         let cs = c();
+        if entrando {
+            br.SetColor(&col(0.25, 0.25, 0.27, 0.74));
+            dc.FillRoundedRectangle(&comum::rr(r, rad, rad), &br);
+            liquid::rim(&rt, r, rad, dark, 1.0, 0.0, -1.0, -1.0);
+            return;
+        }
         if liq {
             liq_piece(r, rad, k, pieces);
             return;
@@ -3783,6 +3791,9 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
             if cs.drag_active && id == cs.drag_id {
                 let (hw, hh) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
                 r = rf(cs.drag_pt.x - hw, cs.drag_pt.y - hh, cs.drag_pt.x + hw, cs.drag_pt.y + hh);
+            }
+            if !cs.drag_active && cs.open && cs.foto.is_none() && !anim::reduce_motion() {
+                r = anim::cc_surge(r, anim::cc_tempo(cs.open_at, anim::now()));
             }
             match id {
                 "wifi" => capsule(r, HitId::WifiBtn, HitId::Wifi, sl.c.sym, sl.c.fb, "Wi‑Fi", &wifi_sub, st.radio[0] == 1, blue, pieces),
