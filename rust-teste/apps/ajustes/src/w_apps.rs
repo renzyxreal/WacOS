@@ -211,7 +211,6 @@ pub fn pagina() -> Page {
     let mut p = Page::default();
     p.groups.push(g0(vec![
         link_subpagina_v("Aplicativos Instalados", "Aplicativos Instalados", instalados, 0xE71D, C_BLUE, || lista().map(|l| l.len().to_string()).unwrap_or_default()),
-        link_subpagina("Itens de Início", "Itens de Início", crate::paginas::inicio, 0xE8FD, C_GRAY),
     ]));
     p.groups.push(g(vec![
         wc::so_windows("Aplicativos Padrão", "ms-settings:defaultapps", "O navegador, o e-mail e o app de cada tipo de arquivo"),

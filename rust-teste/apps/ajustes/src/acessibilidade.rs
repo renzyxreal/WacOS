@@ -15,7 +15,6 @@ use crate::*;
 
 const ACCESS: &str = r"Software\Microsoft\Accessibility";
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-const SCROLLBARS: &str = r"Control Panel\Accessibility";
 const FILTERS: &str = r"Software\Microsoft\ColorFiltering";
 const MAGNIFIER: &str = r"Software\Microsoft\ScreenMagnifier";
 const AUDIO: &str = r"Software\Microsoft\Multimedia\Audio\Accessibility";
@@ -238,14 +237,6 @@ fn display() -> Page {
                 1,
                 false,
                 "ImmersiveColorSet",
-            ),
-            reg_toggle(
-                "Sempre mostrar barras de rolagem",
-                SCROLLBARS,
-                "DynamicScrollbars",
-                1,
-                true,
-                "Accessibility",
             ),
             link_v(
                 "Alto contraste",

@@ -603,7 +603,6 @@ pub fn energia() -> Page {
     let mut p = Page::default();
     if let Some((pct, charging)) = sys::has_battery() {
         p.groups.push(g0(vec![value_s("Nível da Bateria", &cf!(tr("%d%%%ls"), pct, if charging { tr(" (carregando)") } else { String::new() }))]));
-        p.groups.push(g0(vec![crate::paginas2::estilo_bateria()]));
         p.groups.push(g(vec![
             nivel_bateria("Bateria fraca", "bateria_aviso1", [0, 50, 40, 30, 20, 10]),
             nivel_bateria("Segundo aviso", "bateria_aviso2", [0, 25, 20, 15, 10, 5]),

@@ -268,7 +268,6 @@ pub fn personalizar_mesa() -> Page {
     let esp = def(slider("Espaço da grade", -20.0, 80.0, || num_setting("mesa_espaco", 0.0), set_num("mesa_espaco"), "Junto", "Separado"), 0.0);
     let txt = def(slider("Tamanho do texto", 10.0, 16.0, || num_setting("mesa_texto", 12.0), set_num("mesa_texto"), "10", "16"), 12.0);
     p.groups.push(g(vec![
-        flag("Mostrar ícones na mesa", "mesa_icones", "1", ""),
         tam,
         esp,
         txt,
@@ -400,7 +399,6 @@ pub fn mesa_dock() -> Page {
         _ => 1,
     }, |i| set_setting("titulo_duplo", ["preencher", "zoom", "minimizar", "nada"][i.min(3) as usize]));
     // Discord (Mahdi): a duração do gênio/escala e de abrir, fechar e ampliar janelas (em %: 100 = normal, 200 = o dobro)
-    let velocidade = velocidade_animacoes();
     let anim = flag1("Animar aplicativos ao abrir", "animar_abertura", "1");
     let ind = flag1("Mostrar indicadores de aplicativos abertos", "indicadores", "1");
     let dl = flag1("Mostrar a pasta Downloads no Dock", "dock_downloads", "1");
@@ -425,7 +423,12 @@ pub fn mesa_dock() -> Page {
     let pers = link_subpagina("Personalizar o Dock…", "Personalizar o Dock", personalizar_dock, 0, 0);
     let mut linhas = vec![dock];
     if dock_on {
-        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_jogos, titulo_duplo, min_icon, meio_fecha, clique_oculta, travar, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, mola, pers]);
+        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_jogos, titulo_duplo, min_icon, meio_fecha, clique_oculta, travar, anim, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, mola, pers]);
+        // no Leopard e no System 1 a página Transparência e Efeitos (onde fica a velocidade) não aparece em Aparência
+        if setting("liquid_glass", "0") != "1" && (setting("leopard", "0") == "1" || setting("system1", "0") == "1") {
+            let pos = linhas.iter().position(|r| r.label == "Animar aplicativos ao abrir").map_or(linhas.len(), |i| i + 1);
+            linhas.insert(pos, velocidade_animacoes());
+        }
     }
     p.groups.push(g(linhas, "Dock", ""));
     for (dev, name) in mons.iter().skip(2) {

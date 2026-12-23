@@ -262,8 +262,7 @@ pub fn transparencia_efeitos() -> Page {
     let wtint = toggle("Permitir tingir janelas com o papel de parede", not0("tingir_janelas", "1"), flag_set("tingir_janelas"), "A barra lateral dos apps (Lembretes, Calendário, Contatos, Fotos, Música) ganha um pouco da cor do papel de parede. Vale ao abrir o app de novo.");
     p.groups.push(g(vec![red, tint, bar, bar_glass, menu_glass, wtint], "Transparência", ""));
     let genie = toggle("Efeito gênio ao minimizar", is1("genio", "1"), flag_set("genio"), "");
-    let anim = toggle("Animar aplicativos ao abrir", is1("animar_abertura", "1"), flag_set("animar_abertura"), "");
-    p.groups.push(g(vec![genie, anim], "Efeitos", ""));
+    p.groups.push(g(vec![genie], "Efeitos", ""));
     // Modo leve (src/shell/leve.cpp): PC fraco ou notebook na bateria
     let leve = popup("Modo leve", &["Automático", "Ligado", "Desligado"], || match setting("modo_leve", "auto").as_str() {
         "1" => 1,
@@ -474,7 +473,7 @@ fn with_icon(mut r: Row, icon: u16, color: u32) -> Row {
     r.icon_color = color;
     r
 }
-pub(crate) fn estilo_bateria() -> Row {
+fn estilo_bateria() -> Row {
     use comum::ajustes::{EstiloBateria, BARRA_BATERIA_ESTILO};
 
     popup(
@@ -596,8 +595,6 @@ fn barra_menus() -> Page {
         set_setting("barra_icones_todos", if i == 2 { "1" } else { "0" });
         set_setting("barra_seta", if i == 1 { "1" } else { "0" });
     }), 0xE71D, C_GRAY);
-    let mut bar_glass = with_icon(toggle("Barra de menus de vidro (Liquid Glass)", is1("barra_vidro", "0"), flag_set("barra_vidro"), "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede."), 0xE790, C_BLUE);
-    bar_glass.enabled = setting("liquid_glass", "0") == "1" && setting("reduzir_transparencia", "0") != "1" && setting("leopard", "0") != "1";
     // PR #358: os ícones mínimos embutidos (por app compatível) e o filtro cinza dos originais
     let tray_style = with_icon(popup("Estilo dos ícones da barra de menus", &["Original", "Minimal"], || if setting("barra_icone_estilo", "minimal") == "original" { 0 } else { 1 }, |i| set_setting("barra_icone_estilo", if i == 0 { "original" } else { "minimal" })), 0xE790, C_GRAY);
     let tray_gray = with_icon(toggle("Filtro em tons de cinza para ícones originais", || setting("barra_icone_cinza", "1") != "0", |v| set_setting("barra_icone_cinza", if v { "1" } else { "0" }), "Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis."), 0xE771, C_GRAY);
@@ -618,7 +615,7 @@ fn barra_menus() -> Page {
     barra.extend([ocultar, imersivo, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]);
     p.groups.push(g(barra, "Barra de Menus", ""));
     p.groups.push(g0(vec![clock, formato, segundos, temp]));
-    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
+    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
     p.groups.push(g(vec![uso("CPU", "barra_cpu", 0xE950), uso("GPU", "barra_gpu", 0xE7F4), uso("Memória", "barra_memoria", 0xE964), uso("Disco", "barra_disco", 0xEDA2), uso("Rede", "barra_rede", 0xE968)], "Uso do Sistema", "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o tempo em que o disco está ocupado, como no Gerenciador de Tarefas. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade."));
     // o tempo na barra de menus (pedido do Discord; desligado por padrão), com os dados do widget Tempo
     p.groups.push(g(vec![with_icon(toggle("Tempo", is1("barra_clima", "0"), flag_set("barra_clima"), ""), 0xE753, C_BLUE), with_icon(toggle("Ícones coloridos no painel", not0("clima_painel_cor", "1"), flag_set("clima_painel_cor"), ""), 0xE790, C_GRAY)], "Tempo na Barra de Menus", "Mostra o tempo e a temperatura de agora na barra de menus, no local do app Tempo. Clique para abrir o Tempo."));
