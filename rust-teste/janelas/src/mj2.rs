@@ -774,10 +774,16 @@ pub fn repassa_grupo(i: &mut Info, p: POINT, msg: u32) -> bool {
         let alvo = if i.cromo { i.owner } else { filha_no_ponto(i.owner, i.overlay, real) };
         let _ = ScreenToClient(alvo, &mut a);
         let lp = makelparam(a.x, a.y);
-        if msg == WM_LBUTTONDOWN {
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
             let _ = PostMessageW(alvo, WM_MOUSEMOVE, WPARAM(0), lp);
         }
-        let _ = PostMessageW(alvo, msg, WPARAM(if msg == WM_LBUTTONDOWN { 1 } else { 0 }), lp); // MK_LBUTTON
+        let mk = match msg {
+            WM_LBUTTONDOWN => 1usize,  // MK_LBUTTON
+            WM_RBUTTONDOWN => 2usize,  // MK_RBUTTON
+            WM_MBUTTONDOWN => 16usize, // MK_MBUTTON
+            _ => 0usize,
+        };
+        let _ = PostMessageW(alvo, msg, WPARAM(mk), lp);
     }
     true
 }

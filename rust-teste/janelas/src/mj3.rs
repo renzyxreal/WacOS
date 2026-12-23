@@ -233,10 +233,10 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     }
                     let saiu_do_grupo = i.sobre != 0 && alvo == 0;
                     if alvo != i.sobre {
+                        i.sobre = alvo;
                         if saiu_do_grupo {
                             sai_do_grupo(i);
                         }
-                        i.sobre = alvo;
                         if i.filho {
                             paint(i);
                         }
@@ -305,6 +305,18 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     if alvo == 1 && !i.cromo && matches!(class_name(i.owner).as_str(), "WinUIDesktopWin32WindowClass" | "ApplicationFrameWindow") {
                         alvo = 0;
                     }
+                    // Figma: no trecho deslocado das abas, se o ponto original no app for HTCAPTION (espaço vazio de arraste),
+                    // trata como barra de título (arrastar / duplo clique para maximizar) em vez de clique em aba
+                    if alvo == 1 && exe_name() == "figma.exe" {
+                        let mut sp = p;
+                        let _ = ClientToScreen(h, &mut sp);
+                        let ox = sp.x - (i.chunk_dst - i.chunk_src);
+                        let oy = sp.y;
+                        let lp = LPARAM(((ox as u16 as u32) | ((oy as u16 as u32) << 16)) as i32 as isize);
+                        if SendMessageW(i.owner, WM_NCHITTEST, WPARAM(0), lp).0 as u32 == HTCAPTION {
+                            alvo = 0;
+                        }
+                    }
                     if alvo == 2 {
                         i.press = 101; // o ˅: o clique inteiro vai quando o botão solta
                         SetCapture(h);
@@ -348,6 +360,15 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     SetCapture(h);
                 }
                 LRESULT(0)
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                if let Some(i) = inf {
+                    if alvo_movido(i, pt_l).0 == 1 {
+                        repassa_grupo(i, pt_l, m);
+                        return LRESULT(0);
+                    }
+                }
+                DefWindowProcW(h, m, w_, l)
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
@@ -456,7 +477,28 @@ pub fn place_overlay(i: &mut Info) {
             }
             return;
         }
+        if i.custom && !i.filho && !lights_right(i) && exe_name() == "figma.exe" {
+            let f = frame_rect(i.owner);
+            let sc = scale(i.owner);
+            let dst = (patch_l(i) * sc).round() as i32;
+            let dir_res = (260.0 * sc).round() as i32;
+            let cw = ((f.right - f.left) - dst - dir_res).max(0);
+            let ch = i.bar_h.max(i.bar_cor).max((37.0 * sc).round() as i32);
+            if cw > (40.0 * sc) as i32 {
+                i.chunk_src = 0;
+                i.chunk_dst = dst;
+                i.chunk_top = 0;
+                i.chunk_w = cw;
+                i.chunk_h = ch;
+            } else {
+                i.chunk_w = 0;
+            }
+        }
         paint(i); // UpdateLayeredWindow já posiciona e redimensiona
+        if i.custom && !i.filho {
+            minis(i);
+            keep_above(i);
+        }
         if !visible(i.overlay) {
             let _ = ShowWindow(i.overlay, SW_SHOWNOACTIVATE);
             keep_above(i);

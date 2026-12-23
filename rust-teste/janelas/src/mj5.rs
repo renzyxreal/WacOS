@@ -142,6 +142,12 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             // "Pular quando chega uma notificação" desligado: o pisca do Windows não acende e apaga os botões da janela
             i.pisca_ate = tick().wrapping_add(3000);
         }
+        // Figma (miniatura DWM das abas na faixa popup): enquanto o mouse está sobre as abas deslocadas (i.sobre == 1),
+        // o TrackMouseEvent do Chromium dispara WM_MOUSELEAVE imediato porque o cursor real está na faixa popup, fazendo
+        // o ícone "×" da aba piscar. Engolimos esse leave sintético até o mouse realmente sair da faixa (i.sobre == 0).
+        if (m == WM_MOUSELEAVE_ || m == 0x02A2) && i.custom && !i.filho && i.sobre == 1 && exe_name() == "figma.exe" {
+            return LRESULT(0);
+        }
         // barra própria: o mouse em cima dos botões do Windows escondidos (fora da faixa, numa linha que sobrou) nem chega
         // ao app. O Chrome acendia o Fechar por baixo (o risco vermelho no canto) e um clique ali podia fechá-lo: o
         // Windows trata como barra de título (arrastar, duplo clique amplia, botão direito abre o menu da janela)
@@ -335,7 +341,7 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 apply_region(i);
                 place_overlay(i);
                 update_shadow(i);
-                if wp.flags.0 & SWP_NOZORDER.0 == 0 {
+                if wp.flags.0 & SWP_NOZORDER.0 == 0 || (i.custom && !i.filho) {
                     keep_above(i);
                 }
                 r
@@ -850,8 +856,8 @@ pub fn attach(h: HWND, mode: i32) {
                 refaz_barra(h); // Chrome medido: as abas começam depois dos botões do Mac
             }
         }
-        // Discord novo: o GPUI desenha por DirectComposition por cima das filhas; a faixa vai solta por cima da janela
-        if i.custom && !phoenix && dc_iniciar() {
+        // Discord novo (GPUI) e Figma (miniatura DWM ao vivo da barra de abas): a faixa vai solta por cima da janela
+        if i.custom && !phoenix && exe_name() != "figma.exe" && dc_iniciar() {
             // filha sem a superfície comum (desenha por DirectComposition), como a do próprio Chromium
             i.overlay = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE, w!("MacJanelaBarra"), w!(""), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, h, None, g_mod(), None).unwrap_or_default();
             i.filho = !i.overlay.0.is_null();

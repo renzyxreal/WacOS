@@ -1137,7 +1137,8 @@ pub fn patch_left(i: &Info) -> f32 {
         return w_; // uma cópia da medição anterior não pode cobrir o Voltar
     }
     if i.chunk_w != 0 {
-        w_ = w_.max((i.chunk_dst + i.chunk_w) as f32 / sc + 4.0);
+        let extra = if exe_name() == "figma.exe" { 0.0 } else { 4.0 };
+        w_ = w_.max((i.chunk_dst + i.chunk_w) as f32 / sc + extra);
     }
     if i.seta_w != 0 {
         w_ = w_.max((i.seta_x + i.seta_w) as f32 / sc + 1.0); // o ˅ de verdade, escondido
