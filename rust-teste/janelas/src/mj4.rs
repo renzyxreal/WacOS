@@ -263,25 +263,58 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     } else {
         // os três botões do app: os três grupos de colunas com desenho mais à direita (×, □ e —), com o mesmo passo; a
         // faixa vai até meio passo antes do centro do "—"
-        let mut gr: Vec<(i32, i32)> = Vec::new(); // [começo, fim] de cada grupo, da direita para a esquerda
-        let (mut ink, mut end) = (false, 0);
         let lim = x0.max(x1 - (240.0 * sc) as i32);
         // só nos 30 pt de cima: com a barra medida alta demais entrava o traço que separa a barra do conteúdo
         let yg = yb.min(y0 + (30.0 * sc) as i32);
-        let mut x = x1 - 2;
-        while x >= lim {
-            let any = (ya..yg).any(|y| dist3(at(x, y), bg) > 40);
-            if any && !ink {
-                ink = true;
-                end = x;
-            } else if !any && ink {
-                ink = false;
-                gr.push((x + 1, end));
-                if gr.len() == 4 {
-                    break;
+        let scan_dir = |bg_ref: u32| -> Vec<(i32, i32)> {
+            let mut out: Vec<(i32, i32)> = Vec::new(); // [começo, fim] de cada grupo, da direita para a esquerda
+            let (mut ink, mut end) = (false, 0);
+            let mut x = x1 - 2;
+            while x >= lim {
+                let any = (ya..yg).any(|y| dist3(at(x, y), bg_ref) > 40);
+                if any && !ink {
+                    ink = true;
+                    end = x;
+                } else if !any && ink {
+                    ink = false;
+                    out.push((x + 1, end));
+                    if out.len() == 4 {
+                        break;
+                    }
+                }
+                x -= 1;
+            }
+            out
+        };
+        let mut bg_dir = bg;
+        let mut gr = scan_dir(bg_dir);
+        // apps com titleBarOverlay de outra cor que o resto da barra (ex.: Orca com barra #151515/#0B0B0B e
+        // overlay dos botões #2A2A2A): o fundo global faz toda a ponta direita parecer tinta e gr vem vazio.
+        // Medir contra o fundo local dos 150 pt da direita encontra os três botões limpos.
+        if gr.len() < 3 {
+            let rx0 = x0.max(x1 - (150.0 * sc) as i32);
+            let mut vr: Vec<u32> = Vec::new();
+            let mut y = ya;
+            while y < yg {
+                let mut x = rx0;
+                while x < x1 - 1 {
+                    let c = at(x, y);
+                    if c != 0 {
+                        vr.push(c);
+                    }
+                    x += 2;
+                }
+                y += 2;
+            }
+            if let Some(local_r) = mais_comum(&vr) {
+                if dist3(local_r, bg) > 20 {
+                    let gr2 = scan_dir(local_r);
+                    if gr2.len() >= 3 {
+                        bg_dir = local_r;
+                        gr = gr2;
+                    }
                 }
             }
-            x -= 1;
         }
         if gr.len() >= 3 {
             let c = |k: usize| (gr[k].0 + gr[k].1) as f32 / 2.0;
@@ -297,7 +330,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 let (mut ymin, mut ymax) = (i32::MAX, -1);
                 for xx in gr[2].0..=gr[0].1 {
                     for y in ya..yg {
-                        if dist3(at(xx, y), bg) > 40 {
+                        if dist3(at(xx, y), bg_dir) > 40 {
                             ymin = ymin.min(y);
                             ymax = ymax.max(y);
                         }
@@ -311,7 +344,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                     // vermelha embaixo da faixa (07/12/2026). Desce na coluna do × enquanto é a cor da barra, até 3 pt
                     let xc = c0.round() as i32;
                     let ate = want + (3.0 * sc).round() as i32;
-                    while want < ate && y0 + want < hh && at(xc, y0 + want) == bg {
+                    while want < ate && y0 + want < hh && at(xc, y0 + want) == bg_dir {
                         want += 1;
                     }
                     let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
@@ -344,6 +377,11 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             if cr.right > cr.left && cr.left > f.left {
                 pr = (f.right - cr.left) as f32 / sc + 2.0;
             }
+        }
+        // Fallback pelo hit-test real do app (Electron titleBarOverlay / apps que esmaecem os botões ou têm outra cor
+        // sob os botões da direita): evita recusa (motivo 1) intermitente quando a largura já é conhecida pelo WM_NCHITTEST
+        if pr <= 0.0 && i.botoes_w > 0 {
+            pr = i.botoes_w as f32 / sc + 2.0;
         }
         if pr > 0.0 && (pr - i.patch_r).abs() >= 1.0 {
             i.patch_r = pr;
@@ -450,10 +488,39 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
         }
     } else if !i.sem_botoes_dir && !semaforos_direita() {
+        // apps com barra lateral de outra cor à esquerda (ex.: Orca com sidebar #0B0B0B e topo principal #2A2A2A):
+        // se uma única cor diferente do bg global domina >=55% dos 160 pt da esquerda, usa ela como fundo local ali
+        let bg_esq = {
+            let lx1 = x1.min(x0 + (160.0 * sc) as i32);
+            let mut vl: Vec<u32> = Vec::new();
+            let mut y = ya;
+            while y < yb {
+                let mut x = x0 + 2;
+                while x < lx1 {
+                    let c = at(x, y);
+                    if c != 0 {
+                        vl.push(c);
+                    }
+                    x += 2;
+                }
+                y += 2;
+            }
+            if let Some(c) = mais_comum(&vl) {
+                let n_dom = vl.iter().filter(|&&v| dist3(v, c) <= 12).count();
+                if dist3(c, bg) > 40 && !vl.is_empty() && n_dom * 100 >= vl.len() * 55 {
+                    c
+                } else {
+                    bg
+                }
+            } else {
+                bg
+            }
+        };
         // só numa faixa de ±10 pt em volta do centro dos botões
         let cy = y0 + (lights_y(i, bh as f32 / sc) * sc) as i32;
         let (ba, bb) = (ya.max(cy - (10.0 * sc) as i32), yb.min(cy + (10.0 * sc) as i32));
-        let ink = |x: i32| (ba..bb).any(|y| dist3(at(x, y), bg) > 40);
+        let ink_r = |x: i32| (ba..bb).any(|y| dist3(at(x, y), bg) > 40);
+        let ink = |x: i32| (ba..bb).any(|y| dist3(at(x, y), bg_esq) > 40);
         let lights = (patch_l(i) * sc) as i32;
         let s0 = (x0 + 1..x1.min(x0 + lights)).find(|&x| ink(x)).unwrap_or(-1);
         // WinUI 3/UWP: a altura da barra às vezes é medida com 30 px em vez dos 48 dos botões do WinUI; o ícone e o título
@@ -535,7 +602,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
             // a altura de verdade do grupo dentro da barra; e ele tem de acabar dentro da barra (o sino do TeamSpeak)
-            let (gt, gb) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg) > 40, s0, e0, ya, yb.min(hh - 1), sc);
+            let (gt, gb) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg_esq) > 40, s0, e0, ya, yb.min(hh - 1), sc);
             // fora do Chromium, uma aba ligada ao conteúdo (Windows Terminal: a aba ativa tem a cor do terminal e desce
             // até ele) atravessa a barra e também anda: a cópia vai até o pé da barra, onde encosta no conteúdo da mesma
             // cor. Antes ela ficava parada e os botões do Mac cobriam o começo do título ("NDOWS\system32\cmd.", 07/12)
@@ -547,7 +614,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 if baixo < hh {
                     let linha = |yy: i32| -> Vec<u32> { (s0..=e0).map(|x| at(x, yy)).collect() };
                     if let (Some(tc), Some(cc)) = (mais_comum(&linha(yb - 1)), mais_comum(&linha(baixo))) {
-                        aba = perto(tc, cc) && dist3(tc, bg) > 40;
+                        aba = perto(tc, cc) && dist3(tc, bg_esq) > 40;
                     }
                 }
             }
@@ -577,13 +644,13 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         let (mut cheias, bloco) = (0, ((4.0 * sc) as i32).max(3));
         // só até o fim do desenho da barra (o primeiro vão de linhas vazias): o que começa depois, embaixo, já é o
         // conteúdo do app (o ícone da página inicial do Discord)
-        let (_, fim_l) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg) > 40, x0 + 2, (pl - 1).max(x0 + 2), ya, yb.min(hh - 1), sc);
+        let (_, fim_l) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg_esq) > 40, x0 + 2, (pl - 1).max(x0 + 2), ya, yb.min(hh - 1), sc);
         let yb_s = if fim_l >= 0 { yb.min(fim_l + 1) } else { yb };
         let mut y = ya;
         while y < yb_s && !sobra && sw > 0 {
             let (mut n, mut fora) = (0, 0);
             for x in x0 + 2..pl {
-                if dist3(at(x, y), bg) > 40 {
+                if dist3(at(x, y), bg_esq) > 40 {
                     n += 1;
                     let fora_do_grupo = i.chunk_w == 0 || x < x0 + i.chunk_src || x >= x0 + i.chunk_src + i.chunk_w || y < y0 + i.chunk_top || y >= y0 + i.chunk_top + i.chunk_h;
                     if fora_do_grupo {
@@ -605,7 +672,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 let mut x = x0;
                 while x < x1 {
                     tot += 1;
-                    if dist3(at(x, y), bg) > 40 {
+                    if dist3(at(x, y), bg_esq) > 40 {
                         tinta += 1;
                     }
                     x += 4;
@@ -627,7 +694,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             let mut e1 = -1;
             let mut x = pr0 - 1;
             while x > (x0 + lights).max(pr0 - (80.0 * sc) as i32) {
-                if ink(x) {
+                if ink_r(x) {
                     e1 = x;
                     break;
                 }
@@ -637,7 +704,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 let (mut s1, mut gap) = (e1, 0);
                 let mut x = e1;
                 while x > x0 + lights + (40.0 * sc) as i32 {
-                    if ink(x) {
+                    if ink_r(x) {
                         s1 = x;
                         gap = 0;
                     } else {

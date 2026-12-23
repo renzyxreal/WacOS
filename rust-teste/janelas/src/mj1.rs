@@ -238,6 +238,8 @@ pub struct Info {
     pub sobre_x: i32,
     /// altura (px) dos botões do Windows que o app desenha embaixo da faixa, pelo hit-test dele (HTCLOSE); 0 = não medida
     pub botoes_h: i32,
+    /// largura (px) dos três botões do Windows (— □ ×) pelo hit-test do próprio app (HTMIN/HTMAX/HTCLOSE); 0 = não medida
+    pub botoes_w: i32,
     /// Zen Browser sem botões nativos do Windows à direita (zen.view.experimental-no-window-controls / userChrome):
     /// não pinta a faixa da direita por cima da página web e não recusa por falta dos botões da direita
     pub sem_botoes_dir: bool,
@@ -408,6 +410,7 @@ impl Info {
             n_geo: 0,
             sobre_x: 0,
             botoes_h: 0,
+            botoes_w: 0,
             sem_botoes_dir: false,
             oculto_compact: false,
             n_cor: 0,
@@ -2753,10 +2756,38 @@ pub fn medir_botoes(i: &mut Info) {
         }
         y += 1;
     }
+    let mut bw = 0;
+    if fim > 0 {
+        let ym = f.top + (fim / 2).max(4);
+        let xmin = f.left.max(f.right - (240.0 * sc) as i32);
+        let mut x = f.right - 2;
+        let (mut saw_c, mut saw_m, mut miss, mut left_e) = (false, false, 0, f.right);
+        while x >= xmin {
+            let l = LPARAM(((x as u16 as u32) | ((ym as u16 as u32) << 16)) as i32 as isize);
+            let ht = unsafe { SendMessageW(i.owner, WM_NCHITTEST, WPARAM(0), l) }.0 as u32;
+            if matches!(ht, HTCLOSE | HTMAXBUTTON | HTMINBUTTON) {
+                saw_c |= ht == HTCLOSE;
+                saw_m |= ht == HTMINBUTTON || ht == HTMAXBUTTON;
+                left_e = x;
+                miss = 0;
+            } else if saw_c || saw_m {
+                miss += 2;
+                if miss > (6.0 * sc) as i32 {
+                    break;
+                }
+            }
+            x -= 2;
+        }
+        let cand = f.right - left_e;
+        if saw_c && saw_m && cand >= (60.0 * sc) as i32 && cand <= (220.0 * sc) as i32 {
+            bw = cand;
+        }
+    }
     MEDINDO_BOTOES.store(false, std::sync::atomic::Ordering::SeqCst);
     let sem_dir = fim == 0 && exe_name() == "zen.exe";
-    if fim != i.botoes_h || sem_dir != i.sem_botoes_dir {
+    if fim != i.botoes_h || bw != i.botoes_w || sem_dir != i.sem_botoes_dir {
         i.botoes_h = fim;
+        i.botoes_w = bw;
         i.sem_botoes_dir = sem_dir;
         if sem_dir {
             i.patch_r = 0.0;
