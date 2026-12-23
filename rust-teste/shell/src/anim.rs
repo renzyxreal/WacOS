@@ -243,13 +243,13 @@ fn liq_painel() -> bool {
     // as molas valem em todos os temas (Sequoia, Leopard...); o System 1 já tem o reduce_motion
     comum::liquido::ligado() && !reduce_motion()
 }
-const LIQ_ORIGEM: f32 = 0.60;
+const LIQ_ORIGEM: f32 = 0.10;
 fn liq_in(ms: f64) -> Panel {
     static FIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    let fim = *FIM.get_or_init(|| spring_duration_cru(0.32, 0.90).max(spring_duration_cru(0.24, 1.0)));
+    let fim = *FIM.get_or_init(|| spring_duration_cru(0.40, 0.72).max(spring_duration_cru(0.30, 1.0)));
     let t = (ms / 1000.0) as f32 * rapidez();
-    let tam = spring_cru(t, 0.32, 0.90);
-    let pres = spring_cru(t, 0.24, 1.0);
+    let tam = spring_cru(t, 0.40, 0.72);
+    let pres = spring_cru(t, 0.30, 1.0);
     Panel { fade: comum::liquido::popup_presence(pres), scale: LIQ_ORIGEM + (1.0 - LIQ_ORIGEM) * tam, done: t >= fim }
 }
 fn liq_out(ms: f64) -> Panel {
@@ -300,11 +300,6 @@ pub fn painel(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Pane
 }
 /// o mesmo com as curvas da Central do Tahoe
 pub fn painel_cc(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Panel {
-    if aberto && !reduce_motion() {
-        // como no iOS: o painel não cresce; só aparece, e cada módulo assenta sozinho (cc_surge)
-        let ms = cc_tempo(aberto_em, agora);
-        return Panel { fade: ease_out(((ms / 200.0) as f32).min(1.0)), scale: 1.0, done: ms >= CC_FIM };
-    }
     if liq_painel() {
         return painel(aberto, aberto_em, fechado_em, agora);
     }
@@ -540,39 +535,4 @@ mod anim_tests {
         assert!(!workspace_anims_enabled("1", true));
         assert!(!workspace_anims_enabled("0", true));
     }
-}
-
-/// até quando o vidro fica trocado por um fundo simples (mais leve), e quando a entrada acaba de vez (ms)
-pub const CC_VIDRO: f64 = 560.0;
-const CC_FIM: f64 = 620.0;
-
-/// relógio da entrada da Central: começa no primeiro quadro desenhado e nunca anda mais de 34 ms de uma vez,
-/// para um quadro demorado não fazer os módulos pularem
-pub fn cc_tempo(aberto_em: f64, agora: f64) -> f64 {
-    thread_local!(static T: std::cell::Cell<(f64, f64, f64)> = const { std::cell::Cell::new((-1.0, 0.0, 0.0)) });
-    T.with(|t| {
-        let (dono, antes, mut ms) = t.get();
-        if dono != aberto_em {
-            ms = 0.0;
-        } else {
-            ms += (agora - antes).clamp(0.0, 34.0) * rapidez() as f64;
-        }
-        t.set((aberto_em, agora, ms));
-        ms
-    })
-}
-
-/// a grade entra esticada e se recolhe como um elástico: quem está mais embaixo começa mais longe e chega depois;
-/// cada módulo vem mais alto e um pouco mais estreito, e passa de leve do ponto antes de assentar
-pub fn cc_surge(r: comum::windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, ms: f64) -> comum::windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
-    if ms >= CC_VIDRO {
-        return r;
-    }
-    let atraso = (r.top * 0.22).clamp(0.0, 90.0);
-    let t = ((ms as f32 - atraso) / 1000.0).max(0.0);
-    let falta = 1.0 - spring_cru(t, 0.34, 0.74);
-    let dy = (r.top + 40.0) * 0.16 * falta;
-    let gx = -(r.right - r.left) * 0.04 * falta;
-    let gy = (r.bottom - r.top) * 0.09 * falta;
-    comum::windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F { left: r.left - gx, top: r.top - gy + dy, right: r.right + gx, bottom: r.bottom + gy + dy }
 }
