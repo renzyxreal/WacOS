@@ -1991,13 +1991,18 @@ pub fn render() {
     let bar = cur();
     bs().s.hwnd = bar;
     let (rw, rh, sc) = bar_size(bar);
+    bs().s.software = true; // desenho na CPU: o EndDraw não espera a GPU (ui::Surface::software)
+    let t = crate::anim::now();
     let Some(rt) = ui::begin(&mut bs().s, rw as i32, rh as i32, sc) else { return };
     unsafe {
         let aa = rt.GetTextAntialiasMode();
         render_on(&rt, bar, rw / sc, rh / sc, sc);
         rt.SetTextAntialiasMode(aa); // o System 1 desenha o texto sem suavização
     }
+    crate::anim::lento("barra: render: desenho", t);
+    let t = crate::anim::now();
     ui::end(&mut bs().s, false, POINT::default());
+    crate::anim::lento("barra: render: EndDraw e cópia", t);
 }
 unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32) {
     let (ww, hh) = (wd, hd);

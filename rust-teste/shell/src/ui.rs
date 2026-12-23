@@ -226,6 +226,11 @@ pub struct Surface {
     pub scale: f32,
     /// modo foto: onde a janela estaria (px de tela)
     pub foto_pos: (f32, f32),
+    /// desenhar na CPU (D2D1_RENDER_TARGET_TYPE_SOFTWARE). O alvo de DC padrão desenha na GPU e, no EndDraw, lê o
+    /// resultado de volta para o DIB esperando a GPU terminar tudo o que está na fila (vidro real, jogo): numa
+    /// superfície redesenhada na thread da interface (a barra de menus) isso travava 40-100 ms e todas as animações
+    /// do Shell pulavam quadros. Uma faixa fina com texto e ícones sai rápido na CPU e nunca espera a GPU
+    pub software: bool,
 }
 pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderTarget> {
     let (w, h) = (w.max(1), h.max(1));
@@ -252,7 +257,13 @@ pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderT
             s.h = h;
         }
         if s.rt.is_none() {
-            let props = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: if s.software { D2D1_RENDER_TARGET_TYPE_SOFTWARE } else { D2D1_RENDER_TARGET_TYPE_DEFAULT },
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
             let rt = d2d().CreateDCRenderTarget(&props).ok()?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             s.rt = Some(rt);
