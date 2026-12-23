@@ -997,6 +997,59 @@ pub fn fade(h: HWND, opacity: f32, scale: f32, cx: f32, cy: f32) {
     let _ = e.root.SetCenterPoint(Vector3 { X: cx, Y: cy, Z: 0.0 });
     let _ = e.root.SetScale(Vector3 { X: scale, Y: scale, Z: 1.0 });
 }
+/// As peças escaladas em volta de (cx, cy) px, para o vidro real acompanhar uma mola de escala. Antes o painel inteiro
+/// (vidro incluso) era escalado pela Composição: o vidro desenhado uma vez no tamanho final só era esticado, e a
+/// refração ficava parada, sem mostrar o que estava de verdade atrás de cada peça durante a mola. Com as peças
+/// escaladas aqui (e o `fade` em escala 1), cada quadro lê a tela no lugar onde a peça está agora.
+/// `k`: px por DIP (as camadas do rust-glass ficam em DIPs da janela).
+pub fn escalar_pecas(pieces: &mut [Piece], s: f32, cx: f32, cy: f32, k: f32) {
+    if (s - 1.0).abs() < 1e-4 {
+        return;
+    }
+    let k = if k > 0.0 { k } else { 1.0 };
+    let (dx, dy) = (cx / k, cy / k);
+    let px = |x: f32| cx + (x - cx) * s;
+    let py = |y: f32| cy + (y - cy) * s;
+    let rp = |r: RectF| rf(px(r.left), py(r.top), px(r.right), py(r.bottom));
+    let rd = |r: RectF| rf(dx + (r.left - dx) * s, dy + (r.top - dy) * s, dx + (r.right - dx) * s, dy + (r.bottom - dy) * s);
+    let vidro = |v: &mut comum::liquido::Vidro| {
+        use comum::liquido::Corner;
+        for f in v.formas.iter_mut().take(v.n) {
+            f.rect = rd(f.rect);
+            f.corner = match f.corner {
+                Corner::Radius(r) => Corner::Radius(r * s),
+                Corner::Circular(r) => Corner::Circular(r * s),
+                Corner::Stretched { base, power } => Corner::Stretched { base: comum::liquido::V2 { x: base.x * s, y: base.y * s }, power },
+                c => c,
+            };
+        }
+        v.clip = v.clip.map(rd);
+        if let Some((p, r)) = v.glow {
+            v.glow = Some((comum::liquido::V2 { x: dx + (p.x - dx) * s, y: dy + (p.y - dy) * s }, r * s));
+        }
+    };
+    for p in pieces.iter_mut() {
+        p.r = rp(p.r);
+        p.radius *= s;
+        p.cap = rp(p.cap);
+        p.cap_r *= s;
+        for c in p.circ.iter_mut() {
+            c.point.x = px(c.point.x);
+            c.point.y = py(c.point.y);
+            c.radiusX *= s;
+            c.radiusY *= s;
+        }
+        for c in p.camadas.iter_mut() {
+            match c {
+                Camada::Vidro(v, _) | Camada::Lente(v) => vidro(v),
+                Camada::Cheio(r, rad, _) => {
+                    *r = rd(*r);
+                    *rad *= s;
+                }
+            }
+        }
+    }
+}
 fn ms(v: f32) -> TimeSpan {
     TimeSpan { Duration: (v.max(1.0) * 10_000.0) as i64 }
 }
@@ -1187,6 +1240,23 @@ pub fn set_pieces(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_fr
         e.pieces = pieces.to_vec();
         let _ = e.geo.SetSize(v2(w, hgt));
         rg::use_(e, true);
+        return;
+    }
+    // as mesmas peças em outro lugar/tamanho dentro da mesma janela (a mola de escala da Central com o vidro real,
+    // `escalar_pecas`): só redesenha o vidro real, que lê a tela atrás de cada peça neste quadro
+    let so_posicao = e.has_set
+        && e.real
+        && e.w == w
+        && e.h == hgt
+        && e.pieces.len() == pieces.len()
+        && e.piece_tint.r == tint.r
+        && e.piece_tint.a == tint.a
+        && e.piece_frost == min_frost
+        && e.pieces.iter().zip(pieces).all(|(a, b)| a.goo == b.goo && a.broken == b.broken && a.circ.len() == b.circ.len() && a.camadas.len() == b.camadas.len())
+        && !rg::trocou_monitor(e);
+    if so_posicao {
+        e.pieces = pieces.to_vec();
+        rg::redraw(e);
         return;
     }
     APLICADOS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

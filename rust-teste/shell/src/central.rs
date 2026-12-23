@@ -3328,11 +3328,15 @@ fn paint_tahoe() {
     ui::gpu_scale(&cs.s, mo.scale, cx, cy);
     if cs.glass {
         if real {
+            // vidro real: as peças andam com a mola (escaladas aqui) e o vidro lê a tela atrás delas a cada quadro;
+            // escalar a camada inteira pela Composição só esticava o vidro do quadro final (refração congelada)
+            backdrop::escalar_pecas(&mut pieces, mo.scale, cx, cy, k);
             backdrop::set_pieces(cs.back, wpx as f32, hpx as f32, &pieces, tahoe_tint(), 4.5);
+            backdrop::fade(cs.back, mo.fade, 1.0, cx, cy);
         } else {
             backdrop::set(cs.back, 0.0, 0.0, 0.0, colors().tint);
+            backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
         }
-        backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
     }
 }
 /// vidro "clear" da Central do macOS 26, medido na tela (seções 52 e 60): 31 % de um cinza 0,29 por cima do desfoque
