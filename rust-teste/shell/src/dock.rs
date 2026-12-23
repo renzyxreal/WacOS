@@ -2705,6 +2705,64 @@ fn label_geom(lab: i32) -> Option<LabelBox> {
     let r = if s > 0.0 { rf(ab - 0.5, tip.y - th / 2.0, ab - 0.5 + tw, tip.y + th / 2.0) } else { rf(ab + 0.5 - tw, tip.y - th / 2.0, ab + 0.5, tip.y + th / 2.0) };
     Some(LabelBox { r, tri: [pt(ab, tip.y - 7.0), tip, pt(ab, tip.y + 7.0)], inn: pt(-s, 0.0), t })
 }
+thread_local! {
+    /// uma janela de vidro por Dock para o balão do nome (chave: a janela dos ícones)
+    static BALOES: std::cell::RefCell<std::collections::HashMap<isize, isize>> = Default::default();
+    /// o balão deste quadro já tem vidro por baixo: o desenho não pinta a caixa fosca
+    static BALAO_VIDRO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// põe (ou esconde) o vidro atrás da etiqueta, logo abaixo da janela dos ícones
+unsafe fn balao_vidro(icones: HWND, alvo: Option<(RectF, [Ponto; 3])>, k: f32) -> bool {
+    let chave = icones.0 as isize;
+    let mut h = BALOES.with(|b| b.borrow().get(&chave).map(|v| HWND(*v as *mut c_void)));
+    let Some((pill, tri)) = alvo else {
+        if let Some(h) = h {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        return false;
+    };
+    if h.is_none() {
+        let hi = HINSTANCE(GetWindowLongPtrW(icones, GWLP_HINSTANCE) as *mut _);
+        let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT;
+        let Ok(nova) = CreateWindowExW(ex, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None) else { return false };
+        if !backdrop::attach(nova) {
+            let _ = DestroyWindow(nova);
+            return false;
+        }
+        apps::ours().push(nova);
+        BALOES.with(|b| b.borrow_mut().insert(chave, nova.0 as isize));
+        h = Some(nova);
+    }
+    let Some(h) = h else { return false };
+    let _ = tri;
+    let q = to_screen_rect(pill);
+    let (w, ht) = (q.right - q.left, q.bottom - q.top);
+    let _ = k;
+    let pecas = [backdrop::Piece { r: rf(0.0, 0.0, w as f32, ht as f32), radius: ht as f32 / 2.0, ..Default::default() }];
+    let _ = SetWindowPos(h, icones, q.left, q.top, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    let tinta = if ui::dark() { col(0.20, 0.20, 0.24, 0.30) } else { col(1.0, 1.0, 1.0, 0.35) };
+    backdrop::set_pieces(h, w as f32, ht as f32, &pecas, tinta, 3.0);
+    true
+}
+
+/// pílula + ponta num contorno só, para o aro de vidro não ter emenda
+unsafe fn contorno_balao(r: RectF, tri: &[Ponto; 3]) -> Option<ID2D1PathGeometry> {
+    let raio = (r.bottom - r.top) / 2.0;
+    let pilula = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(r, raio, raio)).ok()?;
+    // a base da ponta entra um pouco na pílula, para a união não deixar risco
+    let meio = pt((tri[0].x + tri[2].x) / 2.0, (tri[0].y + tri[2].y) / 2.0);
+    let (dx, dy) = (meio.x - tri[1].x, meio.y - tri[1].y);
+    let d = (dx * dx + dy * dy).sqrt().max(0.1);
+    let entra = |p: Ponto| pt(p.x + dx / d * 2.0, p.y + dy / d * 2.0);
+    let seta = path(&[entra(tri[0]), tri[1], entra(tri[2])], true)?;
+    let soma = ui::d2d().CreatePathGeometry().ok()?;
+    let sk = soma.Open().ok()?;
+    pilula.CombineWithGeometry(&seta, D2D1_COMBINE_MODE_UNION, None, 0.1, &sk).ok()?;
+    sk.Close().ok()?;
+    Some(soma)
+}
+
 unsafe fn gradient(rt: &ID2D1RenderTarget, a: Ponto, b: Ponto, stops: &[(f32, Cor)]) -> Option<ID2D1LinearGradientBrush> {
     let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
     let sc_ = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
@@ -2730,6 +2788,7 @@ fn paint_v() {
     if !st.icons.0.is_null() && st.desligado && st.foto.is_none() {
         // Dock desligado (issue #179): tudo escondido, sem reserva na área de trabalho
         unsafe {
+            balao_vidro(st.icons, None, 1.0);
             for w in [st.icons, st.back, st.thumb_wnd] {
                 if !w.0.is_null() {
                     let _ = ShowWindow(w, SW_HIDE);
@@ -2739,6 +2798,9 @@ fn paint_v() {
         return;
     }
     if (st.icons.0.is_null() && st.foto.is_none()) || st.fullscreen {
+        if !st.icons.0.is_null() {
+            unsafe { balao_vidro(st.icons, None, 1.0) };
+        }
         if !st.thumb_wnd.0.is_null() {
             unsafe {
                 let _ = ShowWindow(st.thumb_wnd, SW_HIDE);
@@ -2816,6 +2878,12 @@ fn paint_v() {
                 backdrop::foto_vidro(&f.dc, rf(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32), dock_radius() * k, glass_tint());
             }
         }
+    }
+    // balão do nome em vidro líquido (nos estilos antigos e nas fotos fica como era)
+    let alvo = lbox.as_ref().filter(|_| st.glass && st.foto.is_none() && !leo() && !s1()).map(|l| (l.r, l.tri));
+    if !st.icons.0.is_null() {
+        let tem = unsafe { balao_vidro(st.icons, alvo, k) };
+        BALAO_VIDRO.with(|b| b.set(tem));
     }
     st.gi.foto_pos = (strip.left as f32, strip.top as f32);
     let Some(dc) = ui::gpu_begin(&mut st.gi, w, h, k) else { return };
@@ -3263,6 +3331,19 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
             rt.DrawRoundedRectangle(&comum::rr(q, rr2, rr2), &br, 0.8, None);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.97));
+            rt.DrawText(&t, tfl, &r, &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        } else if BALAO_VIDRO.with(|b| b.get()) {
+            // o desfoque vem da janela de trás; aqui o corpo, o aro de vidro e o nome
+            if let Some(g) = contorno_balao(r, &lb.tri) {
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(1.0, 1.0, 1.0, 0.45) });
+                rt.FillGeometry(&g, &br, None);
+                // aro: brilha em cima e embaixo, some no meio, como a luz numa borda de vidro
+                let branco = |a: f32| col(1.0, 1.0, 1.0, a);
+                if let Some(aro) = gradient(rt, pt(r.left, r.top), pt(r.left, r.bottom + 7.0), &[(0.0, branco(0.80)), (0.45, branco(0.18)), (1.0, branco(0.55))]) {
+                    rt.DrawGeometry(&g, &aro, 1.2, None);
+                }
+            }
+            br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.97) } else { col(0.0, 0.0, 0.0, 0.88) });
             rt.DrawText(&t, tfl, &r, &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         } else {
             // PR #345: a caixa e a setinha numa forma só, para o contorno seguir por fora sem emenda na junção
