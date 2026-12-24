@@ -3355,6 +3355,9 @@ fn delete_selection(permanent: bool) {
     if paths.is_empty() {
         return;
     }
+    delete_paths(paths, permanent);
+}
+fn delete_paths(paths: Vec<String>, permanent: bool) {
     // GitHub #199: a operação roda numa thread própria (STA). Na thread da interface o PerformOperations segurava a mesa,
     // o Dock e a barra (o mesmo processo) até o último arquivo chegar na Lixeira; e com a interface parada o progresso
     // do Mac (progresso.rs, que também roda nela) não tinha como trocar a janela do Windows.
@@ -3883,9 +3886,35 @@ unsafe fn imagem_do_arraste(obj: &IDataObject, it: &Item, grab: POINT, lado: f32
         let _ = DeleteObject(hb); // o helper só fica com o bitmap se aceitar
     }
 }
+// A Recycle Bin drop can report COPY. The source must check TargetCLSID and
+// recycle the originals itself (Shell data-transfer scenarios on Microsoft Learn).
+const RECYCLE_BIN_TARGET: GUID = GUID::from_u128(0x645ff040_5081_101b_9f08_00aa002f954e);
+fn dropped_on_recycle_bin(obj: &IDataObject, effect: DROPEFFECT) -> bool {
+    if effect == DROPEFFECT_NONE {
+        return false; // cancellation and rejected drops must never delete anything
+    }
+    unsafe {
+        let format = FORMATETC { cfFormat: RegisterClipboardFormatW(CFSTR_TARGETCLSID) as u16, dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+        let Ok(mut medium) = obj.GetData(&format) else { return false };
+        let mut target = None;
+        if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+            let global = medium.u.hGlobal;
+            if GlobalSize(global) >= std::mem::size_of::<GUID>() {
+                let data = GlobalLock(global);
+                if !data.is_null() {
+                    target = Some(std::ptr::read_unaligned(data as *const GUID));
+                    let _ = GlobalUnlock(global);
+                }
+            }
+        }
+        ReleaseStgMedium(&mut medium);
+        target == Some(RECYCLE_BIN_TARGET)
+    }
+}
 fn start_drag(idx: usize) {
     let st = s();
     let Some(p) = primary() else { return };
+    let is_disk = st.items[idx].disco > 0;
     let (paths, _) = sel_paths(idx as i32);
     // o disco (GitHub #10) arrasta sozinho, pelo item do shell (a raiz não tem pasta-mãe)
     let obj = if st.items[idx].disco > 0 { disco_obj::<IDataObject>(&st.items[idx].path, &BHID_DataObject) } else { ui_object::<IDataObject>(p.h, &paths) };
@@ -3900,8 +3929,20 @@ fn start_drag(idx: usize) {
         st.grab = POINT { x: c.x - p.r.left - ib.left as i32, y: c.y - p.r.top - ib.top as i32 };
         imagem_do_arraste(&obj, &st.items[idx], st.grab, ib.right - ib.left);
         arrastando(true);
-        let _ = SHDoDragDrop(p.h, &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+        let result = SHDoDragDrop(p.h, &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
         arrastando(false);
+        if let Ok(effect) = result {
+            if !is_disk && dropped_on_recycle_bin(&obj, effect) {
+                // The target may already have moved some/all files. Use the captured
+                // selection, never the mutable selection after the nested drag loop.
+                let remaining = paths.into_iter().filter(|p| std::path::Path::new(p).exists() && !shell::pasta_protegida(p)).collect::<Vec<_>>();
+                if !remaining.is_empty() {
+                    delete_paths(remaining, false);
+                }
+            }
+        } else if let Err(e) = result {
+            log!("mesa: arraste falhou ({e})");
+        }
     }
     st.drag_src = false;
     st.drag_anchor = -1;
@@ -6277,6 +6318,37 @@ mod desktop_wallpaper_tests {
             assert_eq!(GetPropW(h, PROP_NON_RUDE).0 as usize, 1);
             assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0, 0);
             DestroyWindow(h).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod desktop_recycle_tests {
+    use super::*;
+    unsafe fn set_target(obj: &IDataObject, target: GUID) {
+        let global = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<GUID>()).unwrap();
+        let data = GlobalLock(global);
+        assert!(!data.is_null());
+        std::ptr::write_unaligned(data as *mut GUID, target);
+        let _ = GlobalUnlock(global);
+        let format = FORMATETC { cfFormat: RegisterClipboardFormatW(CFSTR_TARGETCLSID) as u16, dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: global }, ..Default::default() };
+        obj.SetData(&format, &medium, true).unwrap();
+    }
+    #[test]
+    fn detects_recycle_copy_and_move_but_rejects_cancel_and_other_targets() {
+        unsafe {
+            OleInitialize(None).unwrap();
+            let obj: IDataObject = SHCreateDataObject(None, None, None).unwrap();
+            assert!(!dropped_on_recycle_bin(&obj, DROPEFFECT_MOVE));
+            set_target(&obj, RECYCLE_BIN_TARGET);
+            assert!(dropped_on_recycle_bin(&obj, DROPEFFECT_COPY));
+            assert!(dropped_on_recycle_bin(&obj, DROPEFFECT_MOVE));
+            assert!(!dropped_on_recycle_bin(&obj, DROPEFFECT_NONE));
+            set_target(&obj, GUID::zeroed());
+            assert!(!dropped_on_recycle_bin(&obj, DROPEFFECT_MOVE));
+            drop(obj);
+            OleUninitialize();
         }
     }
 }
