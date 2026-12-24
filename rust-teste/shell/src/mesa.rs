@@ -1509,10 +1509,18 @@ fn reveal_frame(m: &mut Mon) -> bool {
     true
 }
 
+static DATAS: Mutex<Vec<(String, Option<std::time::SystemTime>, u64)>> = Mutex::new(Vec::new());
+/// o quadro parado do papel dinâmico foi regravado: a data em cache é trocada na hora
+pub fn papel_regravado(path: &str) {
+    let d = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut v = DATAS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = v.iter_mut().find(|x| x.0 == path) {
+        (x.1, x.2) = (d, unsafe { GetTickCount64() });
+    }
+}
 /// a data de modificação do papel de parede: Some(data) do cache (relida numa thread a cada 5 s); None = ainda não
 /// lida (a thread lê e recarrega a mesa)
 fn data_do_papel(path: &str) -> Option<Option<std::time::SystemTime>> {
-    static DATAS: Mutex<Vec<(String, Option<std::time::SystemTime>, u64)>> = Mutex::new(Vec::new());
     static LENDO: Mutex<Vec<String>> = Mutex::new(Vec::new());
     if path.is_empty() || shell::foto() || path == PONTILHADO_S1 {
         return Some(if path.is_empty() || path == PONTILHADO_S1 { None } else { std::fs::metadata(path).and_then(|m| m.modified()).ok() });

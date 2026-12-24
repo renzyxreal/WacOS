@@ -1585,3 +1585,4 @@
 { L"Texto Detectado", L"Detected Text" },
 { L"Adicionar Divisória", L"Add Divider" },
 { L"Remover Divisória", L"Remove Divider" },
+{ L"Este papel de parede abre um programa. Programas podem fazer qualquer coisa no seu PC. Abrir mesmo assim?", L"This wallpaper opens a program. Programs can do anything on your PC. Open it anyway?" },

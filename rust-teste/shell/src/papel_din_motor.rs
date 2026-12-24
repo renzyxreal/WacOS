@@ -32,7 +32,7 @@ use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler};
+use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler};
 
 use crate::papel_din::{avisar, avisar_janelas, definir_parado, id_fonte, mostrar, pasta_dados, shell_pid, MotorCfg, CLASSE, K_POS, MOSTRANDO, TESTE};
 use crate::papel_din_formatos::{self as fmt, Tipo};
@@ -56,6 +56,10 @@ pub struct Tela {
     web: Option<Rc<RefCell<Option<ICoreWebView2Controller>>>>,
     web_pronta: Rc<Cell<bool>>,
 }
+/// a página não carregou (sem internet, arquivo que sumiu): tenta de novo
+const WEB_FALHOU: u8 = 1;
+/// o WebView2 não abriu: o motor desiste
+const WEB_SEM_MOTOR: u8 = 2;
 #[derive(Default)]
 struct AvisoEstado {
     erro: AtomicU32,
@@ -108,6 +112,10 @@ pub struct Motor {
     anim_bmp: Option<ID2D1Bitmap1>,
     anim_prox: Instant,
     web_env: Rc<RefCell<Option<ICoreWebView2Environment>>>,
+    web_estado: Rc<Cell<u8>>,
+    web_url: String,
+    web_tentar: Option<Instant>,
+    web_tentativas: u32,
     pausado_desde: Option<Instant>,
     pub falhou: bool,
     parado_feito: bool,
@@ -145,6 +153,10 @@ impl Motor {
             anim_bmp: None,
             anim_prox: Instant::now(),
             web_env: Rc::new(RefCell::new(None)),
+            web_estado: Rc::new(Cell::new(0)),
+            web_url: String::new(),
+            web_tentar: None,
+            web_tentativas: 0,
             pausado_desde: None,
             falhou: false,
             parado_feito: false,
@@ -397,9 +409,14 @@ impl Motor {
         }
         let mons = Self::monitores();
         if mons.len() != self.telas.len() || self.telas.iter().any(|t| !mons.contains(&t.r)) {
-            // os monitores mudaram: refaz tudo (acorda de novo no próximo passo)
+            // os monitores mudaram: refaz tudo. Tocando, volta já (o Shell acha que continua tocando e não mandaria
+            // nada); pausado, fica dormindo até o Shell mandar tocar
             log!("papel dinâmico: os monitores mudaram; refazendo as janelas");
+            let antes = self.estado;
             self.dormir();
+            if antes == Estado::Tocando {
+                self.acordar();
+            }
             return;
         }
         for t in self.telas.iter_mut() {
@@ -435,6 +452,9 @@ impl Motor {
                 log!("papel dinâmico: 1º quadro na tela em {} ms", a.elapsed().as_millis());
             }
             mostrar(true);
+            if self.tipo() == Some(Tipo::Web) {
+                self.acordou = Some(Instant::now()); // a foto parada da página: 2 s depois de ela aparecer
+            }
         }
     }
 
@@ -498,6 +518,7 @@ impl Motor {
             }
             drop(t.alvo);
             drop(t.sc);
+            PARADOS.with(|p| p.borrow_mut().remove(&(t.h.0 as isize)));
             unsafe {
                 let _ = DestroyWindow(t.h);
             }
@@ -894,8 +915,8 @@ impl Motor {
         let _ = std::fs::create_dir_all(&dados);
         let opts = CoreWebView2EnvironmentOptions::default();
         unsafe {
-            // o papel toca sozinho (vídeo com som também, sem esperar um clique) e não abre o SmartScreen
-            opts.set_additional_browser_arguments("--autoplay-policy=no-user-gesture-required --disable-features=msSmartScreenProtection,Translate".to_string());
+            // o papel toca sozinho (vídeo com som também, sem esperar um clique)
+            opts.set_additional_browser_arguments("--autoplay-policy=no-user-gesture-required --disable-features=Translate".to_string());
         }
         let telas: Vec<(HWND, Rc<RefCell<Option<ICoreWebView2Controller>>>, Rc<Cell<bool>>)> = self
             .telas
@@ -906,6 +927,11 @@ impl Motor {
                 (t.h, c, t.web_pronta.clone())
             })
             .collect();
+        self.web_url = url.to_string();
+        self.web_estado.set(0);
+        self.web_tentar = None;
+        self.web_tentativas = 0;
+        let estado = self.web_estado.clone();
         let (url, som, env_slot) = (url.to_string(), self.cfg.som, self.web_env.clone());
         let (props, audio) = web_projeto(&url);
         self.web_audio = audio;
@@ -916,14 +942,18 @@ impl Motor {
         let pronto = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |res, env| {
             let Some(env) = env.filter(|_| res.is_ok()) else {
                 log!("papel dinâmico: WebView2 indisponível ({res:?})");
+                estado.set(estado.get() | WEB_SEM_MOTOR);
                 return Ok(());
             };
             *env_slot.borrow_mut() = Some(env.clone());
             for (h, slot, pronta) in telas {
                 let (url, slot2, props) = (url.clone(), slot.clone(), props.clone());
+                let estado = estado.clone();
+                let estado2 = estado.clone();
                 let feito = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |res, c| {
                     let Some(c) = c.filter(|_| res.is_ok()) else {
                         log!("papel dinâmico: controlador do WebView2 falhou ({res:?})");
+                        estado.set(estado.get() | WEB_SEM_MOTOR);
                         return Ok(());
                     };
                     unsafe {
@@ -945,13 +975,27 @@ impl Motor {
                         }
                         let mut tok = Default::default();
                         let p2 = pronta.clone();
+                        let e2 = estado.clone();
                         let _ = w.add_NavigationCompleted(
-                            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                                p2.set(true);
+                            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                                let mut ok = BOOL(1);
+                                let mut erro = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                                if let Some(a) = args {
+                                    let _ = a.IsSuccess(&mut ok);
+                                    let _ = a.WebErrorStatus(&mut erro);
+                                }
+                                // cancelada = a própria página foi para outro lugar antes de terminar: não é falha
+                                if ok.as_bool() || erro == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                                    p2.set(true);
+                                } else if !p2.get() {
+                                    log!("papel dinâmico: a página não carregou (erro {})", erro.0);
+                                    e2.set(e2.get() | WEB_FALHOU);
+                                }
                                 Ok(())
                             })),
                             &mut tok,
                         );
+                        bloquear_extras(&w);
                         // as APIs que os papéis web do Wallpaper Engine e do Lively chamam (senão muitos nem começam)
                         let props2 = props.clone();
                         let w_props = w.clone();
@@ -980,7 +1024,9 @@ impl Motor {
                     Ok(())
                 }));
                 unsafe {
-                    let _ = env.CreateCoreWebView2Controller(h, &feito);
+                    if env.CreateCoreWebView2Controller(h, &feito).is_err() {
+                        estado2.set(estado2.get() | WEB_SEM_MOTOR);
+                    }
                 }
             }
             Ok(())
@@ -992,28 +1038,43 @@ impl Motor {
         }
         true
     }
+    /// (tipo App, 2+ monitores) a imagem parada das telas sem o programa
+    fn parados_nas_outras(&self) {
+        if self.telas.len() < 2 {
+            return;
+        }
+        let previa = self.fonte.as_ref().map(|f| f.previa.clone()).filter(|p| std::path::Path::new(p).exists());
+        let Some(img) = previa.or_else(papel_do_windows) else { return };
+        for t in &self.telas[1..] {
+            let (w, h) = ((t.r.right - t.r.left) as u32, (t.r.bottom - t.r.top) as u32);
+            if let Some(px) = fmt::imagem_cobrindo(&img, 0, w, h) {
+                PARADOS.with(|p| p.borrow_mut().insert(t.h.0 as isize, px));
+            }
+        }
+    }
     /// Papel que é um programa (application do Wallpaper Engine; app, Unity e Godot do Lively). Só na primeira tela (é
     /// um programa só). Unity recebe -parentHWND (o jeito dele de nascer dentro da nossa janela); os outros têm a
     /// janela principal presa na nossa (SetParent) sem moldura, como o Lively faz
     fn abrir_app(&mut self, exe: &str, args: &str) -> bool {
-        for t in self.telas.drain(1..) {
-            unsafe {
-                let _ = DestroyWindow(t.h);
-            }
-        }
+        // o programa é um só e fica na primeira tela; as outras mostram uma imagem parada (a prévia do projeto ou o papel
+        // do Windows): a mesa fica transparente em todos os monitores e sem isto ficariam pretos
+        self.parados_nas_outras();
         let Some(t) = self.telas.first() else { return false };
         let pasta = std::path::Path::new(exe).parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let unity = pasta.join("UnityPlayer.dll").exists();
         let mut c = std::process::Command::new(exe);
         c.current_dir(&pasta);
-        for a in args.split_whitespace() {
-            c.arg(a);
+        // os argumentos como o autor escreveu (aspas e espaços são lidos pelo próprio programa, W14)
+        if !args.trim().is_empty() {
+            use std::os::windows::process::CommandExt;
+            c.raw_arg(args.trim());
         }
         if unity {
             c.arg("-parentHWND").arg((t.h.0 as isize).to_string()).arg("delayed");
         }
         match c.spawn() {
             Ok(ch) => {
+                prender_no_job(&ch);
                 log!("papel dinâmico (motor): programa {exe} aberto (pid {}{})", ch.id(), if unity { ", Unity embutido" } else { "" });
                 self.app = Some((ch, HWND::default()));
                 true
@@ -1089,7 +1150,9 @@ impl Motor {
             self.acordou = Some(Instant::now());
         }
         if !self.telas[0].desenhou && self.acordou.is_some_and(|a| a.elapsed() > Duration::from_millis(800)) {
-            self.telas[0].desenhou = true;
+            for t in self.telas.iter_mut() {
+                t.desenhou = true;
+            }
         }
         self.talvez_mostrar();
         if MOSTRANDO.load(Ordering::Relaxed) {
@@ -1196,7 +1259,39 @@ impl Motor {
         }
         self.mouse = Some((p, botao));
     }
+    /// a página falhou ou o WebView2 não abriu (W5)
+    fn web_conferir(&mut self) {
+        let e = self.web_estado.get();
+        if e & WEB_SEM_MOTOR != 0 {
+            self.falhou = true;
+            return;
+        }
+        if e & WEB_FALHOU != 0 && self.web_tentar.is_none() {
+            // 5, 10, 20, 40 e depois de 60 em 60 s
+            let espera = (5u64 << self.web_tentativas.min(4)).min(60);
+            self.web_tentar = Some(Instant::now() + Duration::from_secs(espera));
+        }
+        if self.web_tentar.is_some_and(|t| Instant::now() >= t) {
+            self.web_tentar = None;
+            self.web_tentativas = self.web_tentativas.saturating_add(1);
+            self.web_estado.set(e & !WEB_FALHOU);
+            let url = wz(&self.web_url);
+            for t in &self.telas {
+                if t.web_pronta.get() {
+                    continue;
+                }
+                if let Some(c) = t.web.as_ref().and_then(|w| w.borrow().clone()) {
+                    unsafe {
+                        if let Ok(w) = c.CoreWebView2() {
+                            let _ = w.Navigate(pc(&url));
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn web_passo(&mut self) {
+        self.web_conferir();
         if MOSTRANDO.load(Ordering::Relaxed) {
             self.web_mouse();
             if self.web_audio && self.web_audio_at.map_or(true, |t| t.elapsed() >= Duration::from_millis(33)) {
@@ -1204,8 +1299,9 @@ impl Motor {
                 self.web_som();
             }
         }
-        // a página só aparece depois de carregada (antes disso a janela é preta); 15 s sem carregar: aparece assim mesmo
-        if self.acordou.is_some_and(|a| a.elapsed() > Duration::from_secs(15)) {
+        // a página só aparece depois de carregada (antes disso a janela é preta); 15 s sem carregar: aparece assim mesmo,
+        // menos quando a carga falhou (a página de erro do navegador nunca vira o papel)
+        if self.web_tentativas == 0 && self.web_estado.get() == 0 && self.acordou.is_some_and(|a| a.elapsed() > Duration::from_secs(15)) {
             for t in &self.telas {
                 if t.web.as_ref().is_some_and(|w| w.borrow().is_some()) {
                     t.web_pronta.set(true);
@@ -1295,6 +1391,36 @@ pub unsafe fn ler_textura(dev: &ID3D11Device, tex: &ID3D11Texture2D) -> Option<(
 }
 
 // ------------------------------------------------------------------ a janela
+thread_local! {
+    /// a imagem parada de cada janela sem o programa (tipo App)
+    static PARADOS: RefCell<std::collections::HashMap<isize, (u32, u32, Vec<u32>)>> = RefCell::new(Default::default());
+}
+/// o papel de parede atual do Windows
+fn papel_do_windows() -> Option<String> {
+    let mut buf = [0u16; 520];
+    unsafe {
+        SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, Some(buf.as_mut_ptr() as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+    }
+    Some(from_w(&buf)).filter(|p| !p.is_empty() && std::path::Path::new(p).exists())
+}
+/// o programa do papel entra num job do Windows que fecha junto com o motor, mesmo se o motor cair (W8)
+fn prender_no_job(ch: &std::process::Child) {
+    use comum::windows::Win32::System::JobObjects::*;
+    use std::os::windows::io::AsRawHandle;
+    static JOB: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    unsafe {
+        let j = *JOB.get_or_init(|| {
+            let Ok(h) = CreateJobObjectW(None, PCWSTR::null()) else { return 0 };
+            let mut li = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let _ = SetInformationJobObject(h, JobObjectExtendedLimitInformation, &li as *const _ as *const std::ffi::c_void, std::mem::size_of_val(&li) as u32);
+            h.0 as isize
+        });
+        if j != 0 && AssignProcessToJobObject(HANDLE(j as *mut std::ffi::c_void), HANDLE(ch.as_raw_handle())).is_err() {
+            log!("papel dinâmico (motor): o programa não entrou no job; se o motor cair ele fica aberto");
+        }
+    }
+}
 pub fn registrar_classe() {
     unsafe {
         let hi = GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default();
@@ -1318,11 +1444,53 @@ unsafe extern "system" fn janela_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) ->
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            BeginPaint(h, &mut ps);
+            let dc = BeginPaint(h, &mut ps);
+            PARADOS.with(|p| {
+                if let Some((w, ht, px)) = p.borrow().get(&(h.0 as isize)) {
+                    let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: *w as i32, biHeight: -(*ht as i32), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+                    let mut r = RECT::default();
+                    let _ = GetClientRect(h, &mut r);
+                    StretchDIBits(dc, 0, 0, r.right, r.bottom, 0, 0, *w as i32, *ht as i32, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+                }
+            });
             let _ = EndPaint(h, &ps);
             LRESULT(0)
         }
         _ => DefWindowProcW(h, m, wp, l),
+    }
+}
+
+/// papel de parede não abre janelas, não baixa arquivos e não ganha permissões (câmera, microfone, local...) (W6)
+unsafe fn bloquear_extras(w: &ICoreWebView2) {
+    let mut tok = Default::default();
+    let _ = w.add_NewWindowRequested(
+        &NewWindowRequestedEventHandler::create(Box::new(|_, a| {
+            if let Some(a) = a {
+                a.SetHandled(true)?;
+            }
+            Ok(())
+        })),
+        &mut tok,
+    );
+    let _ = w.add_PermissionRequested(
+        &PermissionRequestedEventHandler::create(Box::new(|_, a| {
+            if let Some(a) = a {
+                a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+            }
+            Ok(())
+        })),
+        &mut tok,
+    );
+    if let Ok(w4) = w.cast::<ICoreWebView2_4>() {
+        let _ = w4.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(|_, a| {
+                if let Some(a) = a {
+                    a.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut tok,
+        );
     }
 }
 

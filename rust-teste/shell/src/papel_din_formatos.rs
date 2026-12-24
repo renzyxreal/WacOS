@@ -51,6 +51,9 @@ fn nome(p: &str) -> String {
     std::path::Path::new(p).file_stem().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()
 }
 fn junta(pasta: &str, f: &str) -> String {
+    if rede_de_fora(pasta, f) {
+        return String::new(); // um projeto não manda o PC a um endereço de rede (W9)
+    }
     if f.contains(":\\") || f.contains(":/") || f.starts_with("\\\\") {
         return f.to_string();
     }
@@ -218,37 +221,9 @@ pub fn lively_toca(pasta: &str) -> bool {
 }
 
 /// a lista para o Ajustes: projetos do Wallpaper Engine (Workshop) e do Lively achados no PC (pasta, título, prévia)
-/// as pastas da Steam (a instalação, pelo Registro, e as outras bibliotecas do libraryfolders.vdf)
-pub fn bibliotecas_steam() -> Vec<String> {
-    let mut steams = vec!["C:\\Program Files (x86)\\Steam".to_string(), "C:\\Program Files\\Steam".to_string()];
-    unsafe {
-        use comum::windows::Win32::System::Registry::*;
-        let mut buf = [0u16; 512];
-        let mut n = (buf.len() * 2) as u32;
-        if RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)).is_ok() {
-            let p = from_w(&buf).replace('/', "\\");
-            if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
-                steams.insert(0, p);
-            }
-        }
-    }
-    for raiz in steams.clone() {
-        if let Ok(t) = std::fs::read_to_string(format!("{raiz}\\steamapps\\libraryfolders.vdf")) {
-            for l in t.lines() {
-                if let Some(r) = l.trim().strip_prefix("\"path\"") {
-                    let p = r.trim().trim_matches('"').replace("\\\\", "\\");
-                    if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
-                        steams.push(p);
-                    }
-                }
-            }
-        }
-    }
-    steams
-}
 pub fn projetos_instalados() -> Vec<(String, String, String)> {
     let mut pastas: Vec<String> = Vec::new();
-    let steams = bibliotecas_steam();
+    let steams = comum::bibliotecas_steam();
     for s in &steams {
         let ws = format!("{s}\\steamapps\\workshop\\content\\431960");
         if let Ok(rd) = std::fs::read_dir(&ws) {
@@ -486,9 +461,10 @@ impl Animacao {
     }
     fn limpar(&mut self, x: u32, y: u32, w: u32, h: u32) {
         let (tw, th) = (self.w, self.h);
-        for yy in y..(y + h).min(th) {
+        // a posição vem do arquivo: a soma satura em vez de dar a volta (W12)
+        for yy in y..y.saturating_add(h).min(th) {
             let a = (yy * tw + x.min(tw)) as usize;
-            let b = (yy * tw + (x + w).min(tw)) as usize;
+            let b = (yy * tw + x.saturating_add(w).min(tw)) as usize;
             self.tela[a..b].fill(0);
         }
     }
@@ -507,12 +483,12 @@ impl Animacao {
         }
         let (tw, th) = (self.w, self.h);
         for yy in 0..q.h {
-            let ty = q.y + yy;
+            let ty = q.y.saturating_add(yy);
             if ty >= th {
                 break;
             }
             for xx in 0..q.w {
-                let tx = q.x + xx;
+                let tx = q.x.saturating_add(xx);
                 if tx >= tw {
                     break;
                 }
@@ -831,10 +807,16 @@ fn bplist(b: &[u8]) -> Option<Pv> {
     for i in 0..nobj {
         offs.push(be(b.get(otab + i * osz..otab + (i + 1) * osz)?) as usize);
     }
-    fn obj(b: &[u8], offs: &[usize], rsz: usize, i: usize, prof: u32) -> Option<Pv> {
+    // um plist pequeno pode apontar a mesma lista milhares de vezes: o total lido (itens e letras) tem teto (W3)
+    fn gastar(resta: &mut usize, n: usize) -> Option<()> {
+        *resta = resta.checked_sub(n)?;
+        Some(())
+    }
+    fn obj(b: &[u8], offs: &[usize], rsz: usize, i: usize, prof: u32, resta: &mut usize) -> Option<Pv> {
         if prof > 32 {
             return None;
         }
+        gastar(resta, 1)?;
         let be = |s: &[u8]| s.iter().fold(0u64, |a, &x| (a << 8) | x as u64);
         let o = *offs.get(i)?;
         let m = *b.get(o)?;
@@ -865,10 +847,12 @@ fn bplist(b: &[u8]) -> Option<Pv> {
             }
             0x5 => {
                 let (n, d) = conta(o)?;
+                gastar(resta, n.min(b.len()))?;
                 Pv::Str(String::from_utf8_lossy(b.get(d..d + n)?).into_owned())
             }
             0x6 => {
                 let (n, d) = conta(o)?;
+                gastar(resta, n.min(b.len()))?;
                 let u: Vec<u16> = b.get(d..d + n * 2)?.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
                 Pv::Str(String::from_utf16_lossy(&u))
             }
@@ -877,7 +861,7 @@ fn bplist(b: &[u8]) -> Option<Pv> {
                 let mut v = Vec::with_capacity(n.min(4096));
                 for k in 0..n.min(4096) {
                     let r = be(b.get(d + k * rsz..d + (k + 1) * rsz)?) as usize;
-                    v.push(obj(b, offs, rsz, r, prof + 1)?);
+                    v.push(obj(b, offs, rsz, r, prof + 1, resta)?);
                 }
                 Pv::Arr(v)
             }
@@ -887,15 +871,16 @@ fn bplist(b: &[u8]) -> Option<Pv> {
                 for k in 0..n.min(4096) {
                     let kr = be(b.get(d + k * rsz..d + (k + 1) * rsz)?) as usize;
                     let vr = be(b.get(d + (n + k) * rsz..d + (n + k + 1) * rsz)?) as usize;
-                    let Pv::Str(ks) = obj(b, offs, rsz, kr, prof + 1)? else { continue };
-                    v.push((ks, obj(b, offs, rsz, vr, prof + 1)?));
+                    let Pv::Str(ks) = obj(b, offs, rsz, kr, prof + 1, resta)? else { continue };
+                    v.push((ks, obj(b, offs, rsz, vr, prof + 1, resta)?));
                 }
                 Pv::Dict(v)
             }
             _ => Pv::Nada,
         })
     }
-    obj(b, &offs, rsz, top, 0)
+    let mut resta = 1 << 18;
+    obj(b, &offs, rsz, top, 0, &mut resta)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1047,6 +1032,24 @@ mod testes {
         assert!(alt > 80.0, "{alt}");
         let (alt_noite, _) = sol(0.0, 0.0, 1710936000.0 + 12.0 * 3600.0);
         assert!(alt_noite < -60.0, "{alt_noite}");
+    }
+    #[test]
+    fn bplist_que_se_multiplica_e_recusado() {
+        // 6 listas de 14 que apontam para a seguinte: 14^6 itens em 146 bytes
+        let mut b = b"bplist00".to_vec();
+        let mut offs = vec![];
+        for i in 0..7u8 {
+            offs.push(b.len() as u16);
+            b.push(0xAE);
+            b.extend([i + 1; 14]);
+        }
+        offs.push(b.len() as u16);
+        b.extend([0x10, 1]);
+        let tabela = b.len() as u64;
+        b.extend(offs.iter().flat_map(|o| o.to_be_bytes()));
+        b.extend([0, 0, 0, 0, 0, 0, 2, 1]);
+        b.extend([offs.len() as u64, 0, tabela].iter().flat_map(|x| x.to_be_bytes()));
+        assert!(bplist(&b).is_none());
     }
     #[test]
     fn crc_do_iend() {

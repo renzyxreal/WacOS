@@ -1034,6 +1034,7 @@ fn dinamico_nome(p: &str) -> String {
 /// um arquivo do LivelyInfo.json: relativo à pasta do papel ou um caminho inteiro; o caminho inteiro que não existe mais
 /// (a biblioteca mudou de lugar, a versão da Loja) vale o mesmo nome dentro da pasta do papel
 fn lively_arquivo(pasta: &str, f: &str) -> String {
+    let f = if comum::rede_de_fora(pasta, f) { f.rsplit(['\\', '/']).next().unwrap_or("") } else { f };
     let a = if f.contains(":\\") || f.contains(":/") || f.starts_with("\\\\") { f.to_string() } else { format!("{pasta}\\{}", f.replace('/', "\\")) };
     if f.is_empty() || std::path::Path::new(&a).exists() {
         return a;
@@ -1102,22 +1103,9 @@ fn projetos_lively() -> Vec<(String, String, String)> {
 }
 /// os projetos do Wallpaper Engine achados no PC (Steam Workshop e os que vêm com ele): (pasta, título, prévia)
 fn projetos_dinamicos() -> Vec<(String, String, String)> {
-    let junta = |d: &str, f: &str| format!("{d}\\{}", f.replace('/', "\\"));
+    let junta = |d: &str, f: &str| if comum::rede_de_fora(d, f) { String::new() } else { format!("{d}\\{}", f.replace('/', "\\")) };
     let mut pastas: Vec<String> = Vec::new();
-    let mut steams = vec!["C:\\Program Files (x86)\\Steam".to_string(), "C:\\Program Files\\Steam".to_string()];
-    for raiz in steams.clone() {
-        // as outras bibliotecas da Steam (outras unidades)
-        if let Ok(t) = std::fs::read_to_string(format!("{raiz}\\steamapps\\libraryfolders.vdf")) {
-            for l in t.lines() {
-                if let Some(r) = l.trim().strip_prefix("\"path\"") {
-                    let p = r.trim().trim_matches('"').replace("\\\\", "\\");
-                    if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
-                        steams.push(p);
-                    }
-                }
-            }
-        }
-    }
+    let steams = comum::bibliotecas_steam();
     let raizes: Vec<String> = steams.iter().flat_map(|s| [format!("{s}\\steamapps\\workshop\\content\\431960"), format!("{s}\\steamapps\\common\\wallpaper_engine\\projects\\myprojects")]).collect();
     for r in raizes {
         if let Ok(rd) = std::fs::read_dir(&r) {
@@ -1148,7 +1136,7 @@ const EXT_DINAMICO: [&str; 9] = ["mp4", "m4v", "webm", "mov", "mkv", "wmv", "avi
 /// Lively dentro dela (aceita a pasta da Steam, a do Wallpaper Engine, a do Workshop 431960 ou a de um projeto) e os
 /// vídeos e GIFs soltos nela (a miniatura do vídeo vem do Windows)
 fn itens_da_pasta(dir: &str) -> Vec<(String, String, String)> {
-    let junta = |d: &str, f: &str| format!("{d}\\{}", f.replace('/', "\\"));
+    let junta = |d: &str, f: &str| if comum::rede_de_fora(d, f) { String::new() } else { format!("{d}\\{}", f.replace('/', "\\")) };
     let base = dir.trim_end_matches(['\\', '/']);
     let mut raizes = vec![base.to_string()];
     for sub in ["steamapps\\workshop\\content\\431960", "workshop\\content\\431960", "content\\431960", "431960", "projects\\myprojects", "Library\\wallpapers", "wallpapers", "..\\..\\workshop\\content\\431960"] {
@@ -1189,6 +1177,37 @@ fn itens_da_pasta(dir: &str) -> Vec<(String, String, String)> {
     }
     out
 }
+/// o programa que este papel de parede abre (Wallpaper Engine "application"; app, Unity e Godot do Lively)
+fn programa_do_papel(p: &str) -> Option<String> {
+    let caminho = std::path::Path::new(p);
+    let nome = caminho.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let dir = if nome == "project.json" || nome == "livelyinfo.json" { caminho.parent()?.to_string_lossy().into_owned() } else if caminho.is_dir() { p.trim_end_matches(['\\', '/']).to_string() } else { return None };
+    let e_exe = |f: &str| f.to_lowercase().ends_with(".exe");
+    if let Some(v) = ler_json(&format!("{dir}\\project.json")) {
+        let f = v["file"].as_str().unwrap_or("");
+        return (v["type"].as_str().unwrap_or("").eq_ignore_ascii_case("application") && e_exe(f)).then(|| format!("{dir}\\{}", f.replace('/', "\\")));
+    }
+    let v = ler_json(&format!("{dir}\\LivelyInfo.json"))?;
+    let f = v["FileName"].as_str().or_else(|| v["filename"].as_str()).unwrap_or("");
+    let tipo = v["Type"].as_i64().or_else(|| v["type"].as_i64()).unwrap_or(-1);
+    (matches!(tipo, 0 | 5 | 6 | 9) && e_exe(f)).then(|| lively_arquivo(&dir, f))
+}
+/// escolhe o papel dinâmico. Um que abre um programa pede confirmação na primeira vez (W4)
+fn escolher_dinamico(p: &str) {
+    if let Some(exe) = programa_do_papel(p) {
+        let aceitos = setting("papel_dinamico_programas", "");
+        if !aceitos.split('|').any(|a| a.eq_ignore_ascii_case(&exe)) {
+            let texto = format!("{}\n\n{exe}", tr("Este papel de parede abre um programa. Programas podem fazer qualquer coisa no seu PC. Abrir mesmo assim?"));
+            if !crate::w_comum::confirma("Papel de Parede Dinâmico", &texto) {
+                return;
+            }
+            set_setting("papel_dinamico_programas", &if aceitos.is_empty() { exe } else { format!("{aceitos}|{exe}") });
+        }
+    }
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    set_setting("papel_dinamico_escolha", &agora.to_string());
+    set_setting("papel_dinamico", p);
+}
 fn dinamico_arquivo() {
     unsafe {
         if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
@@ -1198,8 +1217,9 @@ fn dinamico_arquivo() {
             if d.Show(window()).is_ok() {
                 if let Ok(it) = d.GetResult() {
                     if let Ok(p) = it.GetDisplayName(SIGDN_FILESYSPATH) {
-                        set_setting("papel_dinamico", &from_w(p.as_wide()));
+                        let arq = from_w(p.as_wide());
                         CoTaskMemFree(Some(p.0 as *const c_void));
+                        escolher_dinamico(&arq);
                     }
                 }
             }
@@ -1221,7 +1241,7 @@ fn dinamico_pasta() {
                         CoTaskMemFree(Some(p.0 as *const c_void));
                         if e_projeto(&dir) || itens_da_pasta(&dir).is_empty() {
                             // um projeto só (ou nada para listar): vira o papel dinâmico na hora
-                            set_setting("papel_dinamico", &dir);
+                            escolher_dinamico(&dir);
                         } else {
                             // a pasta do Wallpaper Engine ou de vídeos: uma seção na grade para escolher
                             let mut v = pastas_dinamicas();
@@ -2151,7 +2171,7 @@ pub fn fundo() -> Page {
                 return;
             }
             if let Some(dir) = items[i].path.strip_prefix("*dinamico*") {
-                set_setting("papel_dinamico", dir);
+                escolher_dinamico(dir);
                 rebuild();
                 return;
             }

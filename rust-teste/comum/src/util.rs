@@ -767,3 +767,39 @@ mod golden_tokens_tests {
         assert_eq!(system_color_27(0x123456, true), 0x123456);
     }
 }
+
+/// um arquivo citado por um projeto de papel de parede que aponta para a rede (\\\\servidor\\...) fora da pasta do
+/// próprio projeto: só conferir se ele existe já manda a identificação do Windows para o servidor
+pub fn rede_de_fora(pasta: &str, f: &str) -> bool {
+    let normal = |t: &str| t.replace('/', "\\").to_lowercase();
+    let (pasta, f) = (normal(pasta), normal(f));
+    f.starts_with("\\\\") && (!f.starts_with(&format!("{}\\", pasta.trim_end_matches('\\'))) || f.contains("\\..\\"))
+}
+/// as pastas da Steam (a instalação, pelo Registro, e as outras bibliotecas do libraryfolders.vdf)
+pub fn bibliotecas_steam() -> Vec<String> {
+    let mut steams = vec!["C:\\Program Files (x86)\\Steam".to_string(), "C:\\Program Files\\Steam".to_string()];
+    unsafe {
+        use windows::Win32::System::Registry::*;
+        let mut buf = [0u16; 512];
+        let mut n = (buf.len() * 2) as u32;
+        if RegGetValueW(HKEY_CURRENT_USER, windows::core::w!("Software\\Valve\\Steam"), windows::core::w!("SteamPath"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)).is_ok() {
+            let p = from_w(&buf).replace('/', "\\");
+            if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
+                steams.insert(0, p);
+            }
+        }
+    }
+    for raiz in steams.clone() {
+        if let Ok(t) = std::fs::read_to_string(format!("{raiz}\\steamapps\\libraryfolders.vdf")) {
+            for l in t.lines() {
+                if let Some(r) = l.trim().strip_prefix("\"path\"") {
+                    let p = r.trim().trim_matches('"').replace("\\\\", "\\");
+                    if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
+                        steams.push(p);
+                    }
+                }
+            }
+        }
+    }
+    steams
+}
