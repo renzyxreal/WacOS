@@ -11,7 +11,7 @@
 # escolhidos (atalhos no Menu Iniciar, pasta "WacOS"), só as barras de título do Mac nos outros programas
 # (WacOSTitleBars.exe) ou apps + barras. Fora do completo: a barra de tarefas do Windows, o Explorador e as pastas
 # ficam como estão e não há tarefa de login do Shell.
-param([switch]$Atualizar, [switch]$Silencioso)
+param([switch]$Atualizar, [switch]$Silencioso, [switch]$FecharFinder)
 $ErrorActionPreference = 'Stop'
 $src  = $PSScriptRoot
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\WacOS'
@@ -20,12 +20,33 @@ $log  = Join-Path $dest 'instalacao.log'
 $velho = Join-Path $env:LOCALAPPDATA 'Programs\SequoiaShell'
 $temVelho = Test-Path (Join-Path $velho 'bin\SequoiaShell.exe')
 
+# Um arquivo em uso (DLL carregada em outro programa, por exemplo) não pode ser sobrescrito, mas pode ser renomeado:
+# sai do caminho com o nome .em-uso-... e é apagado na instalação seguinte.
+function Liberar($From, $To) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $From -File -Recurse -ErrorAction SilentlyContinue)) {
+        $alvo = Join-Path $To $f.FullName.Substring($From.Length).TrimStart('\')
+        if (-not (Test-Path -LiteralPath $alvo -PathType Leaf)) { continue }
+        try { [IO.File]::Open($alvo, 'Open', 'ReadWrite', 'None').Close() }
+        catch {
+            try {
+                Rename-Item -LiteralPath $alvo ($f.Name + '.em-uso-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                Anota "em uso, posto de lado: $alvo"
+            } catch { Write-Host "In use and could not be moved aside: $alvo" }
+        }
+    }
+}
+
 # Robocopy usa 0 a 7 para sucesso (inclusive diferenças e arquivos extras).
 function Copy-WacOSFolder($From, $To) {
     $skip = @('*.log')
     if ($From -eq "$src\bin") { $skip += 'versao.txt' }
-    robocopy $From $To /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1 /XF @skip | Out-Null
+    Liberar $From $To
+    $saida = @(robocopy $From $To /E /NDL /NJH /NJS /NP /R:2 /W:1 /XF @skip)
     if ($LASTEXITCODE -ge 8) {
+        # qual arquivo falhou (a linha com o código do erro e a explicação) e quem está usando algo da instalação
+        for ($i = 0; $i -lt $saida.Count; $i++) { if ($saida[$i] -match '\(0x[0-9A-Fa-f]{8}\)') { Write-Host $saida[$i]; Write-Host $saida[$i + 1] } }
+        $quem = @(Get-Process | ForEach-Object { $p = $_; try { $p.Modules | Where-Object { $_.FileName -like "$dest\*" } | ForEach-Object { "$($p.ProcessName) ($($p.Id)): $($_.ModuleName)" } } catch { } } | Sort-Object -Unique)
+        if ($quem) { Write-Host 'Programs using files of the installed WacOS:'; $quem | ForEach-Object { Write-Host "  $_" } }
         throw "Copy failed ($LASTEXITCODE): $From -> $To"
     }
 }
@@ -116,16 +137,39 @@ if (Get-Process WacOSTitleBars -ErrorAction SilentlyContinue) {
 }
 
 # Reconfira inclusive os residentes e os apps abertos durante a saída do Shell.
-for ($i = 0; $i -lt 10 -and (Get-Process $apps -ErrorAction SilentlyContinue); $i++) {
+# O Shell, ao sair, leva só o Finder reserva (escondido) e a Captura residente. Uma janela do Finder aberta continua, e é
+# comum: o instalador costuma ser aberto por ela. Pede às janelas que fechem (numa atualização sozinha, -Silencioso, só
+# com -FecharFinder) e encerra os residentes que sobrarem sem janela.
+$fechar = $FecharFinder -or -not $Silencioso
+$semUso = $residentes + 'WacOSWindow32Host', 'SequoiaWindow32Host'
+function Sobraram {
+    @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $apps -or ($_.Path -and $_.Path -like "$dest\bin\*") })
+}
+for ($i = 0; $i -lt 60; $i++) {
+    $resto = Sobraram
+    if (-not $resto) { break }
+    if ($fechar -and $i % 4 -eq 2) {
+        foreach ($p in $resto | Where-Object { $_.ProcessName -in $residentes -and $_.MainWindowHandle -ne 0 }) { [void]$p.CloseMainWindow() }
+    }
+    if ($i -ge 12) {
+        # sem janela: residentes e ajudantes de qualquer nome que rodem de dentro da instalação
+        $resto | Where-Object { ($_.ProcessName -in $semUso -or ($_.ProcessName -notin $apps)) -and $_.MainWindowHandle -eq 0 } | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
     Start-Sleep -Milliseconds 500
 }
-if (Get-Process $apps -ErrorAction SilentlyContinue) {
-    throw 'Close the remaining WacOS apps before trying again.'
+$resto = Sobraram
+if ($resto) {
+    $nomes = ($resto | ForEach-Object { if ($_.MainWindowTitle) { "$($_.ProcessName) ($($_.MainWindowTitle))" } else { $_.ProcessName } } | Sort-Object -Unique) -join ', '
+    # nada foi trocado ainda: o WacOS que estava aberto volta
+    $antigo = Join-Path $dest 'bin\WacOSShell.exe'
+    if ($shellAberto -and (Test-Path $antigo)) { Start-Process $antigo -WorkingDirectory (Split-Path $antigo) }
+    throw "Still open: $nomes. Close them and run the installer again. / Ainda abertos: $nomes."
 }
 
 # 1. Programas, ícones e sons
 New-Item -ItemType Directory -Force $dest | Out-Null
 Anota "instalando de $src"
+Get-ChildItem $dest -Recurse -File -Filter '*.em-uso-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 # Antes de alterar a instalação, salve apenas os destinos que o pacote pode substituir.
 $backup = $null
 $restored = $true
@@ -164,11 +208,14 @@ try {
             Anota "copiado: $pasta"
         }
     }
-    Get-ChildItem $dest -Recurse -File | Unblock-File  # veio da internet/zip: sem o aviso de "arquivo baixado"
+    Get-ChildItem $dest -Recurse -File | Where-Object { $_.Name -notlike '*.em-uso-*' } | Unblock-File  # veio da internet/zip: sem o aviso de "arquivo baixado"
     # o hospedeiro de 32 bits virou o rundll32 do Windows (build-12): o exe antigo sai
     Remove-Item "$dest\bin\WacOSWindow32Host.exe" -Force -ErrorAction SilentlyContinue
     # o instalador novo (build-15) vai junto: o "Atualizar Agora" do Ajustes abre ele (sem ele, cai neste script)
-    if ($src -ne $dest -and (Test-Path "$src\WacOSSetup.exe")) { Copy-Item "$src\WacOSSetup.exe" "$dest\WacOSSetup.exe" -Force -ErrorAction Stop; Unblock-File "$dest\WacOSSetup.exe" -ErrorAction SilentlyContinue }
+    if ($src -ne $dest -and (Test-Path "$src\WacOSSetup.exe")) {
+        if (Test-Path "$dest\WacOSSetup.exe") { try { [IO.File]::Open("$dest\WacOSSetup.exe", 'Open', 'ReadWrite', 'None').Close() } catch { Rename-Item "$dest\WacOSSetup.exe" ('WacOSSetup.exe.em-uso-' + [guid]::NewGuid().ToString('N').Substring(0, 8)) } }
+        Copy-Item "$src\WacOSSetup.exe" "$dest\WacOSSetup.exe" -Force -ErrorAction Stop; Unblock-File "$dest\WacOSSetup.exe" -ErrorAction SilentlyContinue
+    }
     # Só anunciar a nova versão depois de copiar todas as pastas.
     if ($src -ne $dest -and (Test-Path "$src\bin\versao.txt")) {
         Copy-Item -LiteralPath "$src\bin\versao.txt" -Destination "$dest\bin\versao.txt" -Force
