@@ -3059,6 +3059,24 @@ fn restore_explorer_icons() -> i32 {
     });
     n
 }
+fn live_clickthrough(live: bool, mesa_icones_off: bool) -> bool {
+    live && mesa_icones_off
+}
+fn sync_live_clickthrough() {
+    let pass = live_clickthrough(s().live, shell::setting("mesa_icones", "1") == "0");
+    for m in s().mons.iter() {
+        if m.h.0.is_null() {
+            continue;
+        }
+        unsafe {
+            let ex = GetWindowLongW(m.h, GWL_EXSTYLE);
+            let want = if pass { ex | WS_EX_TRANSPARENT.0 as i32 } else { ex & !(WS_EX_TRANSPARENT.0 as i32) };
+            if want != ex {
+                SetWindowLongW(m.h, GWL_EXSTYLE, want);
+            }
+        }
+    }
+}
 fn set_live(on: bool) {
     let st = s();
     if on == st.live {
@@ -3066,6 +3084,7 @@ fn set_live(on: bool) {
         if on && hide_explorer_icons() > 0 {
             log!("mesa: ícones da mesa do Explorador escondidos de novo (mesa recriada)");
         }
+        sync_live_clickthrough();
         return;
     }
     if on {
@@ -3077,12 +3096,17 @@ fn set_live(on: bool) {
     }
     st.live = on;
     PAPEL_ANIMADO.store(on, std::sync::atomic::Ordering::Relaxed);
+    let pass = live_clickthrough(on, shell::setting("mesa_icones", "1") == "0");
     for m in st.mons.iter_mut() {
         unsafe {
             let ex = GetWindowLongW(m.h, GWL_EXSTYLE);
             // sem WS_EX_NOACTIVATE (que a !49 punha): com ele, clicar num ícone não ativava a mesa e o teclado (Delete,
             // F2, renomear) parava; o MA_NOACTIVATE do clique no vazio basta para o papel vivo não pausar
-            SetWindowLongW(m.h, GWL_EXSTYLE, if on { ex | WS_EX_LAYERED.0 as i32 } else { ex & !(WS_EX_LAYERED.0 as i32) });
+            let mut next = if on { ex | WS_EX_LAYERED.0 as i32 } else { ex & !(WS_EX_LAYERED.0 as i32) };
+            // issue #1289: when live wallpaper makes SequoiaMesa transparent and WacOS desktop icons are off
+            // (mesa_icones=0), let mouse clicks pass through to Explorer's desktop icons / wallpaper underneath.
+            next = if pass { next | WS_EX_TRANSPARENT.0 as i32 } else { next & !(WS_EX_TRANSPARENT.0 as i32) };
+            SetWindowLongW(m.h, GWL_EXSTYLE, next);
             if on {
                 paint_layered(m);
             } else {
@@ -4041,6 +4065,7 @@ fn background_menu(h: HWND, screen: POINT) {
             for it in st.items.iter_mut() {
                 it.sel = false;
             }
+            sync_live_clickthrough();
             redraw();
         }
         19 => toggle_hidden(),
@@ -5565,6 +5590,7 @@ pub fn settings_changed() {
         tick();
     }
     let on = icones_on() as i32;
+    sync_live_clickthrough();
     if st.last_icons >= 0 && on != st.last_icons && primary().is_some() {
         redraw();
     }
@@ -6278,5 +6304,12 @@ mod desktop_wallpaper_tests {
             assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0, 0);
             DestroyWindow(h).unwrap();
         }
+    }
+    #[test]
+    fn live_clickthrough_only_when_live_and_mesa_icons_disabled() {
+        assert!(live_clickthrough(true, true));
+        assert!(!live_clickthrough(true, false));
+        assert!(!live_clickthrough(false, true));
+        assert!(!live_clickthrough(false, false));
     }
 }
