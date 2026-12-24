@@ -33,6 +33,74 @@ pub const WM_APP_ZIPDONE: u32 = WM_APP + 30;
 fn ext_lower(p: &str) -> String {
     std::path::Path::new(p).extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
+fn spans_multiple_folders(paths: &[String]) -> bool {
+    let Some(first) = paths.first() else { return false };
+    let p0 = parent(first).to_lowercase();
+    paths[1..].iter().any(|p| parent(p).to_lowercase() != p0)
+}
+/// Writes CF_HDROP (+ Preferred DropEffect for cut) directly so multi-folder selections (e.g. Search results) keep every item.
+fn set_files_clipboard(paths: &[String], cut: bool) -> bool {
+    let mut wide: Vec<u16> = Vec::new();
+    for p in paths {
+        wide.extend(p.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0);
+    let head = std::mem::size_of::<DROPFILES>();
+    let Some(byte_len) = wide.len().checked_mul(2).and_then(|n| head.checked_add(n)) else {
+        return false;
+    };
+    unsafe {
+        if OpenClipboard(s().hwnd).is_err() {
+            return false;
+        }
+        let mut ok = EmptyClipboard().is_ok();
+        if ok {
+            if let Ok(h) = GlobalAlloc(GHND, byte_len) {
+                let ptr = GlobalLock(h) as *mut u8;
+                if ptr.is_null() {
+                    let _ = GlobalFree(h);
+                    ok = false;
+                } else {
+                    let df = ptr as *mut DROPFILES;
+                    (*df).pFiles = head as u32;
+                    (*df).fWide = true.into();
+                    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr.add(head), wide.len() * 2);
+                    let _ = GlobalUnlock(h);
+                    if SetClipboardData(CF_HDROP.0 as u32, HANDLE(h.0)).is_err() {
+                        let _ = GlobalFree(h);
+                        ok = false;
+                    }
+                }
+            } else {
+                ok = false;
+            }
+        }
+        if ok && cut {
+            let cf = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+            if cf != 0 {
+                if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                    let ptr = GlobalLock(h) as *mut u32;
+                    if ptr.is_null() {
+                        let _ = GlobalFree(h);
+                        ok = false;
+                    } else {
+                        *ptr = DROPEFFECT_MOVE.0;
+                        let _ = GlobalUnlock(h);
+                        if SetClipboardData(cf, HANDLE(h.0)).is_err() {
+                            let _ = GlobalFree(h);
+                            ok = false;
+                        }
+                    }
+                } else {
+                    ok = false;
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
 pub fn run_verb(verb: &str) {
     let mut paths = selected_paths();
     if paths.is_empty() {
@@ -40,6 +108,16 @@ pub fn run_verb(verb: &str) {
     }
     if s().tag_view == VIEW_TRASH && (verb == "copy" || verb == "cut") {
         trash_clipboard(&paths, verb == "cut");
+        return;
+    }
+    // issue #1296: in Search / virtual views, selected files can live in different folders; don't drop everything outside paths[0]'s folder.
+    if (verb == "copy" || verb == "cut") && spans_multiple_folders(&paths) {
+        if crate::modo_foto() {
+            return;
+        }
+        if !set_files_clipboard(&paths, verb == "cut") {
+            flash(&tr("Não foi possível concluir a ação"));
+        }
         return;
     }
     let folder = if s().folder.is_empty() { parent(&paths[0]) } else { s().folder.clone() };
@@ -1206,4 +1284,15 @@ pub fn focus_search(on: bool) {
         crate::kill_timer(crate::T_CARET);
     }
     crate::invalidate();
+}
+#[cfg(test)]
+mod multi_copy_tests {
+    use super::*;
+    #[test]
+    fn spans_multiple_folders_detects_search_selections() {
+        assert!(!spans_multiple_folders(&[]));
+        assert!(!spans_multiple_folders(&[r"C:\a\1.txt".into()]));
+        assert!(!spans_multiple_folders(&[r"C:\a\1.txt".into(), r"c:\A\2.txt".into()]));
+        assert!(spans_multiple_folders(&[r"C:\a\1.txt".into(), r"C:\b\2.txt".into()]));
+    }
 }
