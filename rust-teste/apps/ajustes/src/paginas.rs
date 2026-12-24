@@ -848,15 +848,15 @@ pub fn atualizacao() -> Page {
         rows.push(button(&label, "Atualizar Agora", || {
             // o instalador do WacOS (WacOSSetup.exe, na pasta da instalação): baixa, confere e instala, com janela própria
             let setup = format!("{}\\WacOSSetup.exe", upd_root());
-            if !std::path::Path::new(&upd_script()).exists() {
-                // issue #326: sem a instalação normal, a página da versão nova (o WacOS-Rust.zip está nela)
-                shell_open("https://github.com/renzyxreal/WacOS", None);
-                return;
-            }
             if std::path::Path::new(&setup).exists() {
                 if !shell_open(&setup, Some("--atualizar")) {
                     app2d::message_box(&tr("Não foi possível abrir o instalador do WacOS."), "WacOS", MB_OK | MB_ICONERROR);
                 }
+                return;
+            }
+            if !std::path::Path::new(&upd_script()).exists() {
+                // issue #326: sem a instalação normal, a página da versão nova (o WacOS-Rust.zip está nela)
+                shell_open("https://github.com/renzyxreal/WacOS", None);
                 return;
             }
             let mut c = wz(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"", upd_script()));

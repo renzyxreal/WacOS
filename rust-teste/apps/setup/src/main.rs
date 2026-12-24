@@ -1656,9 +1656,24 @@ fn http_get(host: &str, path: &str, accept: &str, out_file: Option<&str>, prog_:
     body
 }
 fn json_str(j: &str, key: &str, from: usize) -> Option<(String, usize)> {
-    let pk = j[from..].find(&format!("\"{key}\""))? + from;
-    let p_ = j[pk..].find(':')? + pk;
-    let q = j[p_..].find('"')? + p_;
+    let needle = format!("\"{key}\"");
+    let mut search = from;
+    let colon = loop {
+        let rel = j.get(search..)?.find(&needle)?;
+        let pk = search + rel;
+        let after_key = j.get(pk + needle.len()..)?;
+        let ws = after_key.bytes().take_while(|b| b.is_ascii_whitespace()).count();
+        if after_key.as_bytes().get(ws) == Some(&b':') {
+            break pk + needle.len() + ws;
+        }
+        search = pk + needle.len();
+    };
+    let after_colon = j.get(colon + 1..)?;
+    let ws = after_colon.bytes().take_while(|b| b.is_ascii_whitespace()).count();
+    if after_colon.as_bytes().get(ws) != Some(&b'"') {
+        return None;
+    }
+    let q = colon + 1 + ws;
     let mut out = String::new();
     let b: Vec<char> = j[q + 1..].chars().collect();
     let mut i = 0;
@@ -1719,6 +1734,16 @@ fn raw_release_pins_package_and_rejects_stale_manifests() {
     }
     assert!(raw_release(&j.replace("sha256:", "bad:"), "").is_none());
     assert!(raw_release(&j.replace("WacOS-build", "AuthUX-build"), "").is_none());
+}
+
+#[test]
+fn json_str_returns_none_for_null_and_non_string_values() {
+    let j = r#"{"digest": null, "count": 3, "next": "value", "tag_name": "build-74"}"#;
+    assert_eq!(json_str(j, "digest", 0), None);
+    assert_eq!(json_str(j, "count", 0), None);
+    assert_eq!(json_str(j, "tag_name", 0).map(|x| x.0), Some("build-74".into()));
+    let embedded = r#"{"note": "\"tag_name\":\"fake\"", "tag_name": "build-75"}"#;
+    assert_eq!(json_str(embedded, "tag_name", 0).map(|x| x.0), Some("build-75".into()));
 }
 
 fn check_github() {
@@ -2236,7 +2261,11 @@ fn do_update() {
     });
     if ok.is_empty() {
         let code = HTTP_CODE.load(Ordering::SeqCst);
-        fail(&if code > 0 && code != 200 { cf!(t("O download falhou (HTTP %lu). Tente de novo.", "The download failed (HTTP %lu). Try again."), code as i32) } else { t("O download falhou (sem conexão com o GitLab). Tente de novo.", "The download failed (couldn't reach GitLab). Try again.") });
+        fail(&if code > 0 && code != 200 {
+            cf!(t("O download falhou (HTTP %lu). Tente de novo.", "The download failed (HTTP %lu). Try again."), code as i32)
+        } else {
+            format!("{} ({host}). {}", t("O download falhou: sem conexão com", "The download failed: couldn't reach"), t("Tente de novo.", "Try again."))
+        });
         shell_delete(&tmp);
         done(false);
         return;
