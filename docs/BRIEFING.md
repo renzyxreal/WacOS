@@ -245,7 +245,7 @@ Abrir/Salvar do Mac; `*` = todos), `janelas-excluidas.txt`, `Notas\`. Finder: `%
 
 ### 7.3 Atalhos globais (gancho de teclado do Shell)
 Win → Launchpad; Win+Espaço → Spotlight; Win+Tab / Ctrl+Win+↑ → Mission Control; Ctrl+Win+↓ → Exposé do
-app; Win+Q/H/W (atalhos_mac); Win+E → Finder; Win+L → nossa tela de bloqueio quando possível; Alt+Tab →
+app; Win+Q/H/W (atalhos_mac); Win+E → Finder; Win+L → bloqueio do Windows; Ctrl+Win+Q → bloquear; Alt+Tab →
 seletor de apps; Win+Shift+3/4/5 → Captura; sair do Shell Ctrl+Alt+Shift+F12; emergência (devolve o
 Explorador) Ctrl+Alt+Shift+F11.
 
@@ -280,9 +280,8 @@ chaves que faltam em cada idioma (texto novo: pôr no en e, se der, nos outros).
 - **Ícones do Windows trocados**: `tools/icones-sistema.ps1` (HKCU; backup `docs/backup-icones-sistema.json`;
   `-Desfazer`) e `tools/icones-sistema-extra.ps1` (desktop.ini das pastas do usuário + HKLM Shell Icons com
   administrador; backups em `docs/`).
-- **Tela de bloqueio própria** (`bloqueio.cpp`): Win+L do Windows não pode ser desligado sem administrador
-  (a chave `DisableLockWorkstation` é só leitura para o usuário), então a do Windows ainda aparece em
-  alguns casos. A troca completa da tela de logon/bloqueio do Windows é o trabalho do AuthUX (seção 12).
+- **Tela de bloqueio**: bloquear usa sempre o Windows; a tela no visual do Mac do Shell é só prévia
+  (`shell/src/bloqueio.rs`). A troca da tela de logon/bloqueio do Windows é o trabalho do AuthUX (seção 12).
 - **Atualizações**: travadas no 25H2 (`tools/travar-atualizacoes.ps1`, backup `docs/backup-atualizacoes.json`).
 
 ---

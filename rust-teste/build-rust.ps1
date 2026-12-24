@@ -50,6 +50,20 @@ if (-not $SemRecursos) {
     Write-Host "recursos: $((Get-ChildItem $res -Filter *.res).Count) .res em $res"
 } else { Remove-Item Env:WACOS_RES -ErrorAction SilentlyContinue }
 
+# a tela de bloqueio do Mac (AuthUX): o WacOSSettings leva o SHA-256 de cada arquivo dela e só roda como administrador
+# o que confere. A mesma pasta que o tools\empacotar.ps1 põe no pacote; para outra, WACOS_AUTHUX = a mesma do -AuthUX dele
+Remove-Item Env:WACOS_AUTHUX_HASHES -ErrorAction SilentlyContinue
+$authux = @($env:WACOS_AUTHUX, (Join-Path $env:USERPROFILE 'Documents\AuthUX\dist-wacos'), (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'AuthUX\dist-wacos')) |
+    Where-Object { $_ -and (Test-Path (Join-Path $_ 'instalar.ps1')) } | Select-Object -First 1
+if ($authux) {
+    $raizAuthux = (Resolve-Path $authux).Path.TrimEnd('\')
+    $lista = @(Get-ChildItem $raizAuthux -Recurse -File -Force | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($raizAuthux.Length + 1), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
+    # a lista vai na linha de comando do PowerShell elevado, que tem limite de tamanho
+    if ($lista.Count -gt 80) { throw "AuthUX com $($lista.Count) arquivos: o limite da conferência é 80" }
+    $env:WACOS_AUTHUX_HASHES = $lista -join ';'
+    Write-Host "AuthUX: $($lista.Count) arquivos conferidos por SHA-256"
+}
+
 Push-Location $aqui
 try {
     $perfil = @()

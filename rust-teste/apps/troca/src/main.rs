@@ -68,9 +68,9 @@ fn grava_estado(k: &str, v: &str) {
 fn ps(script: &str) -> String {
     let cab = format!(
         "$ErrorActionPreference='SilentlyContinue'; $Cpp='{}'; $Rust='{}'; $Dados='{}'; $Eu={};\n",
-        pasta_cpp().replace('\'', "''"),
-        pasta_rust().replace('\'', "''"),
-        dados().to_string_lossy().replace('\'', "''"),
+        comum::ps::aspas(&pasta_cpp()),
+        comum::ps::aspas(&pasta_rust()),
+        comum::ps::aspas(&dados().to_string_lossy()),
         std::process::id()
     );
     let tudo = cab + FUNCOES + script;
@@ -182,8 +182,8 @@ if ($t) {{
   Set-ScheduledTask -TaskName 'WacOS' -Action $a | Out-Null; Log "tarefa WacOS: $e $g"
 }}
 Reaponta $Rust $Cpp"#,
-        exe.replace('\'', "''"),
-        args.replace('\'', "''")
+        comum::ps::aspas(&exe),
+        comum::ps::aspas(&args)
     ));
 }
 fn troca_para_cpp(motivo: &str) -> i32 {

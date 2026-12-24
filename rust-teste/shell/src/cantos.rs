@@ -62,7 +62,9 @@ fn run(c: usize) {
         "notificacoes" => notificacoes::toggle(),
         "central" => central::toggle(),
         "spotlight" => spotlight::toggle(),
-        "bloquear" => bloqueio::lock(),
+        "bloquear" => {
+            bloqueio::lock();
+        }
         "tela" => unsafe {
             let _ = PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2)); // descansar a tela
         },

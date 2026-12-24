@@ -1049,7 +1049,7 @@ fn start_shell(start_dir: &str, cols: i32, rows: i32) -> bool {
             let mut c = "powershell.exe -NoLogo -NoExit -Command \"$__p = $function:prompt; function global:prompt { $l = $executionContext.SessionState.Path.CurrentLocation; [char]27 + ']9;9;' + $l.ProviderPath + [char]27 + '\\' + (& $__p) }".to_string();
             if !a().run.is_empty() {
                 // roda o script como o "Executar com o PowerShell" do Windows, mas aqui dentro
-                c += &format!("; Set-ExecutionPolicy -Scope Process Bypass -Force; & '{}'", a().run.replace('\'', "''"));
+                c += &format!("; Set-ExecutionPolicy -Scope Process Bypass -Force; & '{}'", comum::ps::aspas(&a().run));
             }
             c + "\""
         };

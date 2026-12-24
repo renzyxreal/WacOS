@@ -4536,7 +4536,9 @@ fn run_extra(id: &str) {
         "calculadora" => open(&format!("{dir}\\{}", nomes::EXE_CALCULATOR)),
         "terminal" => open(&format!("{dir}\\{}", nomes::EXE_TERMINAL)),
         "monitor" => shell::open_monitor(),
-        "bloquear" => bloqueio::lock(),
+        "bloquear" => {
+            bloqueio::lock();
+        }
         "mesa" => mesa::win_key('D' as u16),
         "launchpad" => launchpad::toggle(),
         "spotlight" => spotlight::toggle(),

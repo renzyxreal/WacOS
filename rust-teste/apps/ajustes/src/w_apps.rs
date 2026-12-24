@@ -129,7 +129,7 @@ fn desinstala(a: &App) {
         return;
     }
     if !a.pacote.is_empty() {
-        let pk = a.pacote.replace('\'', "''");
+        let pk = comum::ps::aspas(&a.pacote);
         std::thread::spawn(move || {
             wc::ps_saida(&format!("Remove-AppxPackage -Package '{pk}'"), 120000);
             esquece();

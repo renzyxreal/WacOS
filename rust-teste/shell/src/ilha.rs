@@ -3845,8 +3845,11 @@ fn ia_pc(c: &str, a: &str) -> String {
         }
         "system" => match m.as_str() {
             "lock" => {
-                crate::bloqueio::lock();
-                tr("Tela bloqueada")
+                if crate::bloqueio::lock() {
+                    tr("Tela bloqueada")
+                } else {
+                    comum::idioma::tr_pick("Não consegui bloquear a tela", "I couldn't lock the screen")
+                }
             }
             "sleep" => {
                 std::thread::spawn(|| {

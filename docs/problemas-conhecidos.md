@@ -235,50 +235,22 @@ Lista viva: o que ainda não funciona como no macOS, ou que é limitação do Wi
     menu de boot da placa (F8 na ASUS) e desinstale.
   - Cópia da configuração de boot antes de tudo: `%APPDATA%\Shell\bcd-backup-antes-bootux`.
 
-## Tela de bloqueio (src/shell/bloqueio.cpp)
+## Tela de bloqueio (rust-teste/shell/src/bloqueio.rs)
 
-- Win+L, "Bloquear Tela" no menu da Apple e a tela apagando/suspensão mostram a tela de bloqueio do Sequoia
-  (medida no vídeo de referência): papel de parede da mesa em todos os monitores, data e relógio grandes com
-  vibração (o texto é pintado com o próprio papel de parede desfocado e clareado), foto e nome da conta do
-  Windows, campo "Digite a Senha" que chacoalha na senha errada, fonte de entrada e botão de energia
-  (Suspender / Reiniciar… / Desligar…) no canto. Enter com o campo vazio usa o Windows Hello (PIN/rosto/digital).
-- **Senha própria da tela** (opcional): `Shell.exe --senha-bloqueio` define uma senha só desta tela (a da conta
-  do Windows não muda). Só o resumo PBKDF2-SHA256 com sal vai para `%APPDATA%\Shellloqueio-senha.txt`;
-  apagar esse arquivo (ou "Usar a do Windows" na mesma janela) volta para a senha da conta.
-- Atalhos: Win+L (com a política abaixo) e Ctrl+Win+Q (o Control+Command+Q do Mac, sempre funciona).
-- Sem senha própria, a senha é conferida com `LogonUserW` (logon interativo, conta local ou Microsoft) numa thread; nunca é
-  gravada e a cópia é zerada. Erros que não são "senha errada" (ex.: senha expirada, tipo de logon negado)
-  **não destravam** (issue #78): a tela mostra o erro, oferece o Windows Hello e fica no `bin\shell.log`; a saída é
-  Ctrl+Alt+Del → Bloquear (abaixo). Depois de 3 senhas erradas a tela espera
-  1 min (4: 5 min; 5+: 15 min), para não disparar o bloqueio de conta do Windows (10 tentativas).
-- **Saídas de emergência** (nenhuma deixa a sessão aberta):
-  - Ctrl+Alt+Del → Bloquear → desbloqueie com o PIN/senha do Windows: ao voltar, a nossa tela some sozinha.
-  - Ctrl+Alt+Shift+F12 (sair do Shell) ou o Shell cair com a tela travada: o Windows é bloqueado de verdade
-    (`LockWorkStation`). Um vigia em outro processo (`Shell.exe --vigia <pid>`) faz o mesmo se o Shell for
-    encerrado à força (ex.: Gerenciador de Tarefas pelo Ctrl+Alt+Del).
-- Com a tela travada o gancho do teclado barra Win, Alt+Tab, Alt+Esc, Alt+F4, Ctrl+Esc e Ctrl+Shift+Esc.
-  Ctrl+Alt+Del não dá para barrar no modo usuário (é a saída acima). Nada de políticas, registro ou da tela de
-  bloqueio real do Windows é alterado.
-- **Win+L**: o Windows trata o atalho antes de qualquer gancho de teclado, então ele só chega ao Shell com a
-  política `DisableLockWorkstation=1` em `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System`.
-  O Shell tenta ligá-la ao abrir e apagá-la ao sair (também pelo vigia), mas essa chave só aceita escrita de
-  administrador: numa conta padrão a escrita falha (`bloqueio: ... ERRO ao ligar` no shell.log) e o Win+L
-  continua com a tela do Windows. Neste PC ela foi ligada pelo administrador em 07/11/2026 (pedido do usuário): fica permanente (o Shell não consegue
-  apagar): sem o Shell o Win+L não faz nada, o "Bloquear" some do Ctrl+Alt+Del, e o bloqueio de segurança passa
-  a desconectar a sessão (`WTSDisconnectSession`: tela de login do Windows, volta com o PIN). Desfazer (admin):
+- **Bloquear é sempre o Windows.** Win+L vai direto para ele. Menu da Apple → Bloquear Tela, Ctrl+Win+Q, canto ativo,
+  Central de Controle e Siri chamam o `LockWorkStation`; se o Windows recusar, o Shell desconecta a sessão (tela de
+  login) e, se nem isso der, mostra um aviso. O WacOS não confere senha nenhuma.
+- A tela no visual do Mac que está no Shell é só a **prévia** (Ajustes > Tela Bloqueada > Abrir prévia, ou
+  `WacOSShell.exe --previa-bloqueio`). As opções de relógio, fonte e desfoque mudam só a prévia. O Shell não bloqueia
+  sozinho quando a tela apaga: isso é do Windows (Ajustes > Tela Bloqueada > Exigir senha).
+- A senha própria da tela (`--senha-bloqueio`) não existe mais; o `bloqueio-senha.txt` antigo é apagado ao abrir o Shell.
+- **Política `DisableLockWorkstation`**: versões antigas do WacOS podiam ligá-la, e com ela o Windows recusa o
+  bloqueio (Win+L também). Os Ajustes avisam. Para desligar, no PowerShell como administrador:
   `reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System" /v DisableLockWorkstation /f`.
-  `bloqueio_winl=0` faz o Shell nem tentar. Precisa do gancho da tecla Windows (`tecla_windows_launchpad=1`).
-- Ajustes em `%APPDATA%\Shell\ajustes.txt`:
-  - `bloqueio=0` desliga: Win+L e "Bloquear Tela" voltam a usar o bloqueio do Windows.
-  - `bloqueio_ao_apagar=0`: não trava quando a tela apaga ou o PC suspende (padrão: trava, como o Mac).
-    Se o Windows também pedir login ao acordar, desbloquear lá já tira a nossa.
-  - `bloqueio_desfoque=1`: papel de parede desfocado (o vídeo do Sequoia mostra nítido, que é o padrão).
-- Testes sem travar nada: `Shell.exe --testar-bloqueio` (a tela por ~3,5 s, chacoalha sozinha, não confere
-  senha) e `Shell.exe --bloqueio-png saida.png 1920 1080 <fase 1-3> <ms> [chacoalho_ms] [n_bolinhas]` (imagem).
-- Limites: a foto vem de `HKLM\...\AccountPicture\Users\<SID>` (sem foto: monograma); sem Wi-Fi no canto
-  (o vídeo só mostra fonte de entrada e energia; bateria aparece em notebooks). A janela do Windows Hello é do
-  sistema, não no visual do Mac. Se a sua conta só entra por PIN e a senha da conta Microsoft nunca foi digitada
-  neste PC, o `LogonUserW` pode recusar a senha: use o Windows Hello (Enter) ou a saída do Ctrl+Alt+Del.
+- A troca da tela de login/bloqueio do próprio Windows é o AuthUX (experimental). Os Ajustes só rodam o instalador
+  dele como administrador a partir de uma cópia em `%ProgramFiles%\WacOS-AuthUX` cujos arquivos batem com o SHA-256
+  gravado pelo `build-rust.ps1`. Pacote montado com `-AuthUX <pasta>`: compile com `WACOS_AUTHUX` apontando para a
+  mesma pasta, senão os Ajustes se recusam a instalar.
 
 ## Inicialização automática do Shell
 

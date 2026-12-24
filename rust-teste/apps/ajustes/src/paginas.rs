@@ -1004,8 +1004,8 @@ fn set_shell_auto_start(on: bool) {
         }
         return;
     }
-    // texto entre aspas simples do PowerShell: a aspa simples dobra (pasta de um usuário como O'Brien)
-    let lit = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    // texto entre aspas simples do PowerShell: as aspas simples dobram (pasta de um usuário como O'Brien)
+    let lit = |s: &str| format!("'{}'", comum::ps::aspas(s));
     let exe = format!("{}\\WacOSShell.exe", bin_dir());
     let user = format!("{}\\{}",std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
     // ao fazer logon, só para este usuário, com os privilégios mais altos: o gancho do teclado só recebe as teclas dos

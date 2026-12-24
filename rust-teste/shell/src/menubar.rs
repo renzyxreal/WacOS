@@ -3045,7 +3045,9 @@ fn run(id: i32, app: Option<&mut App>) {
             // como no Mac: alerta com o ícone do computador, Cancelar | Reiniciar/Desligar
             105 => alertas::confirm(&tr("Tem certeza de que deseja reiniciar o computador agora?"), "", &tr("Reiniciar"), Box::new(|| shutdown(EWX_REBOOT)), icone_pc()),
             106 => alertas::confirm(&tr("Tem certeza de que deseja desligar o computador agora?"), "", &tr("Desligar"), Box::new(|| shutdown(EWX_POWEROFF)), icone_pc()),
-            107 => bloqueio::lock(),
+            107 => {
+                bloqueio::lock();
+            }
             108 => alertas::confirm(&tr("Tem certeza de que deseja encerrar todos os aplicativos e sair agora?"), "", &tr("Encerrar Sessão"), Box::new(|| {
                 let _ = ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0));
             }), icone_pc()),

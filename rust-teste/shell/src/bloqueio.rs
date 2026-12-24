@@ -1,11 +1,10 @@
-//! O Windows faz o bloqueio real. A interface do Shell permanece disponível para prévia.
+//! Bloquear é sempre o bloqueio do Windows (lock). O resto do arquivo é só a PRÉVIA do visual (--previa-bloqueio e o modo
+//! foto): ela não confere senha nenhuma e não mexe na sessão.
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use comum::windows::core::*;
-use comum::windows::Foundation::IAsyncOperation;
-use comum::windows::Security::Credentials::UI::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
@@ -14,26 +13,21 @@ use comum::windows::Win32::Graphics::Dxgi::Common::*;
 use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::NetworkManagement::NetManagement::*;
 use comum::windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-use comum::windows::Win32::Security::Cryptography::*;
 use comum::windows::Win32::Security::*;
-use comum::windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use comum::windows::Win32::System::Power::*;
 use comum::windows::Win32::System::Registry::*;
 use comum::windows::Win32::System::RemoteDesktop::*;
 use comum::windows::Win32::System::Shutdown::*;
-use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
+use comum::windows::Win32::System::SystemInformation::GetLocalTime;
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::System::WindowsProgramming::GetUserNameW;
-use comum::windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
-use crate::{anim, apps, dock, liquid, log, menubar, shell, ui};
+use crate::{anim, apps, liquid, log, shell, ui};
 
 const WM_BQ_FRAME: u32 = WM_APP + 50;
-const WM_BQ_RESULT: u32 = WM_APP + 51;
-const WM_BQ_HELLO: u32 = WM_APP + 52;
 const IN_MS: f64 = 520.0;
 const OUT_MS: f64 = 480.0;
 const SHAKE_MS: f64 = 520.0;
@@ -44,13 +38,8 @@ const UNLOCKING: i32 = 3;
 const FIELD_W: f32 = 120.0;
 const FIELD_H: f32 = 20.5;
 const AVATAR: f32 = 53.0;
-const PBKDF2_ITER: u64 = 200_000;
-/// GUID_CONSOLE_DISPLAY_STATE (a tela acendeu/apagou)
-const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
 
 static PHASE: AtomicI32 = AtomicI32::new(HIDDEN);
-static HELLO_OK: AtomicBool = AtomicBool::new(false);
-static HELLO_BUSY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct Mon {
@@ -66,29 +55,20 @@ struct Mon {
 #[derive(Default)]
 struct S {
     hi: HINSTANCE,
-    ctl: HWND,
     mons: Vec<Mon>,
     phase_at: f64,
-    user: String,
     display: String,
     avatar_path: String,
-    /// e-mail da conta Microsoft ligada à conta do Windows (vazio = conta local)
-    msa: String,
     avatar_img: Option<ui::Img>,
     avatar: Option<ID2D1Bitmap>,
-    /// só enquanto digita; zerado ao conferir/sair
-    pw: Vec<u16>,
-    checking: bool,
+    /// quantas teclas foram digitadas na prévia (só as bolinhas; o texto não é guardado)
+    typed: usize,
     menu_open: bool,
     preview: bool,
-    fails: i32,
     menu_hover: i32,
     shake_at: f64,
     caret_at: f64,
-    wait_until: u64,
     msg: String,
-    end_event: HANDLE,
-    locked_event: HANDLE,
     power_rc: RectF,
     menu_rc: RectF,
 }
@@ -99,101 +79,49 @@ fn s() -> &'static mut S {
 fn phase() -> i32 {
     PHASE.load(Ordering::SeqCst)
 }
-/// Bloqueio real pelo Windows.
-fn lock_windows() {
+/// O Windows recusa o LockWorkStation com a política DisableLockWorkstation ligada (versões antigas do WacOS a ligavam).
+pub fn policy_blocks_lock() -> bool {
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| unsafe {
+        let mut v = 0u32;
+        let mut cb = 4u32;
+        RegGetValueW(root, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"), w!("DisableLockWorkstation"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut cb)).is_ok() && v != 0
+    })
+}
+/// Bloqueio real pelo Windows; se ele recusar, desconecta a sessão (tela de login). false = nada travou.
+fn lock_windows() -> bool {
     unsafe {
-        if LockWorkStation().is_err() {
-            let _ = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, false);
+        let Err(e) = LockWorkStation() else { return true };
+        log!("bloqueio: LockWorkStation falhou ({e}); política DisableLockWorkstation: {}", policy_blocks_lock());
+        let Err(e) = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, false) else { return true };
+        log!("bloqueio: WTSDisconnectSession também falhou ({e}): a tela NÃO foi bloqueada");
+    }
+    std::thread::spawn(|| unsafe {
+        let text = wz(&comum::idioma::tr_pick("O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", "Windows did not allow the screen to be locked. This computer is still unlocked."));
+        let title = wz(&comum::idioma::tr_pick("A tela não foi bloqueada", "The screen was not locked"));
+        MessageBoxW(None, pc(&text), pc(&title), MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+    });
+    false
+}
+/// Ao abrir o Shell: apaga o resumo da antiga senha própria da tela (nada mais o usa) e registra se a política que
+/// impede o bloqueio está ligada.
+pub fn startup_check() {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if std::fs::remove_file(format!("{appdata}\\Shell\\bloqueio-senha.txt")).is_ok() {
+            log!("bloqueio: senha antiga da tela apagada (não é mais usada)");
         }
     }
-}
-fn enabled() -> bool {
-    shell::setting("bloqueio", "1") != "0"
-}
-fn wipe(v: &mut Vec<u16>) {
-    for c in v.iter_mut() {
-        unsafe { std::ptr::write_volatile(c, 0) };
-    }
-    v.clear();
-}
-// ---- senha própria da tela (opcional): só o resumo PBKDF2-SHA256 com sal, em %APPDATA%\Shell\bloqueio-senha.txt
-fn pass_file() -> String {
-    format!("{}\\Shell\\bloqueio-senha.txt", std::env::var("APPDATA").unwrap_or_default())
-}
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-fn derive(pw: &[u16], salt: &[u8], iter: u64) -> Option<[u8; 32]> {
-    unsafe {
-        let mut alg = BCRYPT_ALG_HANDLE::default();
-        if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, None, BCRYPT_ALG_HANDLE_HMAC_FLAG).is_err() {
-            return None;
-        }
-        let mut u = String::from_utf16_lossy(pw).into_bytes();
-        let mut out = [0u8; 32];
-        let ok = BCryptDeriveKeyPBKDF2(alg, Some(&u), Some(salt), iter, &mut out, 0).is_ok();
-        for b in u.iter_mut() {
-            std::ptr::write_volatile(b, 0);
-        }
-        let _ = BCryptCloseAlgorithmProvider(alg, 0);
-        ok.then_some(out)
+    if policy_blocks_lock() {
+        log!("bloqueio: ATENÇÃO, a política DisableLockWorkstation está ligada: o Windows recusa bloquear a tela");
     }
 }
-fn has_own_password() -> bool {
-    std::path::Path::new(&pass_file()).exists()
-}
-fn save_own_password(pw: &[u16]) -> bool {
-    let mut salt = [0u8; 16];
-    if unsafe { BCryptGenRandom(None, &mut salt, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_err() {
-        return false;
-    }
-    let Some(h) = derive(pw, &salt, PBKDF2_ITER) else { return false };
-    std::fs::write(pass_file(), format!("pbkdf2-sha256${PBKDF2_ITER}${}${}\n", hex(&salt), hex(&h))).is_ok()
-}
-/// 1 = certa, 0 = errada, -1 = arquivo ilegível (cai na senha do Windows)
-fn check_own_password(pw: &[u16]) -> i32 {
-    let Ok(t) = std::fs::read_to_string(pass_file()) else { return -1 };
-    let p: Vec<&str> = t.trim().split('$').collect();
-    if p.len() != 4 || p[0] != "pbkdf2-sha256" || p[2].len() != 32 || p[3].len() != 64 {
-        return -1;
-    }
-    let Ok(iter) = p[1].parse::<u64>() else { return -1 };
-    if iter < 1000 {
-        return -1;
-    }
-    let salt: Vec<u8> = (0..16).filter_map(|i| u8::from_str_radix(&p[2][2 * i..2 * i + 2], 16).ok()).collect();
-    if salt.len() != 16 {
-        return -1;
-    }
-    let Some(h) = derive(pw, &salt, iter) else { return -1 };
-    let got = hex(&h);
-    let diff = got.bytes().zip(p[3].bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)); // sem sair cedo
-    if diff == 0 {
-        1
-    } else {
-        0
-    }
-}
-/// quem é o usuário: nome de exibição, foto da conta e se é conta Microsoft (a senha de verdade é a da conta Microsoft,
-/// que o LogonUserW só confere com "MicrosoftAccount\<e-mail>": issue #8)
+/// quem é o usuário: nome de exibição e foto da conta (para a prévia)
 fn load_user() {
     let st = s();
     unsafe {
         let mut u = [0u16; 256];
         let mut n = u.len() as u32;
         let _ = GetUserNameW(PWSTR(u.as_mut_ptr()), &mut n);
-        st.user = from_w(&u);
-        st.display = st.user.clone();
-        st.msa.clear();
-        let mut p24: *mut u8 = std::ptr::null_mut();
-        if NetUserGetInfo(None, PCWSTR(u.as_ptr()), 24, &mut p24) == NERR_Success && !p24.is_null() {
-            let ui24 = &*(p24 as *const USER_INFO_24);
-            if ui24.usri24_internet_identity.as_bool() && !ui24.usri24_internet_principal_name.is_null() {
-                st.msa = ui24.usri24_internet_principal_name.to_string().unwrap_or_default();
-            }
-            NetApiBufferFree(Some(p24 as *const _));
-        }
-        log!("bloqueio: conta {}", if st.msa.is_empty() { "local" } else { "Microsoft" });
+        st.display = from_w(&u);
         let mut p2: *mut u8 = std::ptr::null_mut();
         if NetUserGetInfo(None, PCWSTR(u.as_ptr()), 2, &mut p2) == NERR_Success && !p2.is_null() {
             let ui2 = &*(p2 as *const USER_INFO_2);
@@ -208,9 +136,9 @@ fn load_user() {
         // a foto da conta (AccountPicture, pelo SID)
         let mut tok = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_ok() {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u64; 32]; // alinhado para o TOKEN_USER
             let mut got = 0u32;
-            if GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr() as *mut _), buf.len() as u32, &mut got).is_ok() {
+            if GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr() as *mut _), std::mem::size_of_val(&buf) as u32, &mut got).is_ok() {
                 let mut sid = PWSTR::null();
                 if ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut sid).is_ok() {
                     let key = format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\{}", sid.to_string().unwrap_or_default());
@@ -800,12 +728,11 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     let stt = ((now - st.shake_at) / SHAKE_MS) as f32;
     let sx = if (0.0..1.0).contains(&stt) { 15.0 * (stt * 2.0 * std::f32::consts::PI * 3.5).sin() * (1.0 - stt).powf(1.6) } else { 0.0 };
     let f = rf(cx - fw / 2.0 + sx, field_top, cx + fw / 2.0 + sx, field_top + fh);
-    let waiting = GetTickCount64() < st.wait_until;
     // "Animações líquidas": o campo da senha é vidro do rust-glass sobre o papel de parede (com o chacoalhar)
     let rt_: ID2D1RenderTarget = dc.cast().unwrap();
     let liq = comum::liquido::ligado() && bot_a > 0.99 && comum::kit::vidro_liquido(&rt_, f, fh / 2.0, true, comum::liquido::Material::REGULAR, false);
     if !liq {
-        br.SetColor(&col(1.0, 1.0, 1.0, if waiting { 0.22 } else { 0.36 } * bot_a));
+        br.SetColor(&col(1.0, 1.0, 1.0, 0.36 * bot_a));
         dc.FillRoundedRectangle(&rr(f, fh / 2.0, fh / 2.0), &br);
     }
     if serif {
@@ -820,24 +747,24 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     }
     let cy = (f.top + f.bottom) / 2.0;
     let caret_on = ((now - st.caret_at) % 1060.0) < 530.0;
-    if !st.pw.is_empty() {
+    if st.typed > 0 {
         // bolinhas
         br.SetColor(&col(1.0, 1.0, 1.0, 0.95 * bot_a));
         let mut x = f.left + 11.0;
-        for _ in 0..st.pw.len() {
+        for _ in 0..st.typed {
             if x >= f.right - 26.0 {
                 break;
             }
             dc.FillEllipse(&ell(pt(x, cy), 2.6, 2.6), &br);
             x += 7.2;
         }
-        if !st.checking && caret_on {
+        if caret_on {
             dc.FillRectangle(&rf(x - 1.5, cy - 6.0, x - 0.5, cy + 6.0), &br);
         }
-    } else if let Some(l) = lay(&tr(if waiting { "Aguarde…" } else { "Digite a Senha" }), "SF Pro Text", 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, 300.0, false) {
+    } else if let Some(l) = lay(&tr("Digite a Senha"), "SF Pro Text", 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, 300.0, false) {
         br.SetColor(&col(1.0, 1.0, 1.0, 0.55 * bot_a));
         draw_at(dc, &l, f.left + 10.0 + width_of(&l) / 2.0, cy + 4.0, &br.cast().unwrap());
-        if !st.checking && !waiting && caret_on {
+        if caret_on {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.9 * bot_a));
             dc.FillRectangle(&rf(f.left + 9.0, cy - 6.0, f.left + 10.0, cy + 6.0), &br);
         }
@@ -846,19 +773,11 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         // Caps Lock ligado, como no Mac
         br.SetColor(&col(1.0, 1.0, 1.0, 0.8 * bot_a));
         if let Some(l) = lay("⇪", "SF Pro Text", 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, 30.0, false) {
-            draw_at(dc, &l, f.right - if st.pw.is_empty() { 11.0 } else { 27.0 }, cy + 4.0, &br.cast().unwrap());
+            draw_at(dc, &l, f.right - if st.typed == 0 { 11.0 } else { 27.0 }, cy + 4.0, &br.cast().unwrap());
         }
     }
     let c = pt(f.right - 11.0, cy);
-    if st.checking {
-        // girando enquanto confere (uma volta por segundo)
-        let a0 = ((now / 1000.0 * 6.283) % 6.283) as f32;
-        for i in 0..8 {
-            let a = a0 + i as f32 * 0.785;
-            br.SetColor(&col(1.0, 1.0, 1.0, (0.2 + 0.8 * i as f32 / 7.0) * bot_a));
-            dc.DrawLine(pt(c.x + 3.0 * a.cos(), c.y + 3.0 * a.sin()), pt(c.x + 6.0 * a.cos(), c.y + 6.0 * a.sin()), &br, 1.3, None);
-        }
-    } else if !st.pw.is_empty() {
+    if st.typed > 0 {
         // botão de entrar (seta no círculo)
         br.SetColor(&col(1.0, 1.0, 1.0, 0.38 * bot_a));
         dc.FillEllipse(&ell(c, 7.5, 7.5), &br);
@@ -867,10 +786,8 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     }
     let mut hint = st.msg.clone();
     if hint.is_empty() && serif {
-        // como o Mac ("Touch ID or Enter Password"), sempre embaixo do campo
-        hint = if HELLO_OK.load(Ordering::SeqCst) { tr_pick("Windows Hello ou Digite a Senha", "Windows Hello or Enter Password") } else { tr_pick("Digite a Senha", "Enter Password") };
-    } else if hint.is_empty() && HELLO_OK.load(Ordering::SeqCst) && st.pw.is_empty() {
-        hint = tr("Pressione Enter para usar o Windows Hello");
+        // como o Mac, sempre embaixo do campo
+        hint = tr_pick("Digite a Senha", "Enter Password");
     }
     if !hint.is_empty() {
         if let Some(l) = lay(&hint, "SF Pro Text", if serif { 11.0 } else { 10.0 }, DWRITE_FONT_WEIGHT_SEMI_BOLD, if serif { 260.0 } else { 190.0 }, true) {
@@ -930,11 +847,8 @@ fn primary_idx() -> Option<usize> {
 fn primary_h() -> HWND {
     primary_idx().map(|i| s().mons[i].h).unwrap_or_default()
 }
-/// a tela de bloqueio fica por cima de tudo e com o teclado
-fn assert_top(focus: bool) {
-    if HELLO_BUSY.load(Ordering::SeqCst) {
-        return; // a janela do Windows Hello precisa ficar na frente
-    }
+/// a prévia fica por cima de tudo e com o teclado
+fn assert_top() {
     unsafe {
         for m in &s().mons {
             if !m.h.0.is_null() {
@@ -942,21 +856,9 @@ fn assert_top(focus: bool) {
             }
         }
         let p = primary_h();
-        if focus && !p.0.is_null() {
-            let fg = GetForegroundWindow();
-            if fg != p {
-                // Win+L tira o direito de trazer a janela para a frente e o SetForegroundWindow falha em silêncio: a
-                // tela ficava sem o teclado até um clique (Zeus Live no Discord). Presa à thread da janela da frente,
-                // a troca é aceita
-                let cur = GetCurrentThreadId();
-                let dono = GetWindowThreadProcessId(fg, None);
-                let presa = dono != 0 && dono != cur && AttachThreadInput(cur, dono, true).as_bool();
-                let _ = SetForegroundWindow(p);
-                if presa {
-                    let _ = AttachThreadInput(cur, dono, false);
-                }
-                let _ = SetFocus(p);
-            }
+        if !p.0.is_null() {
+            let _ = SetForegroundWindow(p);
+            let _ = SetFocus(p);
         }
     }
 }
@@ -970,12 +872,7 @@ fn finish() {
     st.mons.clear();
     st.avatar = None;
     PHASE.store(HIDDEN, Ordering::SeqCst);
-    unsafe {
-        if !st.locked_event.is_invalid() {
-            let _ = ResetEvent(st.locked_event);
-        }
-    }
-    log!("bloqueio: tela liberada");
+    log!("bloqueio: prévia fechada");
     if st.preview && !ui::em_foto() {
         unsafe { PostQuitMessage(0) }; // a prévia (--previa-bloqueio) termina aqui
     }
@@ -985,127 +882,15 @@ fn unlock(why: &str) {
     if phase() != LOCKED && phase() != LOCKING {
         return;
     }
-    log!("bloqueio: desbloqueado ({why})");
-    wipe(&mut st.pw);
+    log!("bloqueio: fechando a prévia ({why})");
+    st.typed = 0;
     st.menu_open = false;
     st.msg.clear();
-    st.fails = 0;
-    st.wait_until = 0;
     PHASE.store(UNLOCKING, Ordering::SeqCst);
     st.phase_at = anim::now();
-    if !st.preview {
-        dock::set_fullscreen(false);
-        menubar::set_fullscreen(false, HMONITOR::default(), HWND::default());
-    }
     ui::frame_clock(primary_h(), WM_BQ_FRAME, true);
 }
 const MSG_ESQUECEU: &str = "Senha incorreta. Esqueceu? Ctrl\u{2060}+\u{2060}Alt\u{2060}+\u{2060}Del → Bloquear usa o PIN do Windows.";
-fn fail() {
-    let st = s();
-    st.fails += 1;
-    st.shake_at = anim::now();
-    unsafe {
-        let _ = comum::windows::Win32::System::Diagnostics::Debug::MessageBeep(MESSAGEBOX_STYLE(0xFFFF_FFFF));
-    }
-    let wait = match st.fails {
-        3 => 60_000,
-        4 => 5 * 60_000,
-        f if f >= 5 => 15 * 60_000,
-        _ => 0,
-    };
-    if wait > 0 {
-        st.wait_until = unsafe { GetTickCount64() } + wait;
-        st.msg = tr(if wait == 60_000 { "Tente novamente em 1 minuto. Ou Ctrl\u{2060}+\u{2060}Alt\u{2060}+\u{2060}Del → Bloquear e use o Windows." } else { "Tente novamente mais tarde. Ou Ctrl\u{2060}+\u{2060}Alt\u{2060}+\u{2060}Del → Bloquear e use o PIN do Windows." });
-    } else if st.fails >= 2 {
-        st.msg = tr(MSG_ESQUECEU);
-    }
-}
-/// Windows Hello (o "Touch ID" daqui): rosto, digital ou o PIN, na janela do próprio Windows
-fn start_hello(h: HWND) {
-    if !HELLO_OK.load(Ordering::SeqCst) || HELLO_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hk = h.0 as isize;
-    std::thread::spawn(move || {
-        let ok = (|| -> Result<bool> {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
-                let op: IAsyncOperation<UserConsentVerificationResult> = interop.RequestVerificationForWindowAsync(HWND(hk as *mut _), &HSTRING::from(tr("Desbloquear a tela")))?;
-                Ok(op.get()? == UserConsentVerificationResult::Verified)
-            }
-        })()
-        .unwrap_or(false);
-        unsafe {
-            let _ = PostMessageW(HWND(hk as *mut _), WM_BQ_HELLO, WPARAM(ok as usize), LPARAM(0));
-        }
-    });
-}
-const ERROR_LOGON_FAILURE_: u32 = 1326;
-const ERROR_ACCOUNT_RESTRICTION_: u32 = 1327;
-const ERROR_ACCOUNT_LOCKED_OUT_: u32 = 1909;
-fn logon(user: &str, dom: Option<&str>, pw: &[u16]) -> (bool, u32) {
-    unsafe {
-        let mut tok = HANDLE::default();
-        let mut pwz = pw.to_vec();
-        pwz.push(0);
-        let dw = dom.map(wz);
-        let r = LogonUserW(pc(&wz(user)), dw.as_ref().map(|d| pc(d)).unwrap_or(PCWSTR::null()), PCWSTR(pwz.as_ptr()), LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &mut tok);
-        let e = if r.is_ok() { 0 } else { GetLastError().0 };
-        for c in pwz.iter_mut() {
-            std::ptr::write_volatile(c, 0);
-        }
-        if !tok.is_invalid() {
-            let _ = CloseHandle(tok);
-        }
-        (r.is_ok(), e)
-    }
-}
-fn submit(h: HWND) {
-    let st = s();
-    if st.checking || phase() != LOCKED || st.preview {
-        return;
-    }
-    if unsafe { GetTickCount64() } < st.wait_until {
-        st.shake_at = anim::now();
-        return;
-    }
-    if st.pw.is_empty() {
-        start_hello(h);
-        return;
-    }
-    st.checking = true;
-    let mut pw = st.pw.clone(); // cópia só para a thread, zerada logo depois
-    wipe(&mut st.pw);
-    let (user, msa) = (st.user.clone(), st.msa.clone());
-    let hk = h.0 as isize;
-    std::thread::spawn(move || {
-        let own = if has_own_password() { check_own_password(&pw) } else { -1 }; // senha própria da tela, se definida
-        let (mut ok, mut err);
-        if own >= 0 {
-            ok = own == 1;
-            err = if ok { 0 } else { ERROR_LOGON_FAILURE_ };
-        } else if !msa.is_empty() {
-            // conta Microsoft: primeiro pelo e-mail; só se o Windows não souber responder por esse caminho (erro que não é
-            // "senha errada"), pelo nome local. Uma tentativa por Enter: cada erro conta para o bloqueio de conta
-            (ok, err) = logon(&format!("MicrosoftAccount\\{msa}"), None, &pw);
-            if !ok && err != ERROR_LOGON_FAILURE_ && err != ERROR_ACCOUNT_LOCKED_OUT_ {
-                log!("bloqueio: conta Microsoft pelo e-mail deu {err}; tentando pelo nome local");
-                (ok, err) = logon(&user, Some("."), &pw);
-            }
-        } else {
-            (ok, err) = logon(&user, Some("."), &pw);
-        }
-        let had_text = !pw.is_empty();
-        // parece um PIN (só algarismos): o PIN do Windows Hello não passa pelo LogonUserW
-        let pin_like = (4..=32).contains(&pw.len()) && pw.iter().all(|c| (b'0' as u16..=b'9' as u16).contains(c));
-        wipe(&mut pw);
-        let l = err as isize | if had_text { 0x8000_0000 } else { 0 } | if pin_like { 0x4000_0000 } else { 0 };
-        unsafe {
-            let _ = PostMessageW(HWND(hk as *mut _), WM_BQ_RESULT, WPARAM(ok as usize), LPARAM(l));
-        }
-    });
-}
 /// Repouso (menu da Apple, tela de bloqueio, Ilha). GitHub #23: "clico e não acontece nada". O SetSuspendState sem o
 /// privilégio de desligar (SeShutdownPrivilege, ligado só no Desligar/Reiniciar) falha calado, e nos notebooks com
 /// Modern Standby (sem o S3) ele não faz nada mesmo com o privilégio. Agora liga o privilégio, usa o S3 quando o PC tem,
@@ -1133,29 +918,6 @@ pub fn repousar() {
             log!("repouso: sem S3 (Modern Standby {aoac}); desligando a tela");
         }
         let _ = PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2));
-    }
-}
-fn power(i: i32) {
-    s().menu_open = false;
-    if s().preview {
-        return; // prévia: o menu abre, mas não suspende nem desliga nada
-    }
-    unsafe {
-        if i == 0 {
-            log!("bloqueio: suspender");
-            repousar();
-            return;
-        }
-        let mut tok = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut tok).is_ok() {
-            let mut tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
-            let _ = LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut tp.Privileges[0].Luid);
-            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-            let _ = AdjustTokenPrivileges(tok, false, Some(&tp), 0, None, None);
-            let _ = CloseHandle(tok);
-        }
-        log!("bloqueio: {}", if i == 1 { "reiniciar" } else { "desligar" });
-        let _ = ExitWindowsEx(if i == 1 { EWX_REBOOT } else { EWX_SHUTDOWN | EWX_POWEROFF }, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED);
     }
 }
 fn menu_hit(x: f32, y: f32) -> i32 {
@@ -1198,64 +960,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_TIMER => {
-            if w_.0 == 1 && !st.preview && (phase() == LOCKED || phase() == LOCKING) {
-                assert_top(true);
-            }
-            if w_.0 == 2 {
-                if st.wait_until != 0 && GetTickCount64() >= st.wait_until {
-                    st.wait_until = 0;
-                    st.msg.clear();
-                }
-                if phase() == LOCKED {
-                    paint_all();
-                }
-            }
-            LRESULT(0)
-        }
-        WM_BQ_RESULT => {
-            st.checking = false;
-            let (err, had_text, pin_like) = ((l.0 & 0x3FFF_FFFF) as u32, l.0 & 0x8000_0000 != 0, l.0 & 0x4000_0000 != 0);
-            if w_.0 != 0 {
-                unlock("senha");
-                return LRESULT(0);
-            }
-            if err == ERROR_LOGON_FAILURE_ && pin_like && HELLO_OK.load(Ordering::SeqCst) && !HELLO_BUSY.load(Ordering::SeqCst) {
-                log!("bloqueio: não era a senha e parece um PIN: Windows Hello");
-                st.msg = tr("Para usar o PIN, confirme no Windows Hello.");
-                start_hello(h);
+            if w_.0 == 2 && phase() == LOCKED {
                 paint_all();
-                return LRESULT(0);
-            }
-            if err == ERROR_LOGON_FAILURE_ || (err == ERROR_ACCOUNT_RESTRICTION_ && !had_text) {
-                log!("bloqueio: senha incorreta");
-                fail();
-                return LRESULT(0);
-            }
-            if err == ERROR_ACCOUNT_LOCKED_OUT_ {
-                log!("bloqueio: conta travada pelo Windows (1909)");
-                st.shake_at = anim::now();
-                st.msg = tr("O Windows travou a conta por tentativas. Use Ctrl\u{2060}+\u{2060}Alt\u{2060}+\u{2060}Del → Bloquear e o PIN.");
-                return LRESULT(0);
-            }
-            // issue #78 (segurança): qualquer outro erro do LogonUserW (sem servidor de logon, conta desativada, tipo de
-            // logon não permitido...) destravava "para não travar": a tela abria sem o Windows confirmar a senha. Agora fica
-            // travada (falha fechada): o campo treme e mostra o erro; o Windows Hello continua valendo, e Ctrl+Alt+Del →
-            // Bloquear é a saída do Windows. Não conta para a espera das senhas erradas.
-            log!("bloqueio: LogonUserW falhou com {err} (não é senha errada): continua travado");
-            st.shake_at = anim::now();
-            st.msg = comum::cf!(tr("O Windows não confirmou a senha (erro %lu). Tente de novo ou use Ctrl\u{2060}+\u{2060}Alt\u{2060}+\u{2060}Del → Bloquear."), err);
-            if HELLO_OK.load(Ordering::SeqCst) && !HELLO_BUSY.load(Ordering::SeqCst) {
-                start_hello(h);
-            }
-            paint_all();
-            LRESULT(0)
-        }
-        WM_BQ_HELLO => {
-            HELLO_BUSY.store(false, Ordering::SeqCst);
-            if w_.0 != 0 {
-                unlock("Windows Hello");
-            } else {
-                assert_top(true);
             }
             LRESULT(0)
         }
@@ -1288,11 +994,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let k = ui::scale(h);
             let (x, y) = (get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
             if st.menu_open {
-                let i = menu_hit(x, y);
-                st.menu_open = false;
-                if i >= 0 {
-                    power(i);
-                }
+                st.menu_open = false; // prévia: o menu não suspende nem desliga nada
                 paint_all();
                 return LRESULT(0);
             }
@@ -1301,12 +1003,6 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 st.menu_hover = -1;
                 paint_all();
                 return LRESULT(0);
-            }
-            let mut rc = RECT::default();
-            let _ = GetClientRect(h, &mut rc);
-            let (cx, _, _, field_top) = geo(rc.right as f32 / k, rc.bottom as f32 / k);
-            if !st.pw.is_empty() && (x - (cx + field_w() / 2.0 - 11.0)).abs() < 10.0 && (y - (field_top + field_h() / 2.0)).abs() < 10.0 {
-                submit(h);
             }
             LRESULT(0)
         }
@@ -1320,69 +1016,28 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 paint_all();
                 return LRESULT(0);
             }
-            if vk == VK_ESCAPE && st.preview {
+            if vk == VK_ESCAPE {
                 unlock("prévia");
                 return LRESULT(0);
-            }
-            if vk == VK_ESCAPE {
-                wipe(&mut st.pw);
-                paint_all();
-            }
-            if vk == VK_RETURN {
-                submit(h);
             }
             if vk == VK_CAPITAL {
                 paint_all();
             }
-            // PIN com o Num Lock desligado: as teclas do teclado numérico chegam como navegação (Home, Setas…) e não
-            // digitam nada; na tela do Windows o PIN entra do mesmo jeito (Zeus Live no Discord). O scancode sem a
-            // bandeira de estendida distingue o numérico das teclas de navegação de verdade
-            let scan = ((l.0 >> 16) & 0xFF) as u16;
-            let estendida = l.0 & 0x0100_0000 != 0;
-            let num_off = GetKeyState(VK_NUMLOCK.0 as i32) & 1 == 0;
-            let digito = match (vk, scan) {
-                (VK_HOME, 0x47) => Some(b'7' as u16),
-                (VK_UP, 0x48) => Some(b'8' as u16),
-                (VK_PRIOR, 0x49) => Some(b'9' as u16),
-                (VK_LEFT, 0x4B) => Some(b'4' as u16),
-                (VK_CLEAR, 0x4C) => Some(b'5' as u16),
-                (VK_RIGHT, 0x4D) => Some(b'6' as u16),
-                (VK_END, 0x4F) => Some(b'1' as u16),
-                (VK_DOWN, 0x50) => Some(b'2' as u16),
-                (VK_NEXT, 0x51) => Some(b'3' as u16),
-                (VK_INSERT, 0x52) => Some(b'0' as u16),
-                _ => None,
-            };
-            if let Some(d) = digito {
-                if !estendida && num_off && !st.checking && GetTickCount64() >= st.wait_until && st.pw.len() < 256 {
-                    st.pw.push(d);
-                    if st.fails < 2 && st.wait_until == 0 {
-                        st.msg.clear();
-                    }
-                    st.caret_at = anim::now();
-                    paint_all();
-                }
-            }
             LRESULT(0)
         }
         WM_CHAR => {
-            if (phase() != LOCKED && phase() != LOCKING) || st.checking || GetTickCount64() < st.wait_until {
+            if phase() != LOCKED && phase() != LOCKING {
                 return LRESULT(0);
             }
             let c = w_.0 as u16;
             if c == 8 {
-                if let Some(last) = st.pw.last_mut() {
-                    std::ptr::write_volatile(last, 0);
-                    st.pw.pop();
-                }
-            } else if c >= 32 && st.pw.len() < 256 {
-                st.pw.push(c);
+                st.typed = st.typed.saturating_sub(1);
+            } else if c >= 32 && st.typed < 256 {
+                st.typed += 1;
             } else {
                 return LRESULT(0);
             }
-            if st.fails < 2 && st.wait_until == 0 {
-                st.msg.clear();
-            }
+            st.msg.clear();
             st.caret_at = anim::now();
             paint_all();
             LRESULT(0)
@@ -1390,119 +1045,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         _ => DefWindowProcW(h, m, w_, l),
     }
 }
-/// janela escondida: desbloqueio do Windows tira a nossa tela; tela apagada trava; mensagem de fora trava
-unsafe extern "system" fn ctl_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
-    let st = s();
-    let lock_msg = RegisterWindowMessageW(w!("ShellBloquearTela"));
-    if lock_msg != 0 && m == lock_msg {
-        match w_.0 {
-            8 => {
-                // teste do chacoalho, sem senha
-                if phase() == LOCKED {
-                    st.shake_at = anim::now();
-                    st.fails += 1;
-                    st.msg = if st.fails >= 2 { tr(MSG_ESQUECEU) } else { String::new() };
-                }
-            }
-            _ => lock(),
-        }
-        return LRESULT(0);
-    }
-    match m {
-        WM_WTSSESSION_CHANGE => {
-            if w_.0 as u32 == WTS_SESSION_UNLOCK && (phase() == LOCKED || phase() == LOCKING) {
-                unlock("Windows desbloqueado (PIN/senha do Windows)");
-            }
-            LRESULT(0)
-        }
-        WM_POWERBROADCAST => {
-            let ao_apagar = shell::setting("bloqueio_ao_apagar", "1") == "1" && enabled() && phase() == HIDDEN;
-            if w_.0 as u32 == PBT_POWERSETTINGCHANGE {
-                let ps = l.0 as *const POWERBROADCAST_SETTING;
-                if !ps.is_null() && (*ps).PowerSetting == GUID_CONSOLE_DISPLAY_STATE && (*ps).DataLength >= 4 && *((*ps).Data.as_ptr() as *const u32) == 0 && ao_apagar {
-                    log!("bloqueio: tela apagou");
-                    lock();
-                }
-            } else if w_.0 as u32 == PBT_APMSUSPEND && ao_apagar {
-                log!("bloqueio: suspendendo");
-                lock();
-            }
-            LRESULT(1)
-        }
-        _ => DefWindowProcW(h, m, w_, l),
-    }
-}
-/// Vigia o processo do Shell e solicita o bloqueio do Windows se necessário.
-fn start_watchdog() -> bool {
-    let st = s();
-    if !st.end_event.is_invalid() {
-        return false;
-    }
-    unsafe {
-        let pid = GetCurrentProcessId();
-        st.end_event = CreateEventW(None, true, false, pc(&wz(&format!("ShellBloqueioFim-{pid}")))).unwrap_or_default();
-        st.locked_event = CreateEventW(None, true, false, pc(&wz(&format!("ShellBloqueioAtivo-{pid}")))).unwrap_or_default();
-        if st.end_event.is_invalid() || st.locked_event.is_invalid() {
-            for h in [st.end_event, st.locked_event] {
-                if !h.is_invalid() { let _ = CloseHandle(h); }
-            }
-            st.end_event = HANDLE::default();
-            st.locked_event = HANDLE::default();
-            return false;
-        }
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        let mut cmd = wz(&format!("\"{exe}\" --vigia {pid}"));
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-        let mut pi = PROCESS_INFORMATION::default();
-        if CreateProcessW(None, PWSTR(cmd.as_mut_ptr()), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi).is_ok() {
-            let _ = CloseHandle(pi.hThread);
-            let _ = CloseHandle(pi.hProcess);
-            return true;
-        }
-        for h in [st.end_event, st.locked_event] { let _ = CloseHandle(h); }
-        st.end_event = HANDLE::default();
-        st.locked_event = HANDLE::default();
-    }
-    false
-}
 pub fn active() -> bool {
     let p = phase();
     p == LOCKING || p == LOCKED
 }
-/// a tela de bloqueio do Mac (o C++ também não chama mais: bloquear usa o do Windows)
-pub fn create(hi: HINSTANCE) {
-    let st = s();
-    st.hi = hi;
+/// registra a classe da janela da prévia
+fn create(hi: HINSTANCE) {
+    s().hi = hi;
     unsafe {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: w!("ShellBloqueio"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(ctl_proc), hInstance: hi, lpszClassName: w!("ShellBloqueioControle"), ..Default::default() });
-        st.ctl = CreateWindowExW(WS_EX_TOOLWINDOW, w!("ShellBloqueioControle"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, hi, None).unwrap_or_default();
-        if st.ctl.0.is_null() {
-            return;
-        }
-        apps::ours().push(st.ctl);
-        if !st.preview {
-            // a prévia não ouve o Win+L, a sessão nem a tela apagando
-            let _ = ChangeWindowMessageFilterEx(st.ctl, RegisterWindowMessageW(w!("ShellBloquearTela")), MSGFLT_ALLOW, None);
-            let _ = WTSRegisterSessionNotification(st.ctl, NOTIFY_FOR_THIS_SESSION);
-            let _ = RegisterPowerSettingNotification(HANDLE(st.ctl.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
-        }
     }
-    std::thread::spawn(|| {
-        // Windows Hello disponível? (PIN, rosto ou digital configurados)
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        let ok = UserConsentVerifier::CheckAvailabilityAsync().and_then(|a| a.get()).is_ok_and(|v| v == UserConsentVerifierAvailability::Available);
-        HELLO_OK.store(ok, Ordering::SeqCst);
-    });
-    // O bloqueio real usa o Windows; nao desabilitar LockWorkStation.
-    if !st.preview {
-        if !start_watchdog() {
-            log!("bloqueio: vigia indisponivel");
-        }
-    }
-    log!("bloqueio: pronto ({})", if enabled() { "ligado" } else { "desligado: Win+L vai para o Windows" });
 }
 unsafe extern "system" fn mon_cb(hm: HMONITOR, _: HDC, _: *mut RECT, _: LPARAM) -> BOOL {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -1510,32 +1062,24 @@ unsafe extern "system" fn mon_cb(hm: HMONITOR, _: HDC, _: *mut RECT, _: LPARAM) 
     s().mons.push(Mon { r: mi.rcMonitor, primary: mi.dwFlags & MONITORINFOF_PRIMARY != 0, ..Default::default() });
     TRUE
 }
-/// bloquear: a tela de bloqueio do WacOS saiu (21/11/2026, a pedido do usuário): sem ela criada (create), o bloqueio do
-/// Windows
-pub fn lock() {
-    // A interface do Shell e apenas uma previa. A sessao real fica com o Windows.
+/// Bloquear: o Windows (false = nada travou). Só no processo da prévia abre o desenho do WacOS.
+pub fn lock() -> bool {
     if !s().preview {
-        lock_windows();
-        return;
+        return lock_windows();
     }
     shell::load_settings();
     let st = s();
-    if st.preview && st.hi.is_invalid() {
-        return;
-    }
-    if st.hi.is_invalid() || (!enabled() && !st.preview) {
-        lock_windows();
-        return;
+    if st.hi.is_invalid() {
+        return false;
     }
     if active() {
-        return;
+        return true;
     }
     if phase() == UNLOCKING {
         finish();
     }
     load_user();
-    wipe(&mut st.pw);
-    st.checking = false;
+    st.typed = 0;
     st.menu_open = false;
     st.msg.clear();
     st.shake_at = -1e9;
@@ -1544,12 +1088,8 @@ pub fn lock() {
         let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(0));
     }
     let Some(dc) = ui::gpu() else {
-        if st.preview {
-            log!("bloqueio: prévia sem GPU");
-            return;
-        }
-        lock_windows();
-        return;
+        log!("bloqueio: prévia sem GPU");
+        return false;
     };
     for m in st.mons.iter_mut() {
         unsafe {
@@ -1565,28 +1105,16 @@ pub fn lock() {
     }
     let p = primary_h();
     if p.0.is_null() {
-        log!("bloqueio: erro criando a janela; usando o bloqueio do Windows");
+        log!("bloqueio: erro criando a janela da prévia");
         for m in st.mons.iter_mut() {
             free_mon(m);
         }
         st.mons.clear();
-        if !st.preview {
-            lock_windows();
-        }
-        return;
+        return false;
     }
     PHASE.store(LOCKING, Ordering::SeqCst);
     st.phase_at = anim::now();
     st.caret_at = st.phase_at;
-    if !st.preview {
-        unsafe {
-            if !st.locked_event.is_invalid() {
-                let _ = SetEvent(st.locked_event);
-            }
-        }
-        dock::set_fullscreen(true);
-        menubar::set_fullscreen(true, HMONITOR::default(), HWND::default());
-    }
     paint_all();
     unsafe {
         for m in &st.mons {
@@ -1594,66 +1122,12 @@ pub fn lock() {
                 let _ = ShowWindow(m.h, if m.primary { SW_SHOW } else { SW_SHOWNOACTIVATE });
             }
         }
-        assert_top(true);
-        SetTimer(p, 1, 250, None);
+        assert_top();
         SetTimer(p, 2, 1000, None);
     }
     ui::frame_clock(p, WM_BQ_FRAME, true);
-    log!("bloqueio: tela travada ({} monitor(es))", st.mons.len());
-}
-/// Se o Shell sair com a tela travada, solicita o bloqueio do Windows.
-pub fn fallback() {
-    if active() {
-        log!("bloqueio: o Shell saiu com a tela travada: bloqueando o Windows");
-        lock_windows();
-    }
-}
-/// Dispensa o vigia quando o Shell sai normalmente.
-pub fn stop() {
-    let st = s();
-    unsafe {
-        if !st.end_event.is_invalid() {
-            let _ = SetEvent(st.end_event);
-        }
-    }
-}
-/// --vigia <pid>: espera o Shell sair e bloqueia se necessário.
-pub fn watchdog(args: &[String]) -> bool {
-    let Some(i) = args.iter().position(|a| a == "--vigia") else { return false };
-    let pid: u32 = args.get(i + 1).and_then(|x| x.parse().ok()).unwrap_or(0);
-    unsafe {
-        let proc_ = OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok();
-        let ev = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&wz(&format!("ShellBloqueioFim-{pid}")))).ok();
-        let locked = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&wz(&format!("ShellBloqueioAtivo-{pid}")))).ok();
-        if let (Some(p), Some(e)) = (proc_, ev) {
-            if WaitForMultipleObjects(&[e, p], false, INFINITE) == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) && WaitForSingleObject(e, 0) != WAIT_OBJECT_0 {
-                // O Shell saiu sem avisar. Bloqueia se a tela estava travada.
-                if locked.is_some_and(|l| WaitForSingleObject(l, 0) == WAIT_OBJECT_0) {
-                    lock_windows();
-                }
-            }
-        }
-        for h in [proc_, ev, locked].into_iter().flatten() {
-            let _ = CloseHandle(h);
-        }
-    }
+    log!("bloqueio: prévia aberta ({} monitor(es))", st.mons.len());
     true
-}
-/// --senha-bloqueio: define a senha própria da tela (só o resumo é gravado); sem janela própria aqui, pela linha de
-/// comando: --senha-bloqueio=<senha> grava, --senha-bloqueio= remove
-pub fn set_password_cli(arg: &str) -> i32 {
-    if arg.is_empty() {
-        let _ = std::fs::remove_file(pass_file());
-        return 0;
-    }
-    let mut pw: Vec<u16> = arg.encode_utf16().collect();
-    let ok = save_own_password(&pw);
-    wipe(&mut pw);
-    if ok {
-        0
-    } else {
-        1
-    }
 }
 /// --previa-bloqueio: a tela de bloqueio de verdade, ao vivo, sem bloquear nem sair da sessão. Não confere senha, não
 /// mexe no Win+L, no Dock nem na barra, e o menu de energia não faz nada; Esc fecha (e fecha sozinha em 5 minutos)
@@ -1661,8 +1135,7 @@ pub fn previa(hi: HINSTANCE) -> i32 {
     let st = s();
     st.preview = true;
     create(hi);
-    lock();
-    if !active() {
+    if !lock() {
         log!("bloqueio: a prévia não abriu");
         return 1;
     }
@@ -1697,10 +1170,9 @@ pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {
     st.phase_at = now - 2000.0;
     st.caret_at = now;
     if modo == "senha" {
-        st.pw = vec![b'x' as u16; 8];
+        st.typed = 8;
     } else if modo == "erro" {
         st.shake_at = now - 120.0;
-        st.fails = 2;
         st.msg = tr(MSG_ESQUECEU);
     }
     m.s.foto_pos = (0.0, 0.0);
@@ -1708,7 +1180,7 @@ pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {
         unsafe { draw(&dc, &m, tela_w, tela_h, now) };
         ui::gpu_end(&mut m.s);
     }
-    wipe(&mut st.pw);
+    st.typed = 0;
     PHASE.store(HIDDEN, Ordering::SeqCst);
 }
 
