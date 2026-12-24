@@ -2763,10 +2763,29 @@ fn vive_na_bandeja(exe: &str) -> bool {
     let nome = e.rsplit(['\\', '/']).next().unwrap_or(&e);
     SO_NA_BANDEJA.contains(&nome)
 }
+/// o app de conversa que está só na bandeja volta pelo ícone dela. false = não é um deles ou não está aberto
+pub fn abrir_da_bandeja(exe: &str) -> bool {
+    if !vive_na_bandeja(exe) {
+        return false;
+    }
+    crate::memoria::acordar_exe(exe, "volta da bandeja");
+    crate::tray::abrir_pelo_icone(exe)
+}
+#[cfg(test)]
+#[test]
+fn only_chat_apps_come_back_from_the_tray() {
+    for exe in ["D:\\QQ\\QQ.exe", "d:\\weixin\\weixin.exe", "\"C:/Program Files/Tencent/WXWork/WXWork.exe\"", "qq.exe"] {
+        assert!(vive_na_bandeja(exe), "{exe}");
+    }
+    for exe in ["", "C:\\Windows\\notepad.exe", "C:\\QQ\\QQMusic.exe", "C:\\qq.exe\\outro.exe"] {
+        assert!(!vive_na_bandeja(exe), "{exe}");
+        assert!(!abrir_da_bandeja(exe), "{exe}");
+    }
+}
 pub fn activate(a: &mut App) {
     crate::memoria::acordar_exe(&a.exe, "clique no Dock");
     if a.wins.is_empty() {
-        if vive_na_bandeja(&a.exe) && crate::tray::abrir_pelo_icone(&a.exe) {
+        if abrir_da_bandeja(&a.exe) {
             return;
         }
         launch(a, "");
