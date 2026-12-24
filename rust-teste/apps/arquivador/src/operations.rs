@@ -465,7 +465,7 @@ pub fn test(
         let mut done = 0;
         for index in 0..archive.len() {
             cancelled(cancel)?;
-            let name = archive.name_for_index(index).unwrap_or_default().to_owned();
+            let name = archive.name_for_index(index).and_then(|n| n.ok()).map(|n| n.into_owned()).unwrap_or_default();
             let (encrypted, directory) = match archive.by_index_raw(index) {
                 Ok(file) => (file.encrypted(), file.is_dir()),
                 Err(_) => {
@@ -701,7 +701,7 @@ mod tests {
         let entries = archive::list(&path, "", &cancel)?;
         let offset = {
             let mut reader = zip::ZipArchive::new(File::open(&path)?)?;
-            let offset = reader.by_index_raw(0)?.data_start();
+            let offset = reader.by_index_raw(0)?.data_start().expect("data offset");
             offset
         };
         let mut update = File::options().write(true).open(&path)?;

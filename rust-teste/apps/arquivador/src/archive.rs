@@ -252,7 +252,7 @@ fn zip_entry(z: &zip::read::ZipFile<'_, File>) -> Result<Entry> {
         return Err(invalid().into());
     }
     Ok(Entry {
-        path: safe_name(z.name())?,
+        path: safe_name(&z.name()?)?,
         directory: z.is_dir(),
         size: Some(z.size()),
         packed: Some(z.compressed_size()),

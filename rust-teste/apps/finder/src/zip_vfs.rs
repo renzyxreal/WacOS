@@ -79,7 +79,7 @@ impl Archive {
         let mut files = BTreeMap::new();
         for index in 0..zip.len() {
             let entry = zip.by_index_raw(index)?;
-            let Some(path) = member_path(entry.name()) else {
+            let Some(path) = entry.name().ok().and_then(|n| member_path(&n)) else {
                 continue;
             };
             if entry.is_symlink() {

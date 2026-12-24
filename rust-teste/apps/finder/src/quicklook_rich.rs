@@ -285,7 +285,7 @@ pub fn format_zip_summary(path: &str, max_entries: usize) -> Vec<String> {
                 sum_comp = sum_comp.saturating_add(zf.compressed_size());
             }
             if entries.len() < max_entries {
-                entries.push((zf.name().to_string(), zf.size(), is_d));
+                entries.push((zf.name().map(|n| n.into_owned()).unwrap_or_default(), zf.size(), is_d));
             }
         }
     }
