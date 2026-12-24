@@ -1696,6 +1696,10 @@ fn fixo_proprio(rt: &ID2D1RenderTarget, nome: &str) -> Option<ID2D1Bitmap> {
     d().bmps.insert(bk, b.clone());
     b
 }
+/// uma tentativa por app e tamanho: o app que só tem ícone de 48 px não é relido a cada quadro, mas é limpo quando o
+/// ícone é invalidado ou recarregado
+static ICON_TENTOU: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(Vec::new());
+
 fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
     reset_bmps(rt);
     let pk = format!("proprio:{}", a.id);
@@ -1723,10 +1727,8 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
     // guardado é menor que o Dock precisa: outra parte (notificações, Alt+Tab, Palco) pode ter lido o ícone em 64 px e o
     // Dock ampliava esse
     let precisa = (d().large * sc()).min(256.0).round() as i32;
-    // uma tentativa por app e tamanho: o app que só tem ícone de 48 px não é relido a cada quadro
-    static TENTOU: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(Vec::new());
-    let pequeno = !a.mac && (a.iw.max(a.ih) as i32) < precisa && {
-        let mut t = TENTOU.lock().unwrap();
+    let pequeno = !a.icon.is_empty() && !a.mac && (a.iw.max(a.ih) as i32) < precisa && {
+        let mut t = ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner());
         let novo = !t.iter().any(|(id, px)| id == &a.id && *px == precisa);
         if novo {
             t.push((a.id.clone(), precisa));
@@ -4881,6 +4883,7 @@ fn evict_icons_v(ids: &[String]) {
         return;
     }
     d().bmps.retain(|k, _| !ids.iter().any(|id| k.ends_with(&format!(":{id}"))));
+    ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| !ids.contains(id));
     for id in ids {
         d().custom_icon.remove(id);
     }
@@ -4888,6 +4891,7 @@ fn evict_icons_v(ids: &[String]) {
 fn clear_icons_v() {
     d().bmps.clear();
     d().custom_icon.clear();
+    ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 pub fn reload_settings() {
     each(reload_settings_v); // PR #355: em todos os Docks
@@ -5766,5 +5770,23 @@ mod dock_apple_curves_tests {
         assert_eq!(pulo_mac_fase(122_000.0), Some(2_000.0));
         assert_eq!(pulo_mac_fase(124_000.0), None);
         assert_eq!(pulo_mac_fase(180_500.0), Some(500.0));
+    }
+
+    #[test]
+    fn icon_tentou_clears_per_id_and_globally() {
+        let id = "__dock_tentou_test__".to_string();
+        let other = "__dock_tentou_other__".to_string();
+        {
+            let mut t = ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner());
+            t.push((id.clone(), 128));
+            t.push((other.clone(), 128));
+        }
+        ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner()).retain(|(x, _)| x != &id);
+        {
+            let t = ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!t.iter().any(|(x, _)| x == &id));
+            assert!(t.iter().any(|(x, _)| x == &other));
+        }
+        ICON_TENTOU.lock().unwrap_or_else(|e| e.into_inner()).retain(|(x, _)| x != &other);
     }
 }

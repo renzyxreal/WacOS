@@ -1717,14 +1717,15 @@ fn invalidar_tentativas_icone(id: &str) {
 /// ICONES_MAX_TENTATIVAS
 static ICONES_FALHAS: std::sync::Mutex<Vec<(String, u32, u32)>> = std::sync::Mutex::new(Vec::new());
 const ICONES_MAX_TENTATIVAS: u32 = 6;
+const ICONES_COOLDOWN_LONGO_MS: u32 = 60_000;
 /// uma leitura do ícone `chave` não achou nada: agenda outra (1,5 s, 3 s, 6 s...) e, na hora, faz o Dock e os outros
-/// pedirem o ícone de novo; depois de ICONES_MAX_TENTATIVAS desiste até os ícones serem recarregados
+/// pedirem o ícone de novo; depois de ICONES_MAX_TENTATIVAS mantém espera longa sem bloquear a sessão inteira
 fn icone_falhou(chave: String, id: String) {
     let agora = unsafe { GetTickCount() };
     let mut f = ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner());
     let n = match f.iter_mut().find(|x| x.0 == chave) {
         Some(x) => {
-            x.1 += 1;
+            x.1 = x.1.saturating_add(1);
             x.1
         }
         None => {
@@ -1733,9 +1734,9 @@ fn icone_falhou(chave: String, id: String) {
         }
     };
     if n >= ICONES_MAX_TENTATIVAS {
-        f.retain(|x| x.0 != chave);
-        drop(f);
-        ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).push(chave);
+        if let Some(x) = f.iter_mut().find(|x| x.0 == chave) {
+            x.2 = agora.wrapping_add(ICONES_COOLDOWN_LONGO_MS);
+        }
         return;
     }
     let espera = 1500u32 << (n - 1).min(5);
@@ -1868,6 +1869,13 @@ fn ler_icone(a: &App, px: i32, chave: String, trocar: bool) {
         }));
     });
 }
+/// Ignora bitmaps vazios ou totalmente transparentes para que o fallback continue em vez de gravar um slot invisível.
+fn icone_visivel(img: &ui::Img) -> bool {
+    let Some(expected) = (img.w as usize).checked_mul(img.h as usize).and_then(|p| p.checked_mul(4)) else {
+        return false;
+    };
+    expected > 0 && img.px.len() == expected && img.px.chunks_exact(4).any(|p| p[3] > 24)
+}
 fn ensure_icon_agora(a: &mut App, px: i32) {
     if chrome_browser(&a.id, &a.exe) && custom_icon(&a.name, &a.exe).is_empty() {
         // PR #355: o ícone do perfil do Chrome (com a foto ou a letra da pessoa)
@@ -1896,24 +1904,35 @@ fn ensure_icon_agora(a: &mut App, px: i32) {
     // PR #498 (shawn89890916): alguns apps publicam na janela o recurso exato que representa o grupo na barra de tarefas
     for w in &a.wins {
         let res = window_property(w.hwnd, &PKEY_AppUserModel_RelaunchIconResource);
-        if let Some(mut i) = icone_do_recurso(&res, px) {
+        if let Some(mut i) = icone_do_recurso(&res, px).filter(icone_visivel) {
             ui::trim_to_square(&mut i);
             (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
             return;
         }
     }
-    if let Some(mut i) = iphone_mirror_window_icon(a) {
+    if let Some(mut i) = iphone_mirror_window_icon(a).filter(icone_visivel) {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
         return;
     }
     let img = ui::shell_image(&a.launch, px, true)
-        .or_else(|| ui::shell_image(&a.launch, px, false))
-        .or_else(|| if app_da_web(&a.id, &a.exe) { a.wins.iter().find_map(|w| crate::espacos::icon_px(w.hwnd)) } else { None })
-        .or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true).or_else(|| ui::shell_image(&a.exe, px, false)) });
+        .filter(icone_visivel)
+        .or_else(|| ui::shell_image(&a.launch, px, false).filter(icone_visivel))
+        .or_else(|| if app_da_web(&a.id, &a.exe) { a.wins.iter().find_map(|w| crate::espacos::icon_px(w.hwnd).filter(icone_visivel)) } else { None })
+        .or_else(|| {
+            if a.exe.is_empty() {
+                None
+            } else {
+                ui::shell_image(&a.exe, px, true)
+                    .filter(icone_visivel)
+                    .or_else(|| ui::shell_image(&a.exe, px, false).filter(icone_visivel))
+            }
+        });
     if let Some(mut i) = img {
         ui::trim_to_square(&mut i);
-        (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
+        if icone_visivel(&i) {
+            (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
+        }
     }
 }
 fn is_iphone_mirror(exe: &str, windows: &[AppWin]) -> bool {
@@ -3424,5 +3443,28 @@ mod dock_match_tests {
             r"c:\program files\google\chrome\application\chrome.exe",
             r"c:\program files\google\chrome\application\130.0.0.0\chrome.exe"
         ));
+    }
+
+    #[test]
+    fn icone_visivel_rejects_empty_and_transparent_images() {
+        assert!(!icone_visivel(&ui::Img { w: 0, h: 0, px: vec![] }));
+        assert!(!icone_visivel(&ui::Img { w: 2, h: 2, px: vec![0; 16] }));
+        assert!(!icone_visivel(&ui::Img { w: 1, h: 1, px: vec![255, 255, 255, 24] }));
+        assert!(!icone_visivel(&ui::Img { w: 2, h: 2, px: vec![255; 8] }));
+        assert!(icone_visivel(&ui::Img { w: 1, h: 1, px: vec![10, 20, 30, 25] }));
+    }
+
+    #[test]
+    fn icone_falhou_uses_long_cooldown_instead_of_permanent_blacklist() {
+        let id = "__icone_falhou_test__".to_string();
+        let key = format!("{id}|128");
+        ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| k != &key);
+        ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.0 != key);
+        // Prime to ICONES_MAX_TENTATIVAS - 1 so no wakeup threads are spawned by this unit test.
+        ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).push((key.clone(), ICONES_MAX_TENTATIVAS - 1, 0));
+        icone_falhou(key.clone(), id.clone());
+        assert!(!ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).contains(&key));
+        assert!(icone_esperando(&key));
+        ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.0 != key);
     }
 }
