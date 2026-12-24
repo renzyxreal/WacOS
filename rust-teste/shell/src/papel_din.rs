@@ -208,7 +208,13 @@ pub fn recebido(dw: usize, texto: &str) -> bool {
         }
         K_PARADO => {
             if !texto.is_empty() {
+                // o mesmo arquivo pode ter sido regravado: a data nova vale já, sem esperar o cache de 5 s da mesa
+                crate::mesa::papel_regravado(texto);
+                let mesmo = *PARADO.lock().unwrap() == texto;
                 definir_parado(texto);
+                if mesmo {
+                    crate::mesa::papel_din_mudou(false);
+                }
             }
         }
         K_JANELAS => crate::mesa::papel_din_janelas(texto.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
@@ -417,6 +423,8 @@ pub fn heic_processo(args: &[String]) -> i32 {
 #[derive(Clone, PartialEq, Debug, Default)]
 struct Config {
     caminho: String,
+    /// muda a cada escolha no Ajustes (escolher o mesmo arquivo de novo tenta outra vez)
+    escolha: String,
     som: bool,
     pausar_cobertura: bool,
     pausar_economia: bool,
@@ -443,6 +451,9 @@ struct Ctrl {
     ultimo_desejado: Option<Estado>,
     /// o motor caiu (código que não é 0 nem 2): na 3ª vez seguida desiste até trocar de papel
     quedas: u32,
+    /// o arquivo não foi achado (unidade ainda não pronta no login): quando tentar de novo e quantas vezes já tentou
+    tentar_em: Option<Instant>,
+    tentativas: u32,
 }
 static CTRL: Global<Option<Ctrl>> = Global::new(None);
 static HEIC_META: Mutex<Option<(u32, fmt::Heic)>> = Mutex::new(None);
@@ -468,12 +479,15 @@ fn ctrl() -> &'static mut Ctrl {
         heic_gerando: false,
         ultimo_desejado: None,
         quedas: 0,
+        tentar_em: None,
+        tentativas: 0,
     })
 }
 fn ler_config() -> Config {
     let num = |k: &str| shell::setting(k, "").trim().replace(',', ".").parse::<f64>().ok();
     Config {
         caminho: shell::setting("papel_dinamico", "").trim().to_string(),
+        escolha: shell::setting("papel_dinamico_escolha", ""),
         som: shell::setting("papel_dinamico_som", "0") == "1",
         pausar_cobertura: shell::setting("papel_dinamico_pausar_cobertura", "1") != "0",
         pausar_economia: shell::setting("papel_dinamico_pausar_economia", "1") != "0",
@@ -504,7 +518,12 @@ fn aplicar_config(c: Config) {
         return;
     }
     let antes = st.cfg.replace(c.clone()).unwrap_or_default();
-    if antes.caminho != c.caminho {
+    let de_novo = antes.escolha != c.escolha && st.falhou;
+    if antes.caminho != c.caminho || de_novo {
+        if antes.caminho != c.caminho {
+            st.tentativas = 0;
+        }
+        st.tentar_em = None;
         // outro papel (ou desligado): o motor antigo sai, a mesa volta a ser opaca antes dele sumir
         GERACAO.fetch_add(1, Ordering::Relaxed);
         if MOSTRANDO.swap(false, Ordering::Relaxed) {
@@ -562,6 +581,11 @@ fn aplicar_config(c: Config) {
                     log!("papel dinâmico: não deu para usar \"{}\": {e}", c.caminho);
                     st.falhou = true;
                     definir_parado("");
+                    // 2, 4, 8, 16, 32 e 60 s (o Google Drive e unidades de rede demoram a aparecer no login)
+                    if st.tentativas < 6 {
+                        st.tentar_em = Some(Instant::now() + Duration::from_secs((2u64 << st.tentativas).min(60)));
+                        st.tentativas += 1;
+                    }
                 }
             }
         }
@@ -766,6 +790,21 @@ pub fn tique() {
                 crate::mesa::papel_din_aplicar_agora(); // caiu sem avisar
             }
             crate::mesa::papel_din_janelas(Vec::new());
+        }
+    }
+    if !c.caminho.is_empty() && tipo.is_none() {
+        if let Some(t) = st.tentar_em {
+            if Instant::now() >= t {
+                st.tentar_em = None;
+                // como se o mesmo papel tivesse sido escolhido de novo (a contagem de tentativas continua)
+                if let Some(x) = st.cfg.as_mut() {
+                    x.escolha.push('*');
+                }
+                aplicar_config(c);
+            } else {
+                ajustar_timer(2000);
+            }
+            return;
         }
     }
     if c.caminho.is_empty() || tipo.is_none() {
@@ -1026,7 +1065,7 @@ pub fn teste(caminho: &str, saida: &str) -> i32 {
         t0.elapsed().as_millis()
     };
     // dentro da tela as janelas de verdade cobrem a área de teste: a pausa por cobertura não vale
-    let base = Config { caminho: caminho.to_string(), som: false, pausar_cobertura: x0 < 0, pausar_economia: false, pausado: false, escuro: false, lat: -23.5, lon: -46.6 };
+    let base = Config { caminho: caminho.to_string(), escolha: String::new(), som: false, pausar_cobertura: x0 < 0, pausar_economia: false, pausado: false, escuro: false, lat: -23.5, lon: -46.6 };
     aplicar_config(base.clone());
     let Some(tipo) = ctrl().fonte.as_ref().map(|f| f.tipo) else {
         anota!("FALHA: formato não reconhecido: {caminho}");

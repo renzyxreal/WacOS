@@ -218,37 +218,9 @@ pub fn lively_toca(pasta: &str) -> bool {
 }
 
 /// a lista para o Ajustes: projetos do Wallpaper Engine (Workshop) e do Lively achados no PC (pasta, título, prévia)
-/// as pastas da Steam (a instalação, pelo Registro, e as outras bibliotecas do libraryfolders.vdf)
-pub fn bibliotecas_steam() -> Vec<String> {
-    let mut steams = vec!["C:\\Program Files (x86)\\Steam".to_string(), "C:\\Program Files\\Steam".to_string()];
-    unsafe {
-        use comum::windows::Win32::System::Registry::*;
-        let mut buf = [0u16; 512];
-        let mut n = (buf.len() * 2) as u32;
-        if RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)).is_ok() {
-            let p = from_w(&buf).replace('/', "\\");
-            if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
-                steams.insert(0, p);
-            }
-        }
-    }
-    for raiz in steams.clone() {
-        if let Ok(t) = std::fs::read_to_string(format!("{raiz}\\steamapps\\libraryfolders.vdf")) {
-            for l in t.lines() {
-                if let Some(r) = l.trim().strip_prefix("\"path\"") {
-                    let p = r.trim().trim_matches('"').replace("\\\\", "\\");
-                    if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
-                        steams.push(p);
-                    }
-                }
-            }
-        }
-    }
-    steams
-}
 pub fn projetos_instalados() -> Vec<(String, String, String)> {
     let mut pastas: Vec<String> = Vec::new();
-    let steams = bibliotecas_steam();
+    let steams = comum::bibliotecas_steam();
     for s in &steams {
         let ws = format!("{s}\\steamapps\\workshop\\content\\431960");
         if let Ok(rd) = std::fs::read_dir(&ws) {
