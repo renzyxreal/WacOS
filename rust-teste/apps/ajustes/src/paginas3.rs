@@ -1253,6 +1253,8 @@ fn dinamico_grupos(nome_lido: &str) -> Vec<Group> {
     nome.literal_value = true;
     let mut rows = vec![nome];
     if !atual.is_empty() {
+        rows.push(popup("Ajuste do vídeo", &["Preencher", "Ajustar", "Esticar"], || match setting("papel_dinamico_ajuste", "preencher").as_str() { "ajustar" => 1, "esticar" => 2, _ => 0 }, |i| set_setting("papel_dinamico_ajuste", ["preencher", "ajustar", "esticar"][i.clamp(0, 2) as usize])));
+        rows.push(popup("Velocidade", &["0,5×", "1×", "1,5×", "2×"], || match setting("papel_dinamico_velocidade", "1").as_str() { "0.5" => 0, "1.5" => 2, "2" => 3, _ => 1 }, |i| set_setting("papel_dinamico_velocidade", ["0.5", "1", "1.5", "2"][i.clamp(0, 3) as usize])));
         rows.push(flag("Tocar o som do papel de parede", "papel_dinamico_som", "0", ""));
         rows.push(flag("Pausar quando um app cobre a mesa", "papel_dinamico_pausar_cobertura", "1", ""));
         rows.push(flag("Pausar na economia de energia", "papel_dinamico_pausar_economia", "1", ""));
@@ -1459,7 +1461,7 @@ unsafe fn draw_collage(c: &Ctx, paths: &[String], area: RectF, rad: f32, thumb_p
 }
 unsafe fn draw_checkbox(c: &Ctx, r: RectF, checked: bool) {
     if checked {
-        fill_rr(c, r, 4.0, crate::cor_controle(c));
+        fill_rr(c, r, 4.0, c.accent);
         c.br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
         let inset = 3.2;
         let ir = rf(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
@@ -2413,6 +2415,7 @@ pub fn teclado() -> Page {
         flag1("Atalhos do Mac para apps", "atalhos_mac", "1"),
         flag("Alt+Tab: seletor de apps do Mac", "seletor_mac", "1", ""),
         // pedido do usuário (11/12/2026): com mais de uma tela, o seletor pode ficar preso na tela principal
+        flag("Alt+Tab: escolher passando o mouse", "seletor_mouse", "1", "Desligado, o ponteiro parado ou em movimento não muda a escolha do teclado. Clicar num ícone continua abrindo o app."),
         flag("Alt+Tab: seletor só na tela principal", "seletor_tela_principal", "0", "Ligado, o seletor abre sempre no meio da tela principal, mesmo com o ponteiro em outra tela. Desligado, abre na tela onde está o ponteiro, como sempre."),
         flag("Alt+Tab: seletor do Mac também em jogos", "seletor_jogo", "1", "Desligado, com um jogo na frente o Alt+Tab usa o seletor do Windows."),
         // GitLab #12: Alt+` passa pelas janelas do app da frente, como o Cmd+` do Mac
@@ -2472,7 +2475,7 @@ pub fn teclado() -> Page {
         flag1("Atalhos de Espaço do Mac", "atalhos_espaco_mac", "0"),
         note("Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada."),
         flag1("Evitar conflitos com outros mapeadores", "parar_mapeamentos_externos", "0"),
-        note("Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS."),
+        note("Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS."),
     ], "Mapeamento do Teclado", ""));
     p
 }
