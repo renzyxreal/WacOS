@@ -1522,6 +1522,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"Mostra il percorso di ogni opzione ed evidenzia il controllo quando apri un risultato." },
 { L"Busca instantânea|Instant Search", L"Ricerca istantanea" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"Usa Everything quando disponibile e aggiunge filtri di ricerca. Vale dalla prossima ricerca nel Finder." },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"Mostra file nascosti" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"Mostra i file e le cartelle contrassegnati come nascosti in Windows (come AppData). I file che iniziano con un punto vengono già visualizzati per impostazione predefinita. Si applica immediatamente a tutte le finestre aperte del Finder." },
 { L"Não foi possível abrir o instalador do WacOS.", L"Impossibile aprire il programma di installazione di WacOS." },
 { L"Com a Siri desligada, o Spotlight volta ao estilo do macOS Tahoe: a cápsula com a lupa, sem o microfone e sem perguntas à Siri.", L"Con Siri disattivata, Spotlight torna allo stile di macOS Tahoe: la capsula con la lente, senza microfono e senza domande a Siri." },
 { L"Motor do efeito Gênio|Genie animation engine", L"Motore dell’effetto Genio" },

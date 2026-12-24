@@ -1730,6 +1730,8 @@
 { L"Busca instantânea", L"Anında Arama" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.", L"Varsa Everything'i kullanır ve arama filtreleri ekler. Finder'daki bir sonraki aramada geçerli olur." },
 { L"Uses Everything when available and adds search filters. Applies to the next Finder search.", L"Varsa Everything'i kullanır ve arama filtreleri ekler. Finder'daki bir sonraki aramada geçerli olur." },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"Gizli dosyaları göster" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"Windows'ta gizli olarak işaretlenen dosya ve klasörleri (örneğin AppData) gösterir. Nokta ile başlayan dosyalar zaten varsayılan olarak görünür. Açık olan tüm Finder pencerelerinde hemen geçerli olur." },
 { L"Manter o Finder pronto em segundo plano", L"Finder'ı arka planda hazır tut" },
 { L"Desative para liberar a memória da janela de reserva. As pastas podem demorar mais para abrir.", L"Yedek pencerenin belleğini boşaltmak için kapatın. Klasörlerin açılması daha uzun sürebilir." },
 { L"Alternar entre Windows e WacOS", L"Windows ile WacOS arasında geçiş yap" },

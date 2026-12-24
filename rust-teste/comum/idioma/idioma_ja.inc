@@ -1513,6 +1513,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"各オプションへのパスを表示し、結果を開くとその項目をハイライトします。" },
 { L"Busca instantânea|Instant Search", L"インスタント検索" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"利用可能な場合は Everything を使い、検索フィルタを追加します。次回の Finder 検索から適用されます。" },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"不可視ファイルを表示" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"Windows で隠し属性が付いているファイルやフォルダ（AppData など）を表示します。ドットで始まるファイルは既定で表示されます。開いているすべての Finder ウインドウにすぐ適用されます。" },
 { L"Não foi possível abrir o instalador do WacOS.", L"WacOS インストーラを開けませんでした。" },
 { L"Com a Siri desligada, o Spotlight volta ao estilo do macOS Tahoe: a cápsula com a lupa, sem o microfone e sem perguntas à Siri.", L"Siri をオフにすると、Spotlight は macOS Tahoe のスタイルに戻ります。虫めがね付きのカプセルで、マイクや Siri への質問はありません。" },
 { L"Motor do efeito Gênio|Genie animation engine", L"ジニーエフェクトのエンジン" },

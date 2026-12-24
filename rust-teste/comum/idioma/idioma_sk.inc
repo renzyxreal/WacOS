@@ -3301,6 +3301,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"Zobrazí cestu ku každej voľbe a po otvorení výsledku zvýrazní ovládací prvok." },
 { L"Busca instantânea|Instant Search", L"Okamžité hľadanie" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"Ak je dostupný, použije Everything a pridá filtre hľadania. Platí od ďalšieho hľadania vo Finderi." },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"Zobraziť skryté súbory" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"Zobrazuje súbory a priečinky označené ako skryté vo Windowse (napríklad AppData). Súbory začínajúce sa bodkou sa už zobrazujú predvolene. Platí okamžite vo všetkých otvorených oknách Findera." },
 { L"Não foi possível abrir o instalador do WacOS.", L"Inštalátor WacOS sa nepodarilo otvoriť." },
 { L"Motor do efeito Gênio|Genie animation engine", L"Engine efektu Džin" },
 { L"Escolher Pasta…", L"Vybrať priečinok…" },

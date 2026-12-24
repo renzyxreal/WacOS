@@ -3,7 +3,6 @@
 
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use comum::windows::Win32::UI::Shell::FOLDERID_Profile;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
@@ -366,6 +365,15 @@ pub fn go_expand(t: &str) -> String {
     }
     t
 }
+pub(crate) fn go_should_suggest(is_dir: bool, attrs: u32, name: &str, pre: &str, show_hidden: bool) -> bool {
+    if !is_dir || crate::pasta::is_protected_system(attrs) {
+        return false;
+    }
+    if crate::pasta::is_hidden_entry(attrs, name) && !show_hidden && pre.is_empty() {
+        return false;
+    }
+    name.to_lowercase().starts_with(pre)
+}
 pub fn go_refresh() {
     s().go_sugg.clear();
     s().go_sel = 0;
@@ -388,10 +396,7 @@ pub fn go_refresh() {
         let name = e.file_name().to_string_lossy().to_string();
         let Ok(md) = e.metadata() else { continue };
         use std::os::windows::fs::MetadataExt;
-        if !md.is_dir() || name.starts_with('.') || md.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0 {
-            continue;
-        }
-        if !name.to_lowercase().starts_with(&pre) {
+        if !go_should_suggest(md.is_dir(), md.file_attributes(), &name, &pre, s().show_hidden) {
             continue;
         }
         s().go_sugg.push(format!("{dir}{name}"));
@@ -609,5 +614,28 @@ pub unsafe fn draw_go_to(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidCo
                 x += 6.0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use comum::windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+
+    #[test]
+    fn go_should_suggest_filters_dirs_by_windows_attributes_and_prefix() {
+        let h = FILE_ATTRIBUTE_HIDDEN.0;
+        let hs = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0;
+
+        assert!(go_should_suggest(true, 0, "Documents", "", false));
+        assert!(go_should_suggest(true, 0, "Documents", "doc", false));
+        assert!(!go_should_suggest(true, 0, "Documents", "pic", false));
+        assert!(go_should_suggest(true, 0, ".config", "", false));
+        assert!(!go_should_suggest(true, h, "AppData", "", false));
+        assert!(go_should_suggest(true, h, "AppData", "", true));
+        assert!(go_should_suggest(true, h, "AppData", "app", false));
+        assert!(!go_should_suggest(true, hs, "System Volume Information", "", true));
+        assert!(!go_should_suggest(true, hs, "System Volume Information", "sys", true));
+        assert!(!go_should_suggest(false, 0, "Documents", "", true));
     }
 }

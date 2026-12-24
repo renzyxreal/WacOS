@@ -32,6 +32,7 @@ pub const OPT_COLS_ICONS: i32 = 14;
 pub const OPT_COLS_PREVIEW: i32 = 15;
 pub const OPT_DEFAULT_VIEW: i32 = 16;
 pub const OPT_PER_FOLDER: i32 = 17;
+pub const OPT_SHOW_HIDDEN: i32 = 18;
 
 // ---- visão lembrada por pasta (pedido no Discord, 04/12). Ajuste finder_vista_por_pasta, desligado por padrão
 // (funcionalidade nova). Ligado: a visão escolhida numa pasta fica em %APPDATA%\Arquivos\vistas-pastas.txt
@@ -202,7 +203,13 @@ pub fn save_options() {
     if r.right > r.left {
         l.push(format!("janela={} {} {} {}", r.left, r.top, r.right, r.bottom));
     }
-    app2d::write_lines(&options_file(), &l);
+    if comum::ajustes::com_trava_nomeada(comum::ajustes::FINDER_OPCOES_LOCK, 250, || {
+        app2d::write_lines(&options_file(), &l);
+    })
+    .is_err()
+    {
+        app2d::write_lines(&options_file(), &l);
+    }
 }
 fn rect_of(v: &str) -> Option<RECT> {
     let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
@@ -393,7 +400,7 @@ fn slider_track() -> RectF {
     s().opt_ctls.iter().find(|c| c.id == OPT_ICON_SLIDER).map(|c| c.r).unwrap_or(rf(0.0, 0.0, 0.0, 0.0))
 }
 pub unsafe fn draw_view_options(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
-    let mut rows = 4; // título, agrupar, ordenar, texto
+    let mut rows = 5; // título, agrupar, ordenar, texto, arquivos ocultos
     let per_folder = !s().pick.on;
     rows += per_folder as i32; // "Lembrar a visão de cada pasta"
     rows += match s().view {
@@ -516,6 +523,7 @@ pub unsafe fn draw_view_options(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1
         }
         View::Gallery => checkbox(OPT_THUMBS, &tr("Mostrar prévia do ícone"), s().show_thumbs, 0.0, &mut y, &mut ctls),
     }
+    checkbox(OPT_SHOW_HIDDEN, &tr("Mostrar Arquivos Ocultos"), s().show_hidden, 0.0, &mut y, &mut ctls);
     if per_folder {
         checkbox(OPT_PER_FOLDER, &tr("Lembrar a visão de cada pasta"), per_folder_on(), 0.0, &mut y, &mut ctls);
     }
@@ -605,6 +613,10 @@ pub fn view_opts_click(p: Ponto) -> bool {
         OPT_DEFAULT_VIEW => {
             s().default_view = s().view;
             flash(&tr("Novas janelas vão abrir nesta visão"));
+        }
+        OPT_SHOW_HIDDEN => {
+            toggle_show_hidden(true);
+            return true;
         }
         OPT_PER_FOLDER => {
             let on = !per_folder_on();

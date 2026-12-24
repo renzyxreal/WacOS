@@ -426,15 +426,21 @@ pub fn strip_lnk(e: &mut Entry) {
 pub fn emblem_for(path: &str) -> u16 {
     s().emblems.iter().find(|(p, _)| same_path(p, path)).map(|x| x.1).unwrap_or(0)
 }
-pub fn is_hidden_entry(at: u32, name: &str) -> bool {
-    at & (0x2 | 0x4) != 0 || name.starts_with('.')
+pub fn is_hidden_entry(at: u32, _name: &str) -> bool {
+    at & (0x2 | 0x4) != 0
 }
 pub fn is_protected_system(at: u32) -> bool {
     at & 0x2 != 0 && at & 0x4 != 0
 }
-pub fn toggle_show_hidden(show_flash: bool) {
-    s().show_hidden = !s().show_hidden;
-    crate::opcoes::save_options();
+pub fn apply_show_hidden(on: bool, show_flash: bool, save_and_broadcast: bool) {
+    if !save_and_broadcast && s().show_hidden == on {
+        return;
+    }
+    s().show_hidden = on;
+    if save_and_broadcast {
+        crate::opcoes::save_options();
+        comum::ajustes::broadcast_finder_show_hidden(on, Some(s().hwnd.0 as isize));
+    }
     crate::vistas::clear_child();
     let trails: Vec<String> = s().col_trail.iter().map(|c| c.folder.clone()).collect();
     for (idx, f) in trails.into_iter().enumerate() {
@@ -453,6 +459,10 @@ pub fn toggle_show_hidden(show_flash: bool) {
     if show_flash {
         flash(&tr(if s().show_hidden { "Arquivos ocultos à mostra" } else { "Arquivos ocultos escondidos" }));
     }
+    crate::invalidate();
+}
+pub fn toggle_show_hidden(show_flash: bool) {
+    apply_show_hidden(!s().show_hidden, show_flash, true);
 }
 pub fn read_entries(folder: &str) -> Vec<Entry> {
     let favs: Vec<String> = s().favs.iter().map(|f| f.path.clone()).collect();
@@ -1365,5 +1375,24 @@ mod tests {
         assert_eq!(restore_focus_anchor(&items, Some("gone"), Some("z")), (1, 2));
         assert_eq!(restore_focus_anchor(&items, Some("z"), Some("gone")), (2, 2));
         assert_eq!(restore_focus_anchor(&[entry("x", false)], None, None), (-1, -1));
+    }
+
+    #[test]
+    fn is_hidden_entry_uses_windows_attributes_only() {
+        assert!(!is_hidden_entry(0, ".env"));
+        assert!(!is_hidden_entry(0, ".git"));
+        assert!(!is_hidden_entry(0, "notes.txt"));
+        assert!(is_hidden_entry(0x2, ".env"));
+        assert!(is_hidden_entry(0x2, "AppData"));
+        assert!(is_hidden_entry(0x4, "pagefile.sys"));
+        assert!(is_hidden_entry(0x2 | 0x4, "System Volume Information"));
+    }
+
+    #[test]
+    fn is_protected_system_requires_hidden_and_system() {
+        assert!(is_protected_system(0x2 | 0x4));
+        assert!(!is_protected_system(0x2));
+        assert!(!is_protected_system(0x4));
+        assert!(!is_protected_system(0));
     }
 }

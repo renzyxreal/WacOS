@@ -989,6 +989,7 @@ fn show_finder_action_menu() {
         Item::new(tr("Usar Grupos"), 3).checked(s().group_by != GroupBy::None),
         Item::new(tr("Agrupar por"), 0).sub(group_items(100)),
         Item::new(tr("Mostrar Opções de Visualização"), 4),
+        Item::new(tr("Mostrar Arquivos Ocultos"), 5).checked(s().show_hidden).shortcut("Ctrl+Shift+."),
     ];
     let id = ctxmenu::show_items(s().hwnd, below_tool(TB_ACTION), &items);
     match id {
@@ -999,6 +1000,7 @@ fn show_finder_action_menu() {
             resort();
         }
         4 => s().view_opts = true,
+        5 => toggle_show_hidden(true),
         x if x >= 100 => {
             s().group_by = group_from(x - 100);
             resort();

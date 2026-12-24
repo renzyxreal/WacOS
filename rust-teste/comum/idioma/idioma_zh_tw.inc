@@ -3661,6 +3661,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"顯示每個選項的路徑，並在打開結果時標示該控制項目。" },
 { L"Busca instantânea|Instant Search", L"即時搜尋" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"可用時使用 Everything 並加入搜尋過濾條件。從下一次 Finder 搜尋開始生效。" },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"顯示隱藏檔案" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"顯示在 Windows 中標記為隱藏的檔案與資料夾（例如 AppData）。以點開頭的檔案預設已顯示。會立即套用至所有開啟的 Finder 視窗。" },
 { L"Motor do efeito Gênio|Genie animation engine", L"神奇效果引擎" },
 { L"Compositor (padrão)|Compositor (default)", L"合成器（預設）" },
 { L"GPU 4x MSAA + Sombra|GPU 4x MSAA + Shadow", L"GPU 4x MSAA + 陰影" },

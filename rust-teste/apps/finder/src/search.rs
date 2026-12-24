@@ -552,7 +552,14 @@ mod instant_tests {
             let folder = fixture.0.join(i.to_string());
             std::fs::create_dir(&folder).unwrap();
             std::fs::write(folder.join("wanted.pdf"), [1, 2, 3]).unwrap();
-            std::fs::write(folder.join(".hidden.pdf"), []).unwrap();
+            use comum::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .attributes(FILE_ATTRIBUTE_HIDDEN.0)
+                .open(folder.join(".hidden.pdf"))
+                .unwrap();
         }
         let query = Query::parse("ext:pdf");
         let mut results = std::collections::HashSet::new();
@@ -583,6 +590,56 @@ mod instant_tests {
             },
         );
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn walk_shows_non_hidden_dotfiles_and_respects_hidden_attribute() {
+        use comum::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "wacos-finder-walk-hidden-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(root);
+        std::fs::write(fixture.0.join(".env"), b"A=1").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .attributes(FILE_ATTRIBUTE_HIDDEN.0)
+            .open(fixture.0.join("secret.txt"))
+            .unwrap();
+
+        let dir = fixture.0.to_string_lossy().to_string();
+        let collect = |show_hidden: bool| {
+            let mut names = std::collections::HashSet::new();
+            walk("", &dir, show_hidden, &|| true, &mut |path, _| {
+                if let Some(n) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+                    names.insert(n.to_string());
+                }
+                true
+            });
+            names
+        };
+
+        let visible = collect(false);
+        assert!(visible.contains(".env"));
+        assert!(!visible.contains("secret.txt"));
+
+        let all = collect(true);
+        assert!(all.contains(".env"));
+        assert!(all.contains("secret.txt"));
     }
 }
 
@@ -687,12 +744,12 @@ pub fn walk(q: &str, folder: &str, show_hidden: bool, alive: &impl Fn() -> bool,
             let Ok(md) = e.metadata() else { continue };
             use std::os::windows::fs::MetadataExt;
             let at = md.file_attributes();
-            let hidden = at & (0x2 | 0x4) != 0 || name.starts_with('.');
+            let hidden = is_hidden_entry(at, &name);
             if !show_hidden {
                 if hidden {
                     continue;
                 }
-            } else if at & 0x2 != 0 && at & 0x4 != 0 {
+            } else if is_protected_system(at) {
                 continue; // protegidos do sistema
             }
             let p = e.path().to_string_lossy().to_string();

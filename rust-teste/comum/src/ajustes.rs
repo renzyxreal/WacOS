@@ -75,6 +75,107 @@ fn travar(nome: &str, espera_ms: u32) -> io::Result<TravaAjustes> {
 
 
 pub const FINDER_INSTANT_SEARCH: &str = "finder_busca_instantanea";
+pub const FINDER_HIDDEN_MSG: &str = "WacOSFinderOcultos";
+pub const FINDER_OPCOES_LOCK: &str = "Local\\WacOS_FinderOpcoes_Lock\0";
+
+/// Interpreta o ajuste `ocultos=0|1` do `%APPDATA%\Arquivos\opcoes.txt`. Separado do disco para testes.
+pub fn parse_finder_show_hidden(text: &str) -> bool {
+    let text = text.strip_prefix(BOM).unwrap_or(text);
+    let mut show = false;
+    for line in text.lines() {
+        if let Some(val) = line.strip_prefix("ocultos=") {
+            show = val.trim() != "0";
+        }
+    }
+    show
+}
+
+/// Atualiza `ocultos=0|1` preservando a ordem das demais linhas (e o BOM, se já existir).
+pub fn update_finder_show_hidden_text(text: &str, on: bool) -> String {
+    let has_bom = text.starts_with(BOM);
+    let body = text.strip_prefix(BOM).unwrap_or(text);
+    let target = if on { "ocultos=1" } else { "ocultos=0" };
+    let mut out = String::with_capacity(text.len() + target.len() + 2);
+    if has_bom {
+        out.push(BOM);
+    }
+    let mut replaced = false;
+    for line in body.lines() {
+        if line.strip_prefix("ocultos=").is_some() {
+            out.push_str(target);
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if !replaced {
+        out.push_str(target);
+        out.push('\n');
+    }
+    out
+}
+
+/// `%APPDATA%\Arquivos\opcoes.txt`. None se a variável não existir.
+pub fn finder_opcoes_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("Arquivos").join("opcoes.txt"))
+}
+
+/// Lê o ajuste `ocultos=0|1` do Finder (`false` se o arquivo não existir ou falhar).
+pub fn finder_show_hidden() -> bool {
+    finder_opcoes_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|text| parse_finder_show_hidden(&text))
+        .unwrap_or(false)
+}
+
+/// Avisa todas as janelas abertas do Finder (`ArquivosJanela`) sobre o novo valor de `ocultos`.
+pub fn broadcast_finder_show_hidden(on: bool, skip_hwnd: Option<isize>) {
+    use crate::windows::core::w;
+    use crate::windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use crate::windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, PostMessageW};
+
+    let msg = crate::util::reg_msg(FINDER_HIDDEN_MSG);
+    if msg == 0 {
+        return;
+    }
+    let mut cur = HWND::default();
+    let mut seen = 0usize;
+    while seen < 256 {
+        let hwnd = match unsafe { FindWindowExW(None, cur, w!("ArquivosJanela"), PCWSTR::null()) } {
+            Ok(h) if !h.0.is_null() => h,
+            _ => break,
+        };
+        seen += 1;
+        if skip_hwnd != Some(hwnd.0 as isize) {
+            let _ = unsafe { PostMessageW(hwnd, msg, WPARAM(on as usize), LPARAM(0)) };
+        }
+        cur = hwnd;
+    }
+}
+
+/// Grava `ocultos=0|1` no `opcoes.txt` sob trava entre processos e avisa as janelas do Finder depois de soltar a trava.
+pub fn set_finder_show_hidden(on: bool) -> io::Result<()> {
+    let Some(path) = finder_opcoes_path() else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "APPDATA not set"));
+    };
+    let res = com_trava_nomeada(FINDER_OPCOES_LOCK, TEMPO_TRAVA_MS, || -> io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let current = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let updated = update_finder_show_hidden_text(&current, on);
+        gravar_texto_atomico_sem_trava(&path, updated.as_bytes())
+    })?;
+    res?;
+    broadcast_finder_show_hidden(on, None);
+    Ok(())
+}
 
 /// `%APPDATA%\Shell\ajustes.txt` (o mesmo caminho do Shell). None se a variável não existir.
 pub fn caminho_padrao() -> Option<PathBuf> {
@@ -329,6 +430,40 @@ mod testes {
             assert_eq!(m[&format!("chave_{i}")], i.to_string());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parse_finder_show_hidden_cases() {
+        assert!(!parse_finder_show_hidden(""));
+        assert!(!parse_finder_show_hidden("visao=1\nordem=0\n"));
+        assert!(!parse_finder_show_hidden("ocultos=0\n"));
+        assert!(!parse_finder_show_hidden("ocultos=0  \r\n"));
+        assert!(parse_finder_show_hidden("ocultos=1\n"));
+        assert!(parse_finder_show_hidden("\u{feff}visao=2\r\nocultos=1\r\nenterAbre=0\r\n"));
+        assert!(!parse_finder_show_hidden("\u{feff}visao=2\r\nocultos=0\r\nenterAbre=1\r\n"));
+        assert!(parse_finder_show_hidden("ocultos=0\nocultos=1\n"));
+    }
+
+    #[test]
+    fn update_finder_show_hidden_text_cases() {
+        assert_eq!(update_finder_show_hidden_text("", true), "ocultos=1\n");
+        assert_eq!(update_finder_show_hidden_text("", false), "ocultos=0\n");
+        assert_eq!(
+            update_finder_show_hidden_text("visao=1\nocultos=0\nenterAbre=1\n", true),
+            "visao=1\nocultos=1\nenterAbre=1\n"
+        );
+        assert_eq!(
+            update_finder_show_hidden_text("visao=1\nenterAbre=1", true),
+            "visao=1\nenterAbre=1\nocultos=1\n"
+        );
+        assert_eq!(
+            update_finder_show_hidden_text("\u{feff}visao=1\r\nocultos=1\r\nenterAbre=0\r\n", false),
+            "\u{feff}visao=1\nocultos=0\nenterAbre=0\n"
+        );
+        assert_eq!(
+            update_finder_show_hidden_text("\u{feff}visao=1\r\n", true),
+            "\u{feff}visao=1\nocultos=1\n"
+        );
     }
 }
 

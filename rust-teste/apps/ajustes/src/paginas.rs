@@ -1256,6 +1256,17 @@ fn general_page(personal: bool) -> Page {
                 "Uses Everything when available and adds search filters. Applies to the next Finder search.",
             ),
         ),
+        toggle(
+            &tr_pick("Mostrar arquivos ocultos", "Show hidden files"),
+            || ajustes::finder_show_hidden(),
+            |on| {
+                let _ = ajustes::set_finder_show_hidden(on);
+            },
+            &tr_pick(
+                "Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.",
+                "Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.",
+            ),
+        ),
     ], "Finder", ""));
     let mut wacos = vec![
         toggle("Abrir ao entrar no Windows", shell_auto_start_cached, set_shell_auto_start_async, ""),

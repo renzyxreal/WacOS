@@ -1463,6 +1463,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"Hiển thị đường dẫn tới từng tùy chọn và tô sáng điều khiển khi mở một kết quả." },
 { L"Busca instantânea|Instant Search", L"Tìm kiếm tức thì" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"Dùng Everything khi có sẵn và thêm bộ lọc tìm kiếm. Áp dụng từ lần tìm kiếm tiếp theo trong Finder." },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"Hiển thị tệp ẩn" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"Hiển thị tệp và thư mục được đánh dấu ẩn trong Windows (như AppData). Tệp bắt đầu bằng dấu chấm vốn đã hiển thị theo mặc định. Áp dụng ngay cho mọi cửa sổ Finder đang mở." },
 { L"Não foi possível abrir o instalador do WacOS.", L"Không thể mở trình cài đặt WacOS." },
 { L"Com a Siri desligada, o Spotlight volta ao estilo do macOS Tahoe: a cápsula com a lupa, sem o microfone e sem perguntas à Siri.", L"Khi tắt Siri, Spotlight trở về kiểu macOS Tahoe: viên nang có kính lúp, không có micrô và không hỏi Siri." },
 { L"Motor do efeito Gênio|Genie animation engine", L"Công cụ hiệu ứng Thần đèn" },

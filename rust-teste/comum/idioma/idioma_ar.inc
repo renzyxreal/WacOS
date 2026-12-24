@@ -1794,6 +1794,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"يعرض المسار إلى كل خيار ويُبرز عنصر التحكم عند فتح نتيجة." },
 { L"Busca instantânea|Instant Search", L"البحث الفوري" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"يستخدم Everything عند توفره ويضيف عوامل تصفية للبحث. يسري من بحث Finder التالي." },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"إظهار الملفات المخفية" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"يعرض الملفات والمجلدات المحددة كمخفية في Windows (مثل AppData). تظهر الملفات التي تبدأ بنقطة بالفعل بشكل افتراضي. يسري فورًا في جميع نوافذ Finder المفتوحة." },
 { L"Não foi possível abrir o instalador do WacOS.", L"تعذر فتح مثبّت WacOS." },
 { L"Motor do efeito Gênio|Genie animation engine", L"محرك تأثير المصباح السحري" },
 { L"Compositor (padrão)|Compositor (default)", L"المُركِّب (افتراضي)" },

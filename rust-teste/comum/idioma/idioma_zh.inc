@@ -1659,6 +1659,8 @@
 { L"Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.|Show the path to each setting and highlight the control when you open a result.", L"显示每个选项的路径，并在打开结果时高亮显示该控件。" },
 { L"Busca instantânea|Instant Search", L"即时搜索" },
 { L"Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.|Uses Everything when available and adds search filters. Applies to the next Finder search.", L"可用时使用 Everything 并添加搜索过滤条件。从下一次访达搜索起生效。" },
+{ L"Mostrar arquivos ocultos|Show hidden files", L"显示隐藏文件" },
+{ L"Exibe arquivos e pastas marcados como ocultos no Windows (como AppData). Arquivos começando com ponto já aparecem normalmente. Vale imediatamente em todas as janelas do Finder.|Shows files and folders marked hidden in Windows (such as AppData). Dotfiles already appear by default. Applies immediately to all open Finder windows.", L"显示在 Windows 中标记为隐藏的文件和文件夹（如 AppData）。以点开头的文件默认已显示。立即应用于所有打开的访达窗口。" },
 { L"Com a Siri desligada, o Spotlight volta ao estilo do macOS Tahoe: a cápsula com a lupa, sem o microfone e sem perguntas à Siri.", L"关闭 Siri 后，聚焦搜索将恢复 macOS Tahoe 的样式：带放大镜的胶囊，没有麦克风，也不会向 Siri 提问。" },
 { L"Motor do efeito Gênio|Genie animation engine", L"神奇效果引擎" },
 { L"Compositor (padrão)|Compositor (default)", L"合成器（默认）" },

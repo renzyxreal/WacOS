@@ -1388,6 +1388,10 @@ fn toggle_max(h: HWND) {
         let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
     }
 }
+fn msg_finder_hidden() -> u32 {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MSG.get_or_init(|| reg_msg(comum::ajustes::FINDER_HIDDEN_MSG))
+}
 unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if !s_pronto() {
         return DefWindowProcW(h, m, w, l);
@@ -1890,6 +1894,15 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let _ = RevokeDragDrop(h);
             media::close();
             PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        _ if m != 0 && m == msg_finder_hidden() => {
+            let on = w.0 != 0;
+            if em_reserva() {
+                s().show_hidden = on;
+            } else {
+                pasta::apply_show_hidden(on, false, false);
+            }
             return LRESULT(0);
         }
         _ => {}
