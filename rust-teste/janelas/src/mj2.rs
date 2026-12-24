@@ -794,8 +794,12 @@ pub fn arrasta_janela(h: HWND, pt_: POINT) {
             }
             let fx = (pt_.x - fb.left) as f32 / (fb.right - fb.left).max(1) as f32; // onde o ponteiro estava na largura
             let dy = pt_.y - fb.top; // e abaixo do topo
+            let tinha_leve = !GetPropW(h, w!("MacJanelaLeve")).0.is_null();
             let _ = SetPropW(h, w!("MacJanelaLeve"), HANDLE(1 as *mut _)); // sem a animação de ampliar no meio do arrasto
             let _ = ShowWindow(h, SW_RESTORE);
+            if !tinha_leve {
+                let _ = RemovePropW(h, w!("MacJanelaLeve"));
+            }
             let _ = GetCursorPos(&mut c);
             let wr = win_rect(h);
             let mut vis = RECT::default();
