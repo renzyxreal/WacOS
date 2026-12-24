@@ -86,12 +86,17 @@ pub fn guardar_frase(f: &str) {
 fn ok(s: comum::windows::Win32::Foundation::NTSTATUS) -> Option<()> {
     (s.0 >= 0).then_some(())
 }
-fn chave_da_frase(frase: &str, sal: &[u8]) -> Option<[u8; 32]> {
+/// voltas do PBKDF2-SHA256: as de agora (o que a OWASP recomenda) e as do formato antigo, só para abrir
+const VOLTAS: u64 = 600_000;
+const VOLTAS_V1: u64 = 200_000;
+/// o começo do formato de agora ("." não existe em base64: o antigo, sem ele, nunca se confunde)
+const FORMATO_V2: &str = "v2.";
+fn chave_da_frase(frase: &str, sal: &[u8], voltas: u64) -> Option<[u8; 32]> {
     unsafe {
         let mut prf = BCRYPT_ALG_HANDLE::default();
         ok(BCryptOpenAlgorithmProvider(&mut prf, BCRYPT_SHA256_ALGORITHM, PCWSTR::null(), BCRYPT_ALG_HANDLE_HMAC_FLAG))?;
         let mut k = [0u8; 32];
-        let r = BCryptDeriveKeyPBKDF2(prf, Some(frase.as_bytes()), Some(sal), 200_000, &mut k, 0);
+        let r = BCryptDeriveKeyPBKDF2(prf, Some(frase.as_bytes()), Some(sal), voltas, &mut k, 0);
         let _ = BCryptCloseAlgorithmProvider(prf, 0);
         ok(r)?;
         Some(k)
@@ -140,11 +145,31 @@ fn aleatorio<const N: usize>() -> [u8; N] {
     }
     b
 }
-/// base64(sal 16 | nonce 12 | tag 16 | texto cifrado)
+/// as últimas chaves derivadas (frase, sal, voltas, chave). A derivação é lenta de propósito e isto roda na thread da
+/// janela a cada sincronização: sem guardar, cada leitura do arquivo do outro PC pararia a janela
+static CHAVES: std::sync::Mutex<Vec<(String, Vec<u8>, u64, [u8; 32])>> = std::sync::Mutex::new(Vec::new());
+fn chave_guardada(frase: &str, sal: &[u8], voltas: u64) -> Option<[u8; 32]> {
+    let mut v = CHAVES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = v.iter().find(|c| c.0 == frase && c.1 == sal && c.2 == voltas) {
+        return Some(c.3);
+    }
+    let k = chave_da_frase(frase, sal, voltas)?;
+    if v.len() >= 8 {
+        v.remove(0);
+    }
+    v.push((frase.to_string(), sal.to_vec(), voltas, k));
+    Some(k)
+}
+/// o sal desta janela: um só enquanto ela está aberta, para a chave sair da memória (o nonce é novo a cada gravação)
+fn sal_para_gravar() -> [u8; 16] {
+    static SAL: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
+    *SAL.get_or_init(aleatorio::<16>)
+}
+/// "v2." e base64(sal 16 | nonce 12 | tag 16 | texto cifrado)
 pub fn cifrar_senhas(v: &[Senha], frase: &str) -> Option<String> {
-    let sal = aleatorio::<16>();
+    let sal = sal_para_gravar();
+    let k = chave_guardada(frase, &sal, VOLTAS)?;
     let nonce = aleatorio::<12>();
-    let k = chave_da_frase(frase, &sal)?;
     let mut tag = [0u8; 16];
     let c = gcm(&k, &nonce, senhas::para_json(v).to_string().as_bytes(), &mut tag, false)?;
     let mut tudo = Vec::with_capacity(44 + c.len());
@@ -152,9 +177,10 @@ pub fn cifrar_senhas(v: &[Senha], frase: &str) -> Option<String> {
     tudo.extend_from_slice(&nonce);
     tudo.extend_from_slice(&tag);
     tudo.extend_from_slice(&c);
-    Some(base64_cod(&tudo))
+    Some(format!("{FORMATO_V2}{}", base64_cod(&tudo)))
 }
 pub fn abrir_senhas(b64: &str, frase: &str) -> Option<Vec<Senha>> {
+    let (b64, voltas) = b64.strip_prefix(FORMATO_V2).map_or((b64, VOLTAS_V1), |r| (r, VOLTAS));
     let b = crate::webapp::base64(b64)?;
     if b.len() < 44 {
         return None;
@@ -162,7 +188,7 @@ pub fn abrir_senhas(b64: &str, frase: &str) -> Option<Vec<Senha>> {
     let sal = &b[..16];
     let nonce: [u8; 12] = b[16..28].try_into().ok()?;
     let mut tag: [u8; 16] = b[28..44].try_into().ok()?;
-    let k = chave_da_frase(frase, sal)?;
+    let k = chave_guardada(frase, sal, voltas)?;
     let txt = gcm(&k, &nonce, &b[44..], &mut tag, true)?;
     serde_json::from_slice::<Value>(&txt).ok().map(|j| senhas::de_json(&j))
 }
@@ -370,5 +396,10 @@ mod testes {
         let c = cifrar_senhas(&v, "frase longa").unwrap();
         assert_eq!(abrir_senhas(&c, "frase longa").unwrap(), v);
         assert!(abrir_senhas(&c, "outra frase").is_none());
+        // o formato antigo (200 mil voltas, sem o "v2.") continua abrindo
+        let (sal, nonce, mut tag) = ([7u8; 16], [9u8; 12], [0u8; 16]);
+        let k = chave_da_frase("frase longa", &sal, VOLTAS_V1).unwrap();
+        let t = gcm(&k, &nonce, senhas::para_json(&v).to_string().as_bytes(), &mut tag, false).unwrap();
+        assert_eq!(abrir_senhas(&base64_cod(&[&sal[..], &nonce, &tag, &t].concat()), "frase longa").unwrap(), v);
     }
 }
