@@ -614,6 +614,9 @@ pub fn abrir(verb: Option<&str>, file: &str, args: &str, dir: &str, show: SHOW_W
     if d.is_empty() && file.to_lowercase().ends_with(".exe") {
         d = pasta_do_app(file); // a pasta do programa (issue #38)
     }
+    if matches!(verb, None | Some("open")) && crate::sem_admin::abrir(file, args, &d) {
+        return;
+    }
     let (v, f, a) = (verb.map(|s| s.to_string()), file.to_string(), args.to_string());
     std::thread::spawn(move || unsafe {
         let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

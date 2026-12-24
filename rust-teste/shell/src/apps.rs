@@ -2193,6 +2193,9 @@ pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     if !args.is_empty() {
         all += &format!(" {args}");
     }
+    if crate::sem_admin::abrir(&exe, &all, &dir) {
+        return true;
+    }
     let (ew, aw, dw_) = (wz(&exe), wz(&all), wz(&dir));
     let r = unsafe { ShellExecuteW(None, w!("open"), pc(&ew), pc(&aw), if dir.is_empty() { PCWSTR::null() } else { pc(&dw_) }, SW_SHOWNORMAL) };
     if r.0 as isize <= 32 {
@@ -2692,6 +2695,11 @@ fn launch_now(mut a: App, args: &str) {
     } else {
         String::new()
     };
+    if crate::sem_admin::abrir(&alvo, args, &pasta) {
+        accepted();
+        log!("dock: abrindo {}", a.name);
+        return;
+    }
     let (lw2, aw, dw) = (wz(&alvo), wz(args), wz(&pasta));
     let result = unsafe {
         ShellExecuteW(None, w!("open"), pc(&lw2), if args.is_empty() { PCWSTR::null() } else { pc(&aw) }, if pasta.is_empty() { PCWSTR::null() } else { pc(&dw) }, SW_SHOWNORMAL)

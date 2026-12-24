@@ -123,6 +123,7 @@ mod ui;
 mod vidro;
 mod voz;
 mod widgets;
+mod sem_admin; // com o Shell elevado, os programas abertos por ele saem como o usuário comum
 mod semwin; // "chega de Windows": o gancho que passa as janelas do Windows ainda sem troca para os painéis do Mac
 mod folha; // a folha do Mac genérica (controles e botões) dessas trocas
 mod conflito_windows; // o conflito de nomes ao copiar/mover na pergunta do Finder

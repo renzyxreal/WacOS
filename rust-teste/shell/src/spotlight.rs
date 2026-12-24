@@ -921,6 +921,12 @@ fn abre_win(target: &str) {
     std::thread::spawn(move || unsafe {
         let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let (arq, args) = t.split_once('|').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((t.clone(), String::new()));
+        if bytes.is_empty() && crate::sem_admin::abrir(&arq, &args, "") {
+            if ci.is_ok() {
+                CoUninitialize();
+            }
+            return;
+        }
         let (aw, gw) = (wz(&arq), wz(&args));
         let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC, nShow: SW_SHOWNORMAL.0, ..Default::default() };
         if !bytes.is_empty() {
@@ -4004,7 +4010,7 @@ fn open_row_ex(rowi: i32, reveal: bool, admin: bool) {
                 }
             } else if reveal && r.target.contains(":\\") {
                 show_in_finder(&r.target);
-            } else if !admin && (shell::open_calculator(&target) || apps::launch_no_occlusion(&target, "", "") || apps::activate_packaged(&target, "")) {
+            } else if !admin && (shell::open_calculator(&target) || apps::launch_no_occlusion(&target, "", "") || apps::activate_packaged(&target, "") || crate::sem_admin::abrir(&target, "", &shell::pasta_do_app(&target))) {
             } else {
                 unsafe {
                     let tw = wz(&target);

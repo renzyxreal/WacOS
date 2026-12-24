@@ -2361,6 +2361,10 @@ fn launch(i: usize) {
         close();
         return;
     }
+    if crate::sem_admin::abrir(&target, "", &shell::pasta_do_app(&target)) {
+        close();
+        return;
+    }
     unsafe {
         let tw = wz(&target);
         let mut pidl = std::ptr::null_mut();

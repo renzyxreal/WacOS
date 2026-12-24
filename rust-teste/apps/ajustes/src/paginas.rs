@@ -990,9 +990,13 @@ fn b64(bytes: &[u8]) -> String {
     }
     s
 }
+/// o script para o -EncodedCommand
+fn ps_codificado(t: &str) -> String {
+    b64(&t.encode_utf16().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>())
+}
 /// roda o PowerShell como administrador (um aviso do UAC) e espera acabar
 fn ps_admin(ps: &str) {
-    let enc = |t: &str| b64(&t.encode_utf16().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>());
+    let enc = ps_codificado;
     let fora = format!("Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{}'", enc(ps));
     run_hidden(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", enc(&fora)), 120000);
 }
@@ -1008,11 +1012,14 @@ fn set_shell_auto_start(on: bool) {
     let lit = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let exe = format!("{}\\WacOSShell.exe", bin_dir());
     let user = format!("{}\\{}",std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
-    // ao fazer logon, só para este usuário, com os privilégios mais altos: o gancho do teclado só recebe as teclas dos
-    // programas elevados (Alt+Tab do Mac com um programa de administrador na frente) se o Shell também for elevado (UIPI).
-    // Sem aviso do UAC no login: a tarefa é criada elevada uma vez, aqui
-    let ps = format!("$u = {}; Register-ScheduledTask -TaskName WacOS -Force -Action (New-ScheduledTaskAction -Execute {} -WorkingDirectory {}) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) | Out-Null", lit(&user), lit(&exe), lit(&bin_dir()));
-    ps_admin(&ps);
+    // ao fazer logon, só para este usuário e SEM administrador: o WacOSShell.exe fica numa pasta em que o usuário escreve,
+    // e uma tarefa de nível mais alto apontando para ele dava administrador, sem aviso nenhum, a qualquer programa que
+    // trocasse o arquivo. O preço: com uma janela de administrador na frente os atalhos do WacOS não chegam (UIPI)
+    let ps = format!("$ErrorActionPreference = 'Stop'; $u = {}; Register-ScheduledTask -TaskName WacOS -Force -Action (New-ScheduledTaskAction -Execute {} -WorkingDirectory {}) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) | Out-Null", lit(&user), lit(&exe), lit(&bin_dir()));
+    // a tarefa antiga, de nível mais alto, só um administrador troca: aí pede (um aviso do UAC)
+    if run_hidden(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", ps_codificado(&ps)), 60000) != 0 {
+        ps_admin(&ps);
+    }
 }
 // "Abrir no lugar da área de trabalho do Windows" (issue #39): o WacOSShell vira o shell do Windows deste usuário
 const WINLOGON_K: &str = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
