@@ -93,6 +93,8 @@ pub struct Info {
     pub attached_at: u32,
     /// arrastando/redimensionando agora
     pub moving: bool,
+    /// dentro do DefSubclassProc do WM_WINDOWPOSCHANGED: o WM_SIZE que ele despacha não repete o trabalho
+    pub em_pos: bool,
     pub move_start: RECT,
     pub last_start_at: u32,
     /// retângulo no começo do último arrasto (o "antes" quando o Shell encaixa)
@@ -314,6 +316,7 @@ impl Info {
             drop_shadow: false,
             attached_at: unsafe { GetTickCount() },
             moving: false,
+            em_pos: false,
             move_start: RECT::default(),
             last_start_at: 0,
             last_start: RECT::default(),
@@ -2687,19 +2690,28 @@ pub fn update_shadow(i: &mut Info) {
     }
     i.shadow.tahoe = tema_tahoe();
     i.shadow.dark = dark(); // Tahoe: sombra medida no macOS 26
+    // redimensionando ao vivo (arrasto na borda): a sombra é só esticada até o fim do arrasto. Refazer o desfoque
+    // inteiro a cada passo custava dezenas de ms no thread do app (erf em milhões de pixels + DIB novo + upload) e
+    // era o engasgo do redimensionar; o `update` normal em WM_EXITSIZEMOVE reconstrói no tamanho certo.
+    let (mov, at) = (i.moving, i.active);
     if i.custom {
         let f = frame_rect(i.owner);
-        i.shadow.update(i.active, Some(f)); // rente à parte visível
+        if mov {
+            i.shadow.update_esticando(at, Some(f));
+        } else {
+            i.shadow.update(at, Some(f)); // rente à parte visível
+        }
         hide_corners(i);
         return;
     }
     if i.rgn.cx == 0 {
         // WinUI com a filha dos botões: sem recorte (cantos do DWM), a sombra segue a parte visível como nas de
         // barra própria; o retângulo estendido inclui a borda invisível e a sombra saía 8 px deslocada
-        if winui_caption_child(i.owner) {
-            i.shadow.update(i.active, Some(frame_rect(i.owner)));
+        let vis = if winui_caption_child(i.owner) { Some(frame_rect(i.owner)) } else { None };
+        if mov {
+            i.shadow.update_esticando(at, vis);
         } else {
-            i.shadow.update(i.active, None);
+            i.shadow.update(at, vis);
         }
         hide_corners(i);
         return;
@@ -2712,7 +2724,11 @@ pub fn update_shadow(i: &mut Info) {
     if unsafe { GetWindowRgnBox(i.owner, &mut bx) } != GDI_REGION_TYPE(0) {
         vis = RECT { left: wr.left + bx.left, top: wr.top + bx.top, right: wr.left + bx.right, bottom: wr.top + bx.bottom };
     }
-    i.shadow.update(i.active, Some(vis));
+    if mov {
+        i.shadow.update_esticando(at, Some(vis));
+    } else {
+        i.shadow.update(at, Some(vis));
+    }
     update_corners(i, vis);
 }
 

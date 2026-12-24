@@ -2,10 +2,13 @@
 //! horizontais; juntas desenham o funil: o pé estreita em direção ao lugar no Dock e a janela escorre funil abaixo (as
 //! faixas de baixo chegam primeiro). Antes de minimizar, o Windows pergunta à "barra de tarefas" para onde a janela vai
 //! (HSHELL_GETMINRECT, com a janela ainda na tela): o gênio começa nessa hora.
-//! Dois motores: o do compositor (padrão, genio_motor=composicao): uma foto da janela (miniatura do DWM numa janela nossa,
-//! PrintWindow) vira superfícies do DirectComposition em vários níveis de detalhe, cada faixa um trapézio exato com o
-//! caminho entregue de uma vez ao compositor (o DWM anima na GPU, sem passar pela thread do Shell); e o antigo, quadro a
-//! quadro, com uma miniatura viva do DWM por faixa (se o do compositor falhar).
+//! Três motores: o da GPU (padrão, genio_motor=gpu) é o GenieEffect de alphrancis
+//! (github.com/alphrancis/macOS-Genie-Effect): uma malha de 60 linhas com `span` (textura exata por pixel no shader,
+//! sem zigue-zague), shader HLSL com contorno SDF arredondado antisserrilhado, mipmaps + sampler anisotrópico 8x e
+//! swapchain de composição por animação (genio_gpu.rs). O do compositor (genio_motor=composicao) faz a mesma coisa
+//! com superfícies do DirectComposition em vários níveis de detalhe, cada faixa um trapézio exato com o caminho
+//! entregue de uma vez ao compositor (o DWM anima na GPU, sem passar pela thread do Shell); e o antigo
+//! (genio_motor=antigo), quadro a quadro, com uma miniatura viva do DWM por faixa (se os outros falharem).
 //! Efeito escala (minimizar_efeito=escala, como "Minimizar janelas usando: Efeito escala" do Mac): o mesmo caminho, só
 //! que as faixas não se deformam: a janela inteira encolhe, sem distorcer, até o lugar no Dock e some aos poucos.
 #![allow(dead_code)]
@@ -226,12 +229,56 @@ fn scale_rect(p: f32) -> (f32, f32, f32, f32) {
     let t = w_.top as f32 + (ty - w_.top as f32) * p;
     (l, t, ww + (tw - ww) * p, wh + (th - wh) * p)
 }
-/// curva S senoidal profunda (gargalo de garrafa do Gênio no macOS): larga no topo, aperta fundo perto do Dock
-fn genie_scurve(u: f32) -> f32 {
-    let us = clamp01(u).powf(1.22);
-    0.5 - 0.5 * (std::f32::consts::PI * us).cos()
+/// inversa do smoothstep t²(3-2t) em [0, 1] (por bisseção: 24 iterações dão precisão de f32)
+fn genio_inv_smooth(u: f32) -> f32 {
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return 1.0;
+    }
+    let (mut a, mut b) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let m = (a + b) * 0.5;
+        if m * m * (3.0 - 2.0 * m) < u {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    (a + b) * 0.5
 }
-/// onde fica a faixa [v0, v1] da janela (v = 0 no alto, 1 no pé) no instante p (0 = janela na tela, 1 = no Dock)
+/// X da curva lateral do Gênio no Y pedido, como o bezierAxisIntersection do BCGenieEffect (Ciechan/BCGenieEffect,
+/// UIView+Genie.m): Bézier cúbica de (x0, y0) a (xb, y1) com os controles em (x0, meio) e (xb, meio) — tangentes
+/// verticais nas duas pontas; Newton com 3 iterações partindo do linear (em f64, como lá).
+fn genie_curve_x(x0: f32, xb: f32, y0: f32, y1: f32, y: f32) -> f32 {
+    let (y0, y1, y) = (y0 as f64, y1 as f64, y as f64);
+    if y1 <= y0 {
+        return x0;
+    }
+    let mid = (y0 + y1) * 0.5;
+    let mut t = ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+    for _ in 0..3 {
+        let nt = 1.0 - t;
+        let f = nt * nt * nt * y0 + 3.0 * nt * nt * t * mid + 3.0 * nt * t * t * mid + t * t * t * y1 - y;
+        let df = 3.0 * (nt * nt * (mid - y0) + t * t * (y1 - mid));
+        if df.abs() < 1e-9 {
+            break;
+        }
+        t = (t - f / df).clamp(0.0, 1.0);
+    }
+    let nt = 1.0 - t;
+    let (x0, xb) = (x0 as f64, xb as f64);
+    (nt * nt * nt * x0 + 3.0 * nt * nt * t * x0 + 3.0 * nt * t * t * xb + t * t * t * xb) as f32
+}
+/// onde fica a faixa [v0, v1] da janela (v = 0 no alto, 1 no pé) no instante p (0 = janela na tela, 1 = no Dock).
+/// A geometria é a do BCGenieEffect (UIView+Genie.m) para a aresta de cima (BCRectEdgeTop: o ícone do Dock fica abaixo
+/// da janela): a janela é uma pilha de fatias horizontais; as duas curvas laterais (Bézier cúbicas com tangentes
+/// verticais, das quinas de cima da janela até as do ícone) se formam em 0..0,4 do tempo (curvesAnimation), com o X
+/// de ponta andando por easeInOutInterpolate (smoothstep); a pilha inteira desliza rígida do topo da janela até o
+/// topo do ícone em 0,3..1,0 (slideAnimation), também em smoothstep; fatia que passa do topo do ícone é espremida
+/// dentro do retângulo do ícone: shrunkSliceDepth = overflow * altura do ícone / altura da janela (e o X vira a
+/// borda do ícone). Em p = 0 é a própria janela; em p = 1 a janela toda está dentro do retângulo do ícone.
 pub(crate) fn strip_at(p: f32, v0: f32, v1: f32) -> (f32, f32, f32, f32) {
     let a = &s().a;
     if a.escala {
@@ -239,27 +286,54 @@ pub(crate) fn strip_at(p: f32, v0: f32, v1: f32) -> (f32, f32, f32, f32) {
         return (l, l + w_, t + v0 * h, t + v1 * h);
     }
     let (w_, sl) = (a.win, a.slot);
-    let (wh, sh) = ((w_.bottom - w_.top) as f32, (sl.bottom - sl.top) as f32);
-    // Fase 1 (0..0.42): as laterais curvam fundo em S em direção ao ícone do Dock enquanto o topo ainda segura
-    let f_t = clamp01(p / 0.42);
-    let funnel = 0.5 - 0.5 * (std::f32::consts::PI * f_t).cos();
-    // Fase 2: o pé entra cedo (0.06..0.80) e o topo espera o funil abrir (0.34..1.00), escorrendo com aceleração
-    let ypos = |v: f32| {
-        let start = 0.34 * (1.0 - v) + 0.06 * v;
-        let end = 1.00 * (1.0 - v) + 0.80 * v;
-        let u = clamp01((p - start) / (end - start));
-        let k = anim::bezier(u, 0.32, 0.0, 0.22, 1.0);
-        let y0 = w_.top as f32 + v * wh;
-        let y1 = sl.top as f32 + v * sh;
-        y0 + (y1 - y0) * k
+    let (wl, wt, wr, wb) = (w_.left as f32, w_.top as f32, w_.right as f32, w_.bottom as f32);
+    let (dl, dt, dr, db) = (sl.left as f32, sl.top as f32, sl.right as f32, sl.bottom as f32);
+    let (hh, sh, ll) = (wb - wt, db - dt, dt - wt);
+    let p = clamp01(p);
+    // janela que não está acima do ícone (Dock lateral, janela colada no canto de baixo): não há funil — encolhe reta
+    // da janela até o ícone (identidade em p = 0, ícone em p = 1)
+    if ll <= 1.0 || hh <= 1.0 || sh <= 0.0 {
+        let e = smooth(0.0, 1.0, p);
+        let y = |v: f32| wt + v * hh + ((dt + v * sh) - (wt + v * hh)) * e;
+        return (wl + (dl - wl) * e, wr + (dr - wr) * e, y(v0), y(v1));
+    }
+    // as duas sub-animações do BCGenieEffect (progressOfSegmentWithinTotalProgress + easeInOutInterpolate)
+    let curve_p = smooth(0.0, 0.4, p);
+    let slide_p = smooth(0.3, 1.0, p);
+    // X da ponta de baixo de cada curva (first.b / second.b): da borda da janela até a borda do ícone
+    let xb_l = wl + (dl - wl) * curve_p;
+    let xb_r = wr + (dr - wr) * curve_p;
+    // topo da pilha: do topo da janela até o topo do ícone (startPosition)
+    let start = wt + (dt - wt) * slide_p;
+    // a compressão dentro do ícone: altura do ícone / altura da janela (shrunkSliceDepth / overflow)
+    let squeeze = sh / hh;
+    // janela mais alta que o funil (maximizada, pé já abaixo do topo do ícone): o pedaço que em p = 0 já nascia abaixo do
+    // topo do ícone não pode ser espremido de cara (é o glitch que o próprio BCGenieEffect avisa); ele encolhe junto
+    // com o deslize, e em p = 1 está inteiro no ícone como o resto
+    let keep = 1.0 + (squeeze - 1.0) * slide_p;
+    let at = |pos: f32, v: f32| -> (f32, f32, f32) {
+        if pos <= dt {
+            // ainda no funil: a linha v fica no próprio Y da pilha (a fatia não estica na vertical), X pela curva
+            let y = pos.clamp(wt, dt);
+            return (genie_curve_x(wl, xb_l, wt, dt, y), genie_curve_x(wr, xb_r, wt, dt, y), pos);
+        }
+        // passou do topo do ícone: espremida dentro do retângulo do ícone
+        let rest = wt + v * hh;
+        let r0 = (rest - dt).max(0.0);
+        let y = dt + (pos - dt - r0) * squeeze + r0 * keep;
+        (xb_l, xb_r, y)
     };
-    let (ya, yb) = (ypos(v0), ypos(v1));
-    let ym = (ya + yb) / 2.0;
-    let y_top = w_.top as f32;
-    let y_bot = (sl.top as f32).max(y_top + 40.0);
-    let u_y = clamp01((ym - y_top) / (y_bot - y_top));
-    let k = genie_scurve(u_y) * funnel;
-    (w_.left as f32 + (sl.left - w_.left) as f32 * k, w_.right as f32 + (sl.right - w_.right) as f32 * k, ya, yb)
+    let (l0, r0, y0) = at(start + v0 * hh, v0);
+    let (_, _, y1) = at(start + v1 * hh, v1);
+    (l0, r0, y0, y1)
+}
+
+/// Retângulos (janela visível, ícone no Dock) da animação corrente: o motor da GPU (GenieEffect)
+/// monta a malha a partir deles, em vez de amostrar `strip_at` linha a linha.
+pub(crate) fn alvo_geometria() -> Option<(RECT, RECT)> {
+    let a = &s().a;
+    let ok = |r: RECT| r.right > r.left && r.bottom > r.top;
+    (ok(a.win) && ok(a.slot)).then_some((a.win, a.slot))
 }
 
 // ---------------------------------------------------------------- motor novo: o compositor anima
@@ -341,6 +415,53 @@ fn curve(v: &[f32], dur: f32) -> Option<IDCompositionAnimation> {
         let _ = an.End(dur as f64, v[k_ - 1]);
         Some(an)
     }
+}
+/// como `curve`, mas com instantes e inclinações (por unidade do tempo normalizado 0..1) escolhidos faixa a faixa: dá
+/// para pôr nós exatamente onde a geometria do BCGenieEffect quebra (a linha que entra no retângulo do ícone) e usar
+/// a inclinação derivada, não a média de Catmull-Rom — o compositor segue a fórmula do BC sem o arredondamento entre
+/// nós (com K = 16 a média errava até ~43 px na quebra; com os nós e as derivadas o erro fica em ~1 px)
+fn curve_at(ts: &[f32], v: &[f32], m: &[f32], dur: f32) -> Option<IDCompositionAnimation> {
+    let dev = c().dev.as_ref()?;
+    unsafe {
+        let an = dev.CreateAnimation().ok()?;
+        for k in 0..ts.len() - 1 {
+            let h = (ts[k + 1] - ts[k]) * dur;
+            if h <= 1e-6 {
+                continue;
+            }
+            let (p0, p1) = (v[k], v[k + 1]);
+            let (m0, m1) = (m[k] / dur, m[k + 1] / dur);
+            let d = (p1 - p0) / h;
+            let _ = an.AddCubic(ts[k] as f64 * dur as f64, p0, m0, (3.0 * d - 2.0 * m0 - m1) / h, (m0 + m1 - 2.0 * d) / (h * h));
+        }
+        let _ = an.End(dur as f64, v[v.len() - 1]);
+        Some(an)
+    }
+}
+/// instante t (0..1 do relógio da animação) em que o progresso p (0 = janela, 1 = ícone) chega em `alvo`; None se
+/// `alvo` está fora do trecho desta animação (interrompida no meio, `inicio`). `progresso(ritmo(t))` é monótono em t
+fn genio_clock_of(alvo: f32, restore: bool, inicio: f32, dur: f32) -> Option<f32> {
+    let f = |t: f32| progresso(ritmo(t, false, dur), restore, inicio) - alvo;
+    let (fa, fb) = (f(0.0), f(1.0));
+    if fa == 0.0 {
+        return Some(0.0);
+    }
+    if fb == 0.0 {
+        return Some(1.0);
+    }
+    if (fa > 0.0) == (fb > 0.0) {
+        return None;
+    }
+    let (mut a, mut b) = (0.0f32, 1.0f32);
+    for _ in 0..22 {
+        let m = (a + b) * 0.5;
+        if (f(m) > 0.0) == (fa > 0.0) {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    Some((a + b) * 0.5)
 }
 static HIDE_CAP_SLOT: std::sync::OnceLock<std::sync::Arc<(std::sync::Mutex<Option<(isize, u32, u32)>>, std::sync::Condvar)>> = std::sync::OnceLock::new();
 
@@ -940,6 +1061,14 @@ pub(crate) fn capture_raw(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32, f3
     if cap.0.is_null() {
         return None;
     }
+    // Minimizar com a janela ainda na frente e à vista: a foto sai direto da tela (BitBlt, ~15 ms) em vez da miniatura
+    // do DWM + PrintWindow (70–130 ms). Esse tempo era o "nada acontece" visível entre o clique e o gênio começar.
+    if show {
+        let vis = st.a.win;
+        if let Some(px) = unsafe { tela_da_janela(h, vis) } {
+            return unsafe { acabamento(h, px, vis.right - vis.left, vis.bottom - vis.top, show) };
+        }
+    }
     unsafe {
         let th = DwmRegisterThumbnail(cap, h).ok()?;
         c().cap_th = th;
@@ -1050,37 +1179,110 @@ pub(crate) fn capture_raw(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32, f3
                 st.a.src = antes;
             }
         }
-        compoe_barra(h, &mut px, w_, hh, st.a.win);
-        // opaca, com os cantos arredondados das janelas do Windows 11 (maximizada não tem)
-        let mut dpi = GetDpiForWindow(h);
-        if dpi == 0 {
-            dpi = 96;
-        }
-        let mut r = if st.a.maxed { 0.0 } else { 8.0 * dpi as f32 / 96.0 };
-        if cantos_dwm_ativos() {
-            // cantos do Mac pelo DWM (cantos_dwm=1): a janela de verdade tem o raio do tema (16 pt no Liquid Glass, 12 no
-            // resto), também maximizada quando "Arredondar também as janelas maximizadas" está ligado. A foto usa o mesmo
-            // raio, senão o canto troca de forma no começo e no fim do gênio (o mesmo do ampliar.rs, commit 59a068a9)
-            if !st.a.maxed || crate::ampliar::canto_na_maximizada() {
-                r = crate::ampliar::raio_janela(h);
-            }
-        } else if !st.a.maxed {
-            // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 12 pt (16 no Tahoe)
-            let mut b = (h, false);
-            let _ = EnumWindows(Some(canto_cb), LPARAM(&mut b as *mut _ as isize));
-            if b.1 {
-                r = (if liquid::on() { 16.0 } else { 12.0 }) * dpi as f32 / 96.0;
-            }
-        }
-        px.iter_mut().for_each(|c_| *c_ |= 0xFF00_0000);
-        // maximizada não tem margem: as linhas escuras de cima são conteúdo (o Chrome maximizado tem ~7 px escuros
-        // acima das abas). Aparadas, a foto subia esses pixels e a janela de verdade "descia" no fim do gênio
-        let (px, w_, hh) = if st.a.maxed { (px, w_, hh) } else { apara_borda_preta(px, w_, hh, r) };
-        if !show {
-            hide_cap();
-        }
-        Some((px, w_, hh, r))
+        acabamento(h, px, w_, hh, show)
     }
+}
+/// a janela está à vista, na frente e sem nada por cima (Dock à mostra, menus, outra janela) nos pontos medidos?
+/// Só então a foto pode sair direto da tela; senão fica a miniatura do DWM (PrintWindow), que traz a janela sozinha
+unsafe fn janela_visivel_na_tela(h: HWND, vis: RECT) -> bool {
+    if vis.right <= vis.left || vis.bottom <= vis.top || IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() {
+        return false;
+    }
+    let fg = GetForegroundWindow();
+    if fg != h && GetAncestor(fg, GA_ROOT) != h {
+        return false;
+    }
+    let m = mon_info(MonitorFromRect(&vis, MONITOR_DEFAULTTONEAREST)).rcMonitor;
+    if vis.left < m.left || vis.top < m.top || vis.right > m.right || vis.bottom > m.bottom {
+        return false; // fora da tela o BitBlt não pega
+    }
+    let (w_, h_) = ((vis.right - vis.left) as f32, (vis.bottom - vis.top) as f32);
+    // 7 linhas até 0,97 da altura: uma janela maximizada por baixo do Dock (que é TOPMOST) tem o vidro dele nessa faixa,
+    // e a foto da tela sairia com o Dock dentro; assim cai na miniatura do DWM, que traz só a janela
+    for iy in 0..7 {
+        for ix in 0..6 {
+            let x = vis.left + (w_ * (0.05 + 0.167 * ix as f32)) as i32;
+            let y = vis.top + (h_ * (0.05 + 0.153 * iy as f32)) as i32;
+            let sob = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+            if sob == h {
+                continue;
+            }
+            // a faixa e a sombra do Mac são janelas separadas, donas da janela: entram na mesma foto da tela
+            let mut cl = [0u16; 32];
+            let n = GetClassNameW(sob, &mut cl);
+            let classe = String::from_utf16_lossy(&cl[..n.max(0) as usize]);
+            if matches!(classe.as_str(), "MacJanelaBarra" | "MacJanelaSombra") && GetWindow(sob, GW_OWNER).unwrap_or_default() == h {
+                continue;
+            }
+            return false;
+        }
+    }
+    true
+}
+/// os pixels da janela copiados da tela (janela na frente): bem mais rápido que a miniatura do DWM + PrintWindow
+unsafe fn tela_da_janela(h: HWND, vis: RECT) -> Option<Vec<u32>> {
+    if !janela_visivel_na_tela(h, vis) {
+        return None;
+    }
+    let (w_, hh) = (vis.right - vis.left, vis.bottom - vis.top);
+    if !(4..=16384).contains(&w_) || !(4..=16384).contains(&hh) {
+        return None;
+    }
+    let sdc = GetDC(None);
+    let mdc = CreateCompatibleDC(sdc);
+    let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w_, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+    let mut bits = std::ptr::null_mut();
+    let mut got = None;
+    if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        let old = SelectObject(mdc, bm);
+        if BitBlt(mdc, 0, 0, w_, hh, sdc, vis.left, vis.top, SRCCOPY | CAPTUREBLT).is_ok() {
+            let _ = GdiFlush();
+            let p = std::slice::from_raw_parts(bits as *const u32, (w_ * hh) as usize);
+            let any = (0..hh as usize).step_by(7).any(|y| (0..w_ as usize).step_by(7).any(|x| p[y * w_ as usize + x] & 0xFF_FFFF != 0));
+            if any {
+                got = Some(p.to_vec());
+            }
+        }
+        SelectObject(mdc, old);
+        let _ = DeleteObject(bm);
+    }
+    let _ = DeleteDC(mdc);
+    ReleaseDC(None, sdc);
+    got
+}
+/// trata a foto (os dois caminhos: tela ou miniatura): barra do Mac, raio do canto, opaca e apara a borda preta
+unsafe fn acabamento(h: HWND, mut px: Vec<u32>, w_: i32, hh: i32, show: bool) -> Option<(Vec<u32>, i32, i32, f32)> {
+    let st = s();
+    compoe_barra(h, &mut px, w_, hh, st.a.win);
+    // opaca, com os cantos arredondados das janelas do Windows 11 (maximizada não tem)
+    let mut dpi = GetDpiForWindow(h);
+    if dpi == 0 {
+        dpi = 96;
+    }
+    let mut r = if st.a.maxed { 0.0 } else { 8.0 * dpi as f32 / 96.0 };
+    if cantos_dwm_ativos() {
+        // cantos do Mac pelo DWM (cantos_dwm=1): a janela de verdade tem o raio do tema (16 pt no Liquid Glass, 12 no
+        // resto), também maximizada quando "Arredondar também as janelas maximizadas" está ligado. A foto usa o mesmo
+        // raio, senão o canto troca de forma no começo e no fim do gênio (o mesmo do ampliar.rs, commit 59a068a9)
+        if !st.a.maxed || crate::ampliar::canto_na_maximizada() {
+            r = crate::ampliar::raio_janela(h);
+        }
+    } else if !st.a.maxed {
+        // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 12 pt (16 no Tahoe)
+        let mut b = (h, false);
+        let _ = EnumWindows(Some(canto_cb), LPARAM(&mut b as *mut _ as isize));
+        if b.1 {
+            r = (if liquid::on() { 16.0 } else { 12.0 }) * dpi as f32 / 96.0;
+        }
+    }
+    px.iter_mut().for_each(|c_| *c_ |= 0xFF00_0000);
+    // maximizada não tem margem: as linhas escuras de cima são conteúdo (o Chrome maximizado tem ~7 px escuros
+    // acima das abas). Aparadas, a foto subia esses pixels e a janela de verdade "descia" no fim do gênio
+    let (px, w_, hh) = if st.a.maxed { (px, w_, hh) } else { apara_borda_preta(px, w_, hh, r) };
+    if !show {
+        hide_cap();
+    }
+    Some((px, w_, hh, r))
 }
 fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
     let (mut px, w_, hh, mut r) = capture_raw(h, show)?;
@@ -1208,7 +1410,7 @@ fn comp_start(h: HWND) -> bool {
     let strips_of = |lvl: usize| if escala { 1 } else if lvl == 0 { n0 } else { n_min.max((n0 as f32 * 0.55f32.powi(lvl as i32)).round() as i32) };
     let cm = c();
     cm.gen = cm.gen.wrapping_add(1);
-    // só o nível 0 (a foto inteira) sobe agora; os menores e as médias são feitos na thread
+    // o nível 0 (a foto inteira) e a média dos níveis grossos sobem agora; o resto é feito na thread
     diag_grava("nivel0", &px, sw, sh);
     let Some(s0) = upload(&px, sw, sh) else {
         log!("gênio (compositor): superfície falhou; motor antigo");
@@ -1254,10 +1456,14 @@ fn comp_start(h: HWND) -> bool {
         let _ = SetWindowPos(cm.wnd, HWND_TOPMOST, ovr.left, ovr.top, ovr.right - ovr.left, ovr.bottom - ovr.top, SWP_NOACTIVATE);
     }
     let d = st.a.dur;
-    const K: usize = 28; // pontos por curva (Hermite entre eles: curva S profunda sem quebras)
+    const K: usize = 16; // pontos uniformes por curva; a geometria do BCGenieEffect ganha mais nós onde quebra
     let mut total = 0;
     let restore = st.a.restore;
+    let inicio = st.a.inicio;
     let ovr = st.ov_rect;
+    // medidas para achar os instantes em que cada linha da janela entra no retângulo do ícone (a quebra do BC)
+    let (win_h, slot_h, gap) = ((st.a.win.bottom - st.a.win.top) as f32, (st.a.slot.bottom - st.a.slot.top) as f32, (st.a.slot.top - st.a.win.top) as f32);
+    let kinks = gap > 1.0 && win_h > 1.0 && slot_h > 0.0;
     for lvl in 0..cm.levels {
         let n = strips_of(lvl);
         let mut prev: Option<IDCompositionVisual2> = None; // cada faixa entra por baixo da anterior
@@ -1280,12 +1486,8 @@ fn comp_start(h: HWND) -> bool {
                 let _ = v.SetClip2(&clip);
                 // cada faixa vira um trapézio exato: em cima de L0 a R0 (altura ya), embaixo de L1 a R1 (yb), as mesmas
                 // bordas das vizinhas: uma perspectiva só na altura
-                let mut m = [[0f32; K]; 7];
-                let (mut op, mut op2) = ([0f32; K], [0f32; K]);
-                let (mut fades, mut fades2, mut low) = (false, false, false);
-                for k in 0..K {
-                    let t = k as f32 / (K - 1) as f32;
-                    let pp = progresso(ritmo(t, escala, s().a.dur), restore, s().a.inicio);
+                // geometria + opacidade da faixa num progresso p (0 = janela, 1 = ícone): os 7 elementos da matriz e a opacidade
+                let sample = |pp: f32| -> ([f32; 8], bool) {
                     let (mut l0, mut r0, ya, _) = strip_at(pp, v0, v0);
                     let (mut l1, mut r1, yb, _) = strip_at(pp, v1, v1);
                     l0 -= ovr.left as f32;
@@ -1297,87 +1499,102 @@ fn comp_start(h: HWND) -> bool {
                     let w0 = (r0 - l0).max(0.3 * w1);
                     let hh = (w0 - w1) / w1;
                     let (a, b, e) = (w0, l1 - l0 + hh * l1, yb - ya + hh * yb);
-                    m[0][k] = a / lw2;
-                    m[1][k] = b / bh;
-                    m[2][k] = l0 - b * top / bh;
-                    m[3][k] = e / bh;
-                    m[4][k] = hh / bh;
-                    m[5][k] = ya - e * top / bh;
-                    m[6][k] = 1.0 - hh * top / bh;
                     let sxk = (w0 + w1) / 2.0 / lw2;
                     let syk = ((yb - ya) / bh).max(0.0);
                     // escala deste nível na tela: abaixo de ~0,5 o filtro do compositor pula pixels; o nível menor assume
                     // (no efeito escala ele encolhe nas duas direções: vale a menor das duas)
                     let sk = if escala { sxk.min(syk) } else { sxk };
-                    op2[k] = if lvl + 1 < c().levels { smooth(0.5, 0.65, sk) } else { 1.0 };
+                    let mut o = if lvl + 1 < c().levels { smooth(0.5, 0.65, sk) } else { 1.0 };
                     // o nível menor só aparece quando o de cima começa a sumir. Antes ficava inteiro por baixo desde o
                     // começo e, com faixas mais altas (bordas retas entre menos pontos), saía pelos cantos arredondados:
                     // o canto ficava quadrado no meio do gênio (Proton VPN, gravado em 10/12)
                     if lvl > 0 {
-                        op2[k] *= 1.0 - smooth(0.64, 0.67, sk * 0.5);
+                        o *= 1.0 - smooth(0.64, 0.67, sk * 0.5);
                     }
-                    // some quando a faixa fica baixa (a média por baixo assume); no efeito escala não há média
-                    op[k] = if escala { op2[k] } else { op2[k] * smooth(0.3, 0.5, syk) };
-                    fades2 |= op2[k] < 0.999;
-                    fades |= op[k] < 0.999;
-                    low |= !escala && syk < 0.5;
+                    // sem a cópia em média: a faixa continua desenhando a própria textura mesmo espremida na vertical
+                    ([a / lw2, b / bh, l0 - b * top / bh, e / bh, hh / bh, ya - e * top / bh, 1.0 - hh * top / bh, o], o < 0.999)
+                };
+                // instantes (0..1 do relógio) dos nós: K uniformes + as quebras da fórmula do BCGenieEffect (as curvas
+                // laterais começam em p = 0,3 e terminam em p = 0,4; e cada ponta da faixa cruza o topo do ícone em
+                // p = pk, onde a curva lateral vira a reta do ícone e a fatia passa a ser espremida). Com só os K
+                // uniformes a interpolação errava até ~43 px na quebra; com os nós extras e a inclinação derivada fica ~1 px
+                let mut ts: Vec<f32> = (0..K).map(|k| k as f32 / (K - 1) as f32).collect();
+                if !escala && kinks {
+                    let add = |ts: &mut Vec<f32>, alvo: f32| {
+                        if let Some(t) = genio_clock_of(alvo, restore, inicio, d) {
+                            if t > 1e-4 && t < 1.0 - 1e-4 && ts.iter().all(|&x| (x - t).abs() > 2e-4) {
+                                ts.push(t);
+                            }
+                        }
+                    };
+                    add(&mut ts, 0.3);
+                    add(&mut ts, 0.4);
+                    for v in [v0, v1] {
+                        let u = 1.0 - v * win_h / gap; // fração do deslize em que a linha v cruza o topo do ícone
+                        if u > 0.0 && u < 1.0 {
+                            let pk = 0.3 + 0.7 * genio_inv_smooth(u);
+                            for dp in [-0.004f32, 0.0, 0.004] {
+                                add(&mut ts, pk + dp);
+                            }
+                        }
+                    }
+                    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                }
+                let kk = ts.len();
+                let mut vv = vec![vec![0f32; kk]; 8];
+                let mut mm = vec![vec![0f32; kk]; 8];
+                let mut fades = false;
+                for (k, &t) in ts.iter().enumerate() {
+                    let pp = progresso(ritmo(t, escala, d), restore, inicio);
+                    let (e, fade) = sample(pp);
+                    for j in 0..8 {
+                        vv[j][k] = e[j];
+                    }
+                    fades |= fade;
+                    // inclinação da geometria no relógio (diferença central; é o que o Hermite do compositor usa)
+                    let (ta, tb) = ((t - 1e-4).max(0.0), (t + 1e-4).min(1.0));
+                    let ea = sample(progresso(ritmo(ta, escala, d), restore, inicio)).0;
+                    let eb = sample(progresso(ritmo(tb, escala, d), restore, inicio)).0;
+                    for j in 0..8 {
+                        mm[j][k] = (eb[j] - ea[j]) / (tb - ta);
+                    }
                 }
                 let (Ok(m3), Ok(fx)) = (dev.CreateMatrixTransform3D(), dev.CreateEffectGroup()) else {
                     clear();
                     return false;
                 };
-                let _ = m3.SetMatrix(&mat4(m[0][0], m[1][0], m[2][0], m[3][0], m[4][0], m[5][0], m[6][0]));
+                let _ = m3.SetMatrix(&mat4(vv[0][0], vv[1][0], vv[2][0], vv[3][0], vv[4][0], vv[5][0], vv[6][0]));
                 let rc = [(0, 0), (1, 0), (3, 0), (1, 1), (1, 3), (3, 1), (3, 3)];
                 for j in 0..7 {
-                    if let Some(an) = curve(&m[j], d) {
+                    if let Some(an) = curve_at(&ts, &vv[j], &mm[j], d) {
                         let _ = m3.SetMatrixElement(rc[j].0, rc[j].1, &an);
                     }
                 }
                 // a transformação 3D direto na faixa (IDCompositionVisual3); pelo grupo de efeitos a faixa sumia
                 let set3d = |vis: &IDCompositionVisual2| vis.cast::<IDCompositionVisual3>().map(|v3| v3.SetTransform(&m3).is_ok()).unwrap_or(false);
                 if !set3d(&v) {
+                    log!("gênio (compositor): SetTransform falhou; motor antigo");
                     clear();
                     return false;
                 }
                 if fades {
-                    if let Some(ao) = curve(&op, d) {
+                    if let Some(ao) = curve_at(&ts, &vv[7], &mm[7], d) {
                         let _ = fx.SetOpacity(&ao);
                     }
                 }
                 let _ = v.SetEffect(&fx);
                 let lvlv = c().level[lvl].clone().unwrap();
-                let mut st_ = Strip { v: Some(v.clone()), v2: None, level: lvl };
-                // a mesma faixa na cópia de linhas em média, logo por baixo (mesmo recorte e mesmo movimento)
-                let v2 = if low { dev.CreateVisual().ok().map(|x| x.cast::<IDCompositionVisual2>().unwrap()) } else { None };
-                if let Some(v2) = v2 {
-                    if let Some(av) = &c().avg[lvl] {
-                        let _ = v2.SetContent(av);
-                    }
-                    let _ = v2.SetClip2(&clip);
-                    if let Ok(fx2) = dev.CreateEffectGroup() {
-                        set3d(&v2);
-                        if fades2 {
-                            if let Some(ao) = curve(&op2, d) {
-                                let _ = fx2.SetOpacity(&ao);
-                            }
-                        }
-                        let _ = v2.SetEffect(&fx2);
-                    }
-                    let _ = lvlv.AddVisual(&v2, false, vis1(&prev).as_ref());
-                    let _ = lvlv.AddVisual(&v, true, &v2);
-                    prev = Some(v2.clone());
-                    st_.v2 = Some(v2);
-                } else {
-                    let _ = lvlv.AddVisual(&v, false, vis1(&prev).as_ref());
-                    prev = Some(v);
-                }
+                let st_ = Strip { v: Some(v.clone()), v2: None, level: lvl };
+                let _ = lvlv.AddVisual(&v, false, vis1(&prev).as_ref());
+                prev = Some(v);
                 c().strips.push(st_);
                 total += 1;
             }
         }
     }
     let t_strips = anim::now() - t0;
-    if let Some(fx) = &c().fx {
+    let fx_global = c().fx.clone();
+    if let Some(fx) = fx_global.as_ref() {
         // some de todo ao entrar no Dock (e aparece do nada ao sair dele): issue #16
         let op: Vec<f32> = (0..K)
             .map(|k| {
@@ -1395,13 +1612,11 @@ fn comp_start(h: HWND) -> bool {
     st.running = true;
     c().active = true;
     st.a.t0 = anim::now();
-    unsafe {
-        let _ = dev.Commit();
-    }
+    let _ = unsafe { dev.Commit() };
     // as cópias em média e os níveis menores, fora desta thread (o preparo todo levava 115 ms: issue #29)
     let wnd = c().wnd.0 as isize;
     std::thread::spawn(move || {
-        let mut job = md;
+            let mut job = md;
         for k in 1..job.n {
             let (p, w_, h_) = half(&job.px[k - 1], job.w[k - 1], job.h[k - 1]);
             let (p, h_) = if escala { half_v(&p, w_, h_) } else { (p, h_) };
@@ -1412,19 +1627,8 @@ fn comp_start(h: HWND) -> bool {
         if job.n > 1 {
             diag_grava("nivel1", &job.px[1], job.w[1], job.h[1]);
         }
-        if escala {
-            post_medias(wnd, 1, Box::new(job)); // sem as médias de linhas (não há faixas baixas)
-            return;
-        }
-        let niveis = Box::new(Medias { gen: job.gen, n: job.n, px: job.px.clone(), w: job.w.clone(), h: job.h.clone(), strips: job.strips.clone() });
-        post_medias(wnd, 1, niveis);
-        for k in 0..job.n {
-            job.px[k] = row_avg(&job.px[k], job.w[k], job.h[k], job.strips[k]);
-            if k == 0 {
-                diag_grava("media0", &job.px[0], job.w[0], job.h[0]);
-            }
-        }
-        post_medias(wnd, 0, Box::new(job));
+        // sem cópias em média (não são mais usadas): só os níveis menores
+        post_medias(wnd, 1, Box::new(job));
     });
     unsafe {
         let _ = SetWindowPos(c().wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); // por cima da foto
@@ -1438,7 +1642,8 @@ fn comp_start(h: HWND) -> bool {
     }
     // restaurar: a janela de verdade só volta no fim, por baixo do último quadro (nada cobre o resto da tela)
     agenda(T_END, (d * 1000.0).round() as u32 + 20);
-    log!("gênio (compositor): {total} faixas em {} níveis, foto {sw}x{sh} em {t_snap:.1} ms, faixas até {t_strips:.1} ms, preparo {:.1} ms; o resto é com o DWM", c().levels, anim::now() - t0);
+    let (wn, sl_) = (st.a.win, st.a.slot);
+    log!("gênio (compositor): {total} faixas em {} níveis, foto {sw}x{sh} em {t_snap:.1} ms, faixas até {t_strips:.1} ms, preparo {:.1} ms, dur {d:.2}s; janela {}x{}+{},{} -> ícone {}x{}+{},{}; o resto é com o DWM", c().levels, anim::now() - t0, wn.right - wn.left, wn.bottom - wn.top, wn.left, wn.top, sl_.right - sl_.left, sl_.bottom - sl_.top, sl_.left, sl_.top);
     dock::update();
     true
 }
@@ -1798,6 +2003,9 @@ fn start(h: HWND, slot: RECT, restore: bool) {
         st.ov_rect = RECT { left: o.left.min(ms.left), top: o.top.min(ms.top), right: o.right.max(ms.right), bottom: o.bottom.max(ms.bottom) };
     }
     let (inset, maxed) = (st.a.inset, st.a.maxed); // calculados pelo window_area
+    if restore {
+        log!("gênio: volta slot={},{},{},{} win={},{},{},{} maxed={} inset={}", slot.left, slot.top, slot.right, slot.bottom, vis.left, vis.top, vis.right, vis.bottom, maxed, inset);
+    }
     if !restore {
         st.last_min_at = anim::now();
         st.last_min_hwnd = h;
@@ -1805,7 +2013,7 @@ fn start(h: HWND, slot: RECT, restore: bool) {
     let escala = shell::setting("minimizar_efeito", "genio") == "escala";
     GENIO_ALVO.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
     st.a = Anim { target: h, win: vis, slot, src, restore, inset, maxed, escala, dur: DURATION * anim::velocidade(), n: ((vis.bottom - vis.top) / 5).clamp(24, MAX_STRIPS), inicio: volta.unwrap_or(if restore { 1.0 } else { 0.0 }), ..Default::default() };
-    let motor = shell::setting("genio_motor", "composicao");
+    let motor = shell::setting("genio_motor", "gpu");
     if !escala && motor == "gpu" && comp_init(shell::inst()) && crate::genio_gpu::start(shell::inst(), h, st.ov_rect, restore) {
         return;
     }
@@ -1848,7 +2056,7 @@ fn start(h: HWND, slot: RECT, restore: bool) {
             let _ = DwmUnregisterThumbnail(whole); // as faixas já estão no lugar
         }
     }
-    dock::raise(); // o Dock por cima: a janela entra nele
+    dock::raise(); // sobe o Dock e os menus; o gênio volta por cima dele no fim de menus_por_cima
     ui::frame_clock(st.ov, WM_GN_FRAME, true);
     dock::update(); // o Dock já abre (ou fecha) o espaço, aos poucos
 }
@@ -2185,12 +2393,12 @@ pub fn create(hi: HINSTANCE) -> bool {
             st.changed_anim = st.prev_anim; // ao sair devolve a do usuário, mesmo que um Shell anterior a tenha deixado desligada
         }
         if !COMP_INICIADO.load(std::sync::atomic::Ordering::Relaxed)
-            && matches!(shell::setting("genio_motor", "composicao").as_str(), "composicao" | "gpu")
+            && matches!(shell::setting("genio_motor", "gpu").as_str(), "composicao" | "gpu")
         {
             comp_init(hi);
             COMP_INICIADO.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if shell::setting("genio_motor", "composicao") == "gpu" {
+        if shell::setting("genio_motor", "gpu") == "gpu" {
             crate::genio_gpu::prewarm_shaders();
         }
         LIGADO.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2310,6 +2518,10 @@ pub fn restore(h: HWND, from_slot: RECT) -> bool {
     if s().ov.0.is_null() || !ligado() || is_frameless_overlay(h) || jogo_sem_animacao(h) {
         return false;
     }
+    // já está voltando pelo gênio: um clique repetido (na miniatura ou no ícone do app) não reinicia a animação
+    if phase(h) == 2 {
+        return true;
+    }
     start(h, from_slot, true);
     true
 }
@@ -2349,5 +2561,86 @@ mod testes_fim {
         assert_eq!(vencido((T_END, 1000.0), 1000.0), None); // ainda na folga: é a vez do timer
         assert_eq!(vencido((T_END, 1000.0), 1000.0 + FOLGA_MS), Some(T_END));
         assert_eq!(vencido((T_SETTLE, 1000.0), 5000.0), Some(T_SETTLE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// smoothstep e sua inversa: smooth(inv_smooth(u)) = u em todo o intervalo
+    #[test]
+    fn inv_smooth_roundtrip() {
+        for i in 0..=200 {
+            let u = i as f32 / 200.0;
+            let back = smooth(0.0, 1.0, genio_inv_smooth(u));
+            assert!((back - u).abs() < 2e-5, "u={u} back={back}");
+        }
+        assert!(genio_inv_smooth(0.0).abs() < 1e-6);
+        assert!((genio_inv_smooth(0.5) - 0.5).abs() < 1e-6);
+        assert!((genio_inv_smooth(1.0) - 1.0).abs() < 1e-6);
+    }
+
+    /// genie_curve_x tem de dar exatamente a Bézier cúbica do BCGenieEffect (tangentes verticais nas duas pontas)
+    #[test]
+    fn curve_x_matches_cubic_bezier() {
+        let (x0, xb, y0, y1) = (-100.0f32, 40.0f32, 160.0f32, 1880.0f32);
+        let mid = (y0 as f64 + y1 as f64) * 0.5;
+        let yf = |t: f64| {
+            let nt = 1.0 - t;
+            nt * nt * nt * y0 as f64 + 3.0 * nt * nt * t * mid + 3.0 * nt * t * t * mid + t * t * t * y1 as f64
+        };
+        let xf = |t: f64| {
+            let nt = 1.0 - t;
+            nt * nt * nt * x0 as f64 + 3.0 * nt * nt * t * x0 as f64 + 3.0 * nt * t * t * xb as f64 + t * t * t * xb as f64
+        };
+        for i in 0..=500 {
+            let y = y0 + (y1 - y0) * i as f32 / 500.0;
+            let got = genie_curve_x(x0, xb, y0, y1, y);
+            let (mut lo, mut hi) = (0.0f64, 1.0f64);
+            for _ in 0..50 {
+                let m = (lo + hi) * 0.5;
+                if yf(m) < y as f64 {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            let want = xf((lo + hi) * 0.5);
+            assert!((got as f64 - want).abs() < 0.05, "y={y} got={got} want={want}");
+        }
+        assert!((genie_curve_x(x0, xb, y0, y1, y0) - x0).abs() < 1e-3);
+        assert!((genie_curve_x(x0, xb, y0, y1, y1) - xb).abs() < 1e-3);
+        assert!((genie_curve_x(x0, xb, y0, y1, (y0 + y1) * 0.5) - (x0 + xb) * 0.5).abs() < 1e-3);
+    }
+
+    /// strip_at: começa na janela (p = 0) e termina exatamente no retângulo do ícone (p = 1), normal e maximizada
+    #[test]
+    fn strip_at_endpoints() {
+        let st = s();
+        let old = std::mem::take(&mut st.a);
+        let cases = [
+            (RECT { left: 213, top: 160, right: 3013, bottom: 1818 }, RECT { left: 2261, top: 1880, right: 2357, bottom: 1976 }),
+            (RECT { left: 0, top: 60, right: 3200, bottom: 2000 }, RECT { left: 2312, top: 1880, right: 2408, bottom: 1976 }),
+            // sem funil (janela não acima do ícone): encolhe reta até o ícone
+            (RECT { left: 213, top: 1900, right: 3013, bottom: 1990 }, RECT { left: 2261, top: 1880, right: 2357, bottom: 1976 }),
+        ];
+        for (win, slot) in cases {
+            st.a = Anim { escala: false, win, slot, ..Anim::default() };
+            let (wl, wt, wr, wb) = (win.left as f32, win.top as f32, win.right as f32, win.bottom as f32);
+            let (dl, dt, dr, db) = (slot.left as f32, slot.top as f32, slot.right as f32, slot.bottom as f32);
+            for i in 0..64 {
+                let (v0, v1) = (i as f32 / 64.0, (i + 1) as f32 / 64.0);
+                let (l, r, y0, y1) = strip_at(0.0, v0, v1);
+                assert!((l - wl).abs() < 1e-2 && (r - wr).abs() < 1e-2, "p=0 x [{l},{r}] != [{wl},{wr}]");
+                assert!((y0 - (wt + v0 * (wb - wt))).abs() < 1e-2 && (y1 - (wt + v1 * (wb - wt))).abs() < 1e-2, "p=0 y [{y0},{y1}]");
+                let (l, r, y0, y1) = strip_at(1.0, v0, v1);
+                assert!((l - dl).abs() < 1e-2 && (r - dr).abs() < 1e-2, "p=1 x [{l},{r}] != [{dl},{dr}]");
+                assert!((y0 - (dt + v0 * (db - dt))).abs() < 1e-2 && (y1 - (dt + v1 * (db - dt))).abs() < 1e-2, "p=1 y [{y0},{y1}]");
+                // dentro do ícone: nada escapa do retângulo do slot no fim
+                assert!(l >= dl - 0.05 && r <= dr + 0.05 && y0 >= dt - 0.05 && y1 <= db + 0.05, "p=1 fora do ícone [{l},{r},{y0},{y1}]");
+            }
+        }
+        st.a = old;
     }
 }

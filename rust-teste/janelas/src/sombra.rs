@@ -86,32 +86,39 @@ impl Sombra {
         let ax: Vec<f32> = (0..w_).map(|x| 0.5 * (erf((x as f32 + 0.5 - l) * k) - erf((x as f32 + 0.5 - r) * k))).collect();
         let ay: Vec<f32> = (0..h).map(|y| 0.5 * (erf((y as f32 + 0.5 - t) * k) - erf((y as f32 + 0.5 - b) * k))).collect();
         let px = unsafe { std::slice::from_raw_parts_mut(self.bits as *mut u32, (w_ * h) as usize) };
+        // o miolo coberto pela janela é zero (não aparece): a 200% de escala são milhões de pixels por passo de
+        // redimensionar. Só as bordas de fora — e 12 px para dentro, onde o arco do canto deixa ver — recebem o
+        // perfil; o miolo das linhas do meio vai de uma vez com um preenchimento. O desenho sai igual.
+        let (ix0, ix1) = ((win.left + 12).clamp(0, w_), (win.right - 12).clamp(0, w_));
         for y in 0..h {
-            let row_inside = y >= win.top + 12 && y < win.bottom - 12;
-            for x in 0..w_ {
-                let i = (y * w_ + x) as usize;
-                if row_inside && x >= win.left + 12 && x < win.right - 12 {
-                    px[i] = 0; // embaixo da janela: nada
-                    continue;
-                }
+            let row = (y * w_) as usize;
+            let (fl, fr) = if y >= win.top + 12 && y < win.bottom - 12 && ix0 < ix1 {
+                px[row + ix0 as usize..row + ix1 as usize].fill(0); // embaixo da janela: nada
+                (ix0, ix1)
+            } else {
+                (0, 0)
+            };
+            for x in 0..fl {
                 let a = amount * ax[x as usize] * ay[y as usize];
-                px[i] = ((a.min(1.0) * 255.0).round() as u32) << 24; // preto pré-multiplicado
+                px[row + x as usize] = ((a.min(1.0) * 255.0).round() as u32) << 24; // preto pré-multiplicado
+            }
+            for x in fr..w_ {
+                let a = amount * ax[x as usize] * ay[y as usize];
+                px[row + x as usize] = ((a.min(1.0) * 255.0).round() as u32) << 24;
             }
         }
     }
-    /// chamar quando a dona mudar de lugar, tamanho, ordem ou estado. visible: a parte visível da dona, quando quem chama
-    /// sabe (janela recortada: o DWM informaria o retângulo todo)
-    pub fn update(&mut self, active: bool, visible: Option<RECT>) {
-        if self.wnd.0.is_null() {
-            return;
-        }
+    /// Retângulo visível da dona e a área da sombra em volta dele; `None` (com a sombra escondida) quando ela não
+    /// deve aparecer: janela fechada, oculta, minimizada, maximizada, escondida da captura ("cloaked") ou cobrindo um
+    /// monitor inteiro. Devolve também a escala e a margem (o bitmap vai da margem até ela mais o tamanho visível).
+    fn area(&self, visible: Option<RECT>) -> Option<(RECT, RECT, SIZE, f32, i32)> {
         unsafe {
             let o = self.owner;
             let mut cloaked = 0i32;
             let cl = DwmGetWindowAttribute(o, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok() && cloaked != 0;
             if !IsWindow(o).as_bool() || !IsWindowVisible(o).as_bool() || IsIconic(o).as_bool() || IsZoomed(o).as_bool() || cl {
                 let _ = ShowWindow(self.wnd, SW_HIDE);
-                return;
+                return None;
             }
             let vis = match visible {
                 Some(v) => v,
@@ -129,7 +136,7 @@ impl Sombra {
                 let m = mi.rcMonitor;
                 if vis.left <= m.left && vis.top <= m.top && vis.right >= m.right && vis.bottom >= m.bottom {
                     let _ = ShowWindow(self.wnd, SW_HIDE);
-                    return;
+                    return None;
                 }
             }
             let mut scale = GetDpiForWindow(o) as f32 / 96.0;
@@ -140,8 +147,20 @@ impl Sombra {
             let r = RECT { left: vis.left - m, top: vis.top - m, right: vis.right + m, bottom: vis.bottom + mb };
             let size = SIZE { cx: r.right - r.left, cy: r.bottom - r.top };
             if size.cx <= 0 || size.cy <= 0 || size.cx > 16384 || size.cy > 16384 {
-                return;
+                return None;
             }
+            Some((vis, r, size, scale, m))
+        }
+    }
+    /// chamar quando a dona mudar de lugar, tamanho, ordem ou estado. visible: a parte visível da dona, quando quem chama
+    /// sabe (janela recortada: o DWM informaria o retângulo todo)
+    pub fn update(&mut self, active: bool, visible: Option<RECT>) {
+        if self.wnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            let Some((vis, r, size, scale, m)) = self.area(visible) else { return };
+            let o = self.owner;
             if size.cx != self.last.cx || size.cy != self.last.cy || active != self.last_active || self.tahoe != self.last_tahoe || (self.tahoe && self.dark != self.last_dark) || self.dib.is_invalid() {
                 self.last_tahoe = self.tahoe;
                 self.last_dark = self.dark;
@@ -163,6 +182,26 @@ impl Sombra {
                 self.sent = UpdateLayeredWindow(self.wnd, None, Some(&pos), Some(&size), self.mem, Some(&zero), COLORREF(0), Some(&bf), ULW_ALPHA).is_ok();
             }
             let _ = SetWindowPos(self.wnd, o, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); // logo abaixo da dona
+        }
+    }
+    /// Redimensionando ao vivo (arrasto na borda, WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE): o desenho antigo é só esticado até
+    /// o tamanho novo, sem refazer o desfoque (erf em milhões de pixels), realocar o DIB nem reenviar dezenas de MB ao DWM
+    /// a cada passo — o que fazia o redimensionar engasgar. `last` continua sendo o tamanho do bitmap guardado, então o
+    /// `update` normal no fim do arrasto (WM_EXITSIZEMOVE) reconstrói no tamanho certo.
+    pub fn update_esticando(&mut self, active: bool, visible: Option<RECT>) {
+        if self.wnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            let Some((_vis, r, size, _scale, _m)) = self.area(visible) else { return };
+            if self.dib.is_invalid() || self.mem.is_invalid() || self.last.cx <= 0 || self.last.cy <= 0 {
+                self.update(active, visible); // ainda não há bitmap para esticar: faz o caminho normal uma vez
+                return;
+            }
+            // janela em camadas redimensionada por SetWindowPos: o DWM estica o conteúdo que já está nela, sem upload
+            let _ = SetWindowPos(self.wnd, self.owner, r.left, r.top, size.cx, size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // o que o DWM tem agora é esticado: o próximo `update` precisa mandar o bitmap de verdade
+            self.sent = false;
         }
     }
     pub fn destroy(&mut self) {

@@ -291,7 +291,13 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
         }
         match m {
             WM_WINDOWPOSCHANGED => {
+                // o DefSubclassProc despacha o WM_SIZE aqui dentro. O WM_SIZE fazia de novo região, faixa e sombra, e
+                // logo abaixo este braço repetia tudo: duas vezes por passo de redimensionar. A marca em_pos avisa o
+                // WM_SIZE (que veio daqui) para não fazer nada — o trabalho fica só com o caminho daqui de baixo.
+                let em_pos_antes = i.em_pos;
+                i.em_pos = true;
                 let r = DefSubclassProc(h, m, w_, l);
+                i.em_pos = em_pos_antes;
                 let wp = &*(l.0 as *const WINDOWPOS);
                 // depois desta mensagem: redimensionar aqui dentro deixava o app desenhando no tamanho antigo
                 if wp.flags.0 & SWP_NOSIZE.0 == 0 && zoom != 0 {
@@ -409,6 +415,11 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                         SetTimer(i.overlay, 1, RELE_COR_MS, None);
                     }
                     return r; // faixa e sombra: o WM_WINDOWPOSCHANGED já refaz
+                }
+                if i.em_pos {
+                    // o WM_SIZE veio do DefSubclassProc do WM_WINDOWPOSCHANGED: região, faixa e sombra vêm logo
+                    // depois, uma vez só (antes o trabalho era feito aqui e repetido no WM_WINDOWPOSCHANGED)
+                    return r;
                 }
                 apply_region(i);
                 place_overlay(i);
