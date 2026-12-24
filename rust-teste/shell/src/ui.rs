@@ -239,15 +239,29 @@ pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderT
         }
         if s.w != w || s.h != h || s.mem.is_invalid() {
             s.rt = None;
-            if !s.dib.is_invalid() {
-                let _ = DeleteObject(s.dib);
-            }
             if s.mem.is_invalid() {
                 s.mem = CreateCompatibleDC(None);
             }
+            if s.mem.is_invalid() {
+                return None;
+            }
             let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-            s.dib = CreateDIBSection(s.mem, &bi, DIB_RGB_COLORS, &mut s.bits, None, 0).unwrap_or_default();
-            SelectObject(s.mem, s.dib);
+            let mut new_bits = std::ptr::null_mut();
+            let Ok(new_dib) = CreateDIBSection(s.mem, &bi, DIB_RGB_COLORS, &mut new_bits, None, 0) else { return None };
+            if new_dib.is_invalid() || new_bits.is_null() {
+                if !new_dib.is_invalid() {
+                    let _ = DeleteObject(new_dib);
+                }
+                return None;
+            }
+            let old_dib = s.dib;
+            // Select the new bitmap before deleting the old one so GDI frees it instead of failing silently.
+            SelectObject(s.mem, new_dib);
+            if !old_dib.is_invalid() {
+                let _ = DeleteObject(old_dib);
+            }
+            s.dib = new_dib;
+            s.bits = new_bits;
             s.w = w;
             s.h = h;
         }
@@ -298,11 +312,12 @@ pub fn end(s: &mut Surface, layered: bool, pos: POINT) {
 pub fn free(s: &mut Surface) {
     unsafe {
         s.rt = None;
-        if !s.dib.is_invalid() {
-            let _ = DeleteObject(s.dib);
-        }
+        // DeleteDC first so s.dib is no longer selected when DeleteObject runs.
         if !s.mem.is_invalid() {
             let _ = DeleteDC(s.mem);
+        }
+        if !s.dib.is_invalid() {
+            let _ = DeleteObject(s.dib);
         }
     }
     let h = s.hwnd;
