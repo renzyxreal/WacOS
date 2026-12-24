@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a bug in WacOS (build-63+ Rust version)
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Per `CONTRIBUTING.md`, please include your WacOS build, Windows version, GPU, reproduction steps, and `shell.log` so we can reproduce and fix it quickly.
+
+  - type: input
+    id: build
+    attributes:
+      label: WacOS build
+      description: From System Settings > General > About (include commit hash if shown).
+      placeholder: "build-73 (908e880)"
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Include edition, version, build number, and display scaling.
+      placeholder: "Windows 11 Pro 24H2 (26100.xxxx), 150% scaling"
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      placeholder: "e.g. NVIDIA RTX 4060 / AMD RX 7800 XT / Intel Arc 140T"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: WacOS mode
+      description: Value of `modo.txt`.
+      options:
+        - completo (Full WacOS)
+        - apps (Apps only)
+        - barras (Title bars only)
+        - dock (Dock / bar only)
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      placeholder: Describe what you expected and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: shell.log excerpt
+      description: Paste relevant lines from `%LOCALAPPDATA%\Programs\WacOS\bin\shell.log` (or drag-and-drop the file).
+      render: text
+    validations:
+      required: true
