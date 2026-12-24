@@ -795,6 +795,12 @@ unsafe extern "system" fn back_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
     if m == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);
     }
+    if m == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    if m == WM_MOUSEWHEEL && menubar::try_wheel_at(w_, l) {
+        return LRESULT(0);
+    }
     DefWindowProcW(h, m, w_, l)
 }
 pub(crate) unsafe fn make_glass(g: &mut Glass, hi: HINSTANCE, cls: PCWSTR, proc_: WNDPROC, click_through: bool, title: PCWSTR) -> bool {
@@ -1848,6 +1854,14 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEWHEEL => {
+            if menubar::try_wheel_at(w_, l) {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(h, m, w_, l)
+            }
+        }
         WM_OSD_WINDOWS => {
             conferir_osd(h, true, HWND(l.0 as *mut _));
             LRESULT(0)

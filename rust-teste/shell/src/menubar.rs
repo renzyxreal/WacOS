@@ -4051,6 +4051,59 @@ fn clique_passa(h: HWND, l: LPARAM) -> bool {
     let p = pt(sp.x as f32 / sc, sp.y as f32 / sc);
     !s().state.get(&(h.0 as isize)).is_some_and(|b| b.hits.iter().any(|t| p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom))
 }
+/// Adjusts volume when scrolling over the Sound icon on any menu bar window.
+/// Shared by bar_proc and click-through HUD glass windows that expand over the bar.
+pub fn try_wheel_at(w_: WPARAM, l: LPARAM) -> bool {
+    let sp0 = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+    let bars: Vec<isize> = s().state.keys().copied().collect();
+    for raw in bars {
+        let h = HWND(raw as *mut _);
+        if wheel_sound_on(h, sp0, w_) {
+            return true;
+        }
+    }
+    false
+}
+fn wheel_sound_on(h: HWND, mut sp: POINT, w_: WPARAM) -> bool {
+    unsafe {
+        if h.0.is_null() || !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        let _ = ScreenToClient(h, &mut sp);
+    }
+    let sc = ui::scale(h);
+    let p = pt(sp.x as f32 / sc, sp.y as f32 / sc);
+    let over_sound = s()
+        .state
+        .get(&(h.0 as isize))
+        .is_some_and(|b| b.hits.iter().any(|t| t.kind == Kind::Sound && p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom));
+    if !over_sound {
+        return false;
+    }
+    let delta = ((w_.0 >> 16) as u16 as i16) as i32;
+    if delta == 0 {
+        return true;
+    }
+    static WHEEL_ACCUM: Global<i32> = Global::new(0);
+    let acc = WHEEL_ACCUM.get();
+    if (*acc > 0 && delta < 0) || (*acc < 0 && delta > 0) {
+        *acc = 0;
+    }
+    *acc += delta;
+    let steps = *acc / 120;
+    if steps != 0 {
+        *acc -= steps * 120;
+        let fine = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
+        let vk = if steps > 0 { VK_VOLUME_UP.0 as u32 } else { VK_VOLUME_DOWN.0 as u32 };
+        let keep = s().cur;
+        s().cur = h;
+        for _ in 0..steps.abs().min(8) {
+            som::key(vk, fine);
+        }
+        s().cur = keep;
+    }
+    true
+}
 unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_NCHITTEST if clique_passa(h, l) => return LRESULT(HTTRANSPARENT as isize),
@@ -4114,40 +4167,10 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
-            let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
-            let _ = ScreenToClient(h, &mut sp);
-            let sc = ui::scale(h);
-            let p = pt(sp.x as f32 / sc, sp.y as f32 / sc);
-            let over_sound = s()
-                .state
-                .get(&(h.0 as isize))
-                .is_some_and(|b| b.hits.iter().any(|t| t.kind == Kind::Sound && p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom));
-            if !over_sound {
-                return DefWindowProcW(h, m, w_, l);
-            }
-            let delta = ((w_.0 >> 16) as u16 as i16) as i32;
-            if delta == 0 {
+            if wheel_sound_on(h, POINT { x: get_x_lparam(l), y: get_y_lparam(l) }, w_) {
                 return LRESULT(0);
             }
-            static WHEEL_ACCUM: Global<i32> = Global::new(0);
-            let acc = WHEEL_ACCUM.get();
-            if (*acc > 0 && delta < 0) || (*acc < 0 && delta > 0) {
-                *acc = 0;
-            }
-            *acc += delta;
-            let steps = *acc / 120;
-            if steps != 0 {
-                *acc -= steps * 120;
-                let fine = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
-                let vk = if steps > 0 { VK_VOLUME_UP.0 as u32 } else { VK_VOLUME_DOWN.0 as u32 };
-                let keep = s().cur;
-                s().cur = h;
-                for _ in 0..steps.abs().min(8) {
-                    som::key(vk, fine);
-                }
-                s().cur = keep;
-            }
-            return LRESULT(0);
+            return DefWindowProcW(h, m, w_, l);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED if TRAY_DOWN.get().0 >= 0 => {
             let (idx, dono) = *TRAY_DOWN.get();
