@@ -1930,6 +1930,7 @@ pub fn apply_work_area() {
     if QUITTING.load(Ordering::Relaxed) || shell::foto() {
         return;
     }
+    crate::menu_appbar::sync();
     let mut changed = false;
     unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -1985,6 +1986,7 @@ fn restore() {
         return;
     }
     para_vigia_teclado();
+    crate::menu_appbar::stop();
     tray::stop();
     menus::stop();
     dialogs::stop();

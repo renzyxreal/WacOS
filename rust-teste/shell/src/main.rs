@@ -71,6 +71,7 @@ mod memoria;
 mod migrar;
 mod missioncontrol;
 mod mydockfinder;
+mod menu_appbar;
 mod mouse_atalhos;
 mod notarapida;
 mod prateleira;
