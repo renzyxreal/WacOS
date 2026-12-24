@@ -1598,22 +1598,54 @@ fn sync_barra_secundaria() {
     }
     log!("barra do Windows nos outros monitores: {} pelo Ajustes", if agora { "à vista" } else { "escondida" });
 }
+/// as barras do Windows abertas, pela classe. O EnumWindows lia a classe de todas as janelas (centenas) a cada segundo
+fn barras_do_windows() -> Vec<HWND> {
+    let mut v = Vec::new();
+    for classe in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut h = HWND::default();
+        while let Ok(x) = unsafe { FindWindowExW(None, h, classe, None) } {
+            if x.0.is_null() || v.contains(&x) {
+                break;
+            }
+            v.push(x);
+            h = x;
+        }
+    }
+    v
+}
+#[cfg(test)]
+#[test]
+fn finds_the_same_taskbars_as_a_full_window_scan() {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let c = shell::class_name(h);
+        if c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" {
+            (*(l.0 as *mut Vec<isize>)).push(h.0 as isize);
+        }
+        TRUE
+    }
+    let mut todas: Vec<isize> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut todas as *mut _ as isize));
+    }
+    let mut achadas: Vec<isize> = barras_do_windows().iter().map(|h| h.0 as isize).collect();
+    todas.sort();
+    achadas.sort();
+    assert_eq!(achadas, todas);
+}
 fn hide_taskbars() {
-    unsafe extern "system" fn cb(h: HWND, _: LPARAM) -> BOOL {
+    for h in barras_do_windows() {
         if esconder_barra(h) {
             // sem esperar o Explorador: travado ou subindo, ele segurava o Shell aqui
-            if IsWindowVisible(h).as_bool() {
-                let _ = ShowWindowAsync(h, SW_HIDE);
+            unsafe {
+                if IsWindowVisible(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_HIDE);
+                }
             }
             let mut v = HIDDEN_BARS.lock().unwrap();
             if !v.contains(&(h.0 as isize)) {
                 v.push(h.0 as isize);
             }
         }
-        TRUE
-    }
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(0));
     }
 }
 /// a barra que o Explorador mostra de novo some na hora (issue #40)
