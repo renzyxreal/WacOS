@@ -2100,6 +2100,54 @@ fn activate_packaged_inner(target: &str, args: &str, allow_explorer: bool) -> bo
     });
     true
 }
+/// abre um item da pasta Aplicativos (Spotlight, Launchpad) numa thread, como o clique no Dock. O ShellExecute só volta
+/// depois de o processo ser criado (o antivírus confere o .exe antes): na thread da interface, tudo parava por ~1 s
+pub fn abrir_item(target: &str, admin: bool) {
+    if shell::foto() || (!admin && shell::open_calculator(target)) {
+        return;
+    }
+    // a lista de apps é da thread da interface: o .exe é procurado aqui
+    let hint = list().iter().find(|a| a.launch == target && !a.exe.is_empty()).map(|a| a.exe.clone()).unwrap_or_default();
+    let target = target.to_string();
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if admin || !(launch_no_occlusion(&target, "", &hint) || activate_packaged(&target, "")) {
+            abrir_pelo_pidl(&target, admin);
+        }
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    });
+}
+unsafe fn abrir_pelo_pidl(target: &str, admin: bool) {
+    let tw = wz(target);
+    let mut pidl = std::ptr::null_mut();
+    if SHParseDisplayName(pc(&tw), None, &mut pidl, 0, None).is_err() {
+        log!("abrir: {target} não achado na pasta Aplicativos");
+        return;
+    }
+    let pasta = wz(&shell::pasta_do_app(target)); // jogos que só abrem a partir da pasta deles (issue #38)
+    let mut se = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC, // a thread acaba logo depois
+        lpIDList: pidl as *mut c_void,
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if admin {
+        se.lpVerb = w!("runas");
+    }
+    if pasta.len() > 1 {
+        se.lpDirectory = pc(&pasta);
+    }
+    if let Err(e) = ShellExecuteExW(&mut se) {
+        log!("abrir: não abriu {target} (0x{:08X})", e.code().0 as u32);
+    }
+    CoTaskMemFree(Some(pidl as *const c_void));
+}
 /// apps Chromium/Electron: abre sem a "oclusão" (a miniatura do Mission Control fica viva)
 pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     if shell::setting("chromium_sem_oclusao", "1") != "1" {
@@ -2107,12 +2155,7 @@ pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     }
     let (mut exe, mut cmd_args, mut dir) = (String::new(), String::new(), String::new());
     let mut t = target.to_string();
-    let mut hint = exe_hint.to_string();
-    if hint.is_empty() {
-        if let Some(a) = list().iter().find(|a| a.launch == target && !a.exe.is_empty()) {
-            hint = a.exe.clone();
-        }
-    }
+    let hint = exe_hint.to_string();
     unsafe {
         if let Some(id) = target.strip_prefix("shell:AppsFolder\\") {
             if browser_app_target(id, &hint) {

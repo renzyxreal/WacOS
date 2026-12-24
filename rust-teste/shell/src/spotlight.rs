@@ -4004,25 +4004,8 @@ fn open_row_ex(rowi: i32, reveal: bool, admin: bool) {
                 }
             } else if reveal && r.target.contains(":\\") {
                 show_in_finder(&r.target);
-            } else if !admin && (shell::open_calculator(&target) || apps::launch_no_occlusion(&target, "", "") || apps::activate_packaged(&target, "")) {
             } else {
-                unsafe {
-                    let tw = wz(&target);
-                    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-                    if SHParseDisplayName(pc(&tw), None, &mut pidl, 0, None).is_ok() {
-                        let pasta = wz(&shell::pasta_do_app(&target)); // jogos que só abrem a partir da pasta deles (issue #38)
-                        let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST, lpIDList: pidl as *mut c_void, nShow: SW_SHOWNORMAL.0, ..Default::default() };
-                        let vw = if admin { Some(wz("runas")) } else { None };
-                        if let Some(ref vw_) = vw {
-                            se.lpVerb = pc(vw_);
-                        }
-                        if pasta.len() > 1 {
-                            se.lpDirectory = pc(&pasta);
-                        }
-                        let _ = ShellExecuteExW(&mut se);
-                        CoTaskMemFree(Some(pidl as *const c_void));
-                    }
-                }
+                apps::abrir_item(&target, admin);
             }
         }
         Kind::Setting => {
