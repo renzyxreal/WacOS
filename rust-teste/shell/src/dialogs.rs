@@ -730,7 +730,11 @@ fn finish(r: &Request, paths: &[String], ty: i32) {
     if !combo.0.is_null() && ty >= 0 && ty != r.ty {
         unsafe {
             let _ = SendMessageTimeoutW(combo, CB_SETCURSEL, WPARAM(ty as usize), LPARAM(0), SMTO_NORMAL, 3000, None);
-            let _ = SendMessageTimeoutW(dlg, WM_COMMAND, WPARAM((1136 | (CBN_SELCHANGE << 16)) as usize), LPARAM(combo.0 as isize), SMTO_NORMAL, 3000, None);
+            let parent = GetParent(combo).unwrap_or_default();
+            let target = if !parent.0.is_null() { parent } else { dlg };
+            let raw_id = GetDlgCtrlID(combo) as usize & 0xFFFF;
+            let id = if raw_id == 0 && target == dlg { 1136 } else { raw_id };
+            let _ = SendMessageTimeoutW(target, WM_COMMAND, WPARAM(id | ((CBN_SELCHANGE as usize) << 16)), LPARAM(combo.0 as isize), SMTO_NORMAL, 3000, None);
         }
     }
     let mut edit = name_edit(dlg);
