@@ -4044,14 +4044,20 @@ pub(crate) fn files_of(dobj: Option<&IDataObject>) -> Vec<String> {
     unsafe {
         let fe = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         if let Ok(mut sm) = dobj.GetData(&fe) {
-            let hd = HDROP(comum::windows::Win32::System::Memory::GlobalLock(sm.u.hGlobal));
-            let n = DragQueryFileW(hd, 0xFFFF_FFFF, None);
-            for kk in 0..n {
-                let mut f = [0u16; 520];
-                DragQueryFileW(hd, kk, Some(&mut f));
-                files.push(from_w(&f));
+            let locked = comum::windows::Win32::System::Memory::GlobalLock(sm.u.hGlobal);
+            if !locked.is_null() {
+                let hd = HDROP(locked);
+                let n = DragQueryFileW(hd, 0xFFFF_FFFF, None);
+                for kk in 0..n {
+                    let len = DragQueryFileW(hd, kk, None) as usize;
+                    if len > 0 {
+                        let mut f = vec![0u16; len + 1];
+                        DragQueryFileW(hd, kk, Some(&mut f));
+                        files.push(from_w(&f));
+                    }
+                }
+                let _ = comum::windows::Win32::System::Memory::GlobalUnlock(sm.u.hGlobal);
             }
-            let _ = comum::windows::Win32::System::Memory::GlobalUnlock(sm.u.hGlobal);
             ReleaseStgMedium(&mut sm);
         }
     }

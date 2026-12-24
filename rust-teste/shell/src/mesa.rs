@@ -4300,8 +4300,10 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                 let i = st.press as usize;
                 st.press = -1;
                 let _ = ReleaseCapture();
-                st.items[i].sel = true;
-                start_drag(i);
+                if i < st.items.len() {
+                    st.items[i].sel = true;
+                    start_drag(i);
+                }
             } else if st.band {
                 let antes = RECT { left: st.band_a.x.min(st.band_b.x), top: st.band_a.y.min(st.band_b.y), right: st.band_a.x.max(st.band_b.x), bottom: st.band_a.y.max(st.band_b.y) };
                 st.band_b = p;
@@ -4339,16 +4341,18 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             }
             if st.press >= 0 && !st.press_ctrl {
                 let pr = st.press as usize;
-                for (i, it) in st.items.iter_mut().enumerate() {
-                    it.sel = i == pr;
-                }
-                // clique no nome do item que já era o único selecionado: renomeia depois de uma pausa, como no Finder
-                // do Mac (um duplo clique nesse meio tempo abre e cancela)
-                let p = lp_point(l);
-                let lb = label_box(&st.items[pr]);
-                if SO_ELE.load(Ordering::Relaxed) && (p.x as f32) >= lb.left && (p.x as f32) < lb.right && (p.y as f32) >= lb.top && (p.y as f32) < lb.bottom {
-                    RENOMEAR.store(pr as i32, Ordering::Relaxed);
-                    SetTimer(h, T_RENOMEAR, GetDoubleClickTime() + 150, None);
+                if pr < st.items.len() {
+                    for (i, it) in st.items.iter_mut().enumerate() {
+                        it.sel = i == pr;
+                    }
+                    // clique no nome do item que já era o único selecionado: renomeia depois de uma pausa, como no Finder
+                    // do Mac (um duplo clique nesse meio tempo abre e cancela)
+                    let p = lp_point(l);
+                    let lb = label_box(&st.items[pr]);
+                    if SO_ELE.load(Ordering::Relaxed) && (p.x as f32) >= lb.left && (p.x as f32) < lb.right && (p.y as f32) >= lb.top && (p.y as f32) < lb.bottom {
+                        RENOMEAR.store(pr as i32, Ordering::Relaxed);
+                        SetTimer(h, T_RENOMEAR, GetDoubleClickTime() + 150, None);
+                    }
                 }
             }
             st.press = -1;

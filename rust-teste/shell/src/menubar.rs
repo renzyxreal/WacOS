@@ -749,9 +749,11 @@ fn wifi_radio_ligado() -> bool {
             for info in std::slice::from_raw_parts(l.InterfaceInfo.as_ptr(), l.dwNumberOfItems as usize) {
                 let (mut sz, mut rs) = (0u32, std::ptr::null_mut::<c_void>());
                 if WlanQueryInterface(h, &info.InterfaceGuid, wlan_intf_opcode_radio_state, None, &mut sz, &mut rs, None) == 0 && !rs.is_null() {
-                    let r = &*(rs as *const WLAN_RADIO_STATE);
-                    let n = (r.dwNumberOfPhys as usize).min(r.PhyRadioState.len());
-                    ligado |= r.PhyRadioState[..n].iter().any(|p| p.dot11SoftwareRadioState == dot11_radio_state_on && p.dot11HardwareRadioState == dot11_radio_state_on);
+                    if sz as usize >= std::mem::size_of::<WLAN_RADIO_STATE>() {
+                        let r = &*(rs as *const WLAN_RADIO_STATE);
+                        let n = (r.dwNumberOfPhys as usize).min(r.PhyRadioState.len());
+                        ligado |= r.PhyRadioState[..n].iter().any(|p| p.dot11SoftwareRadioState == dot11_radio_state_on && p.dot11HardwareRadioState == dot11_radio_state_on);
+                    }
                     WlanFreeMemory(rs);
                 }
             }
@@ -781,10 +783,13 @@ fn wifi_name() -> Option<(String, u32)> {
                 let mut sinal = 100;
                 let (mut sz, mut ca) = (0u32, std::ptr::null_mut::<c_void>());
                 if WlanQueryInterface(h, &info.InterfaceGuid, wlan_intf_opcode_current_connection, None, &mut sz, &mut ca, None) == 0 && !ca.is_null() {
-                    let c = &*(ca as *const WLAN_CONNECTION_ATTRIBUTES);
-                    let s_ = &c.wlanAssociationAttributes.dot11Ssid;
-                    ssid = String::from_utf8_lossy(&s_.ucSSID[..s_.uSSIDLength as usize]).into_owned();
-                    sinal = c.wlanAssociationAttributes.wlanSignalQuality;
+                    if sz as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+                        let c = &*(ca as *const WLAN_CONNECTION_ATTRIBUTES);
+                        let s_ = &c.wlanAssociationAttributes.dot11Ssid;
+                        let len = (s_.uSSIDLength as usize).min(s_.ucSSID.len());
+                        ssid = String::from_utf8_lossy(&s_.ucSSID[..len]).into_owned();
+                        sinal = c.wlanAssociationAttributes.wlanSignalQuality;
+                    }
                     WlanFreeMemory(ca);
                 }
                 ok = Some((ssid, sinal));

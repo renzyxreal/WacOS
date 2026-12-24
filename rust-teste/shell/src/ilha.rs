@@ -2656,19 +2656,32 @@ fn copy_text(t: &str) {
             let head = std::mem::size_of::<DROPFILES>();
             if let Ok(h) = GlobalAlloc(GHND, head + w.len() * 2) {
                 let p = GlobalLock(h) as *mut u8;
-                let df = p as *mut DROPFILES;
-                (*df).pFiles = head as u32;
-                (*df).fWide = true.into();
-                std::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, p.add(head), w.len() * 2);
-                let _ = GlobalUnlock(h);
-                let _ = SetClipboardData(CF_HDROP.0 as u32, HANDLE(h.0));
+                if p.is_null() {
+                    let _ = GlobalFree(h);
+                } else {
+                    let df = p as *mut DROPFILES;
+                    (*df).pFiles = head as u32;
+                    (*df).fWide = true.into();
+                    std::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, p.add(head), w.len() * 2);
+                    let _ = GlobalUnlock(h);
+                    if SetClipboardData(CF_HDROP.0 as u32, HANDLE(h.0)).is_err() {
+                        let _ = GlobalFree(h);
+                    }
+                }
             }
         } else {
             let w: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
             if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
-                std::ptr::copy_nonoverlapping(w.as_ptr(), GlobalLock(h) as *mut u16, w.len());
-                let _ = GlobalUnlock(h);
-                let _ = SetClipboardData(13, HANDLE(h.0));
+                let p = GlobalLock(h) as *mut u16;
+                if p.is_null() {
+                    let _ = GlobalFree(h);
+                } else {
+                    std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                    let _ = GlobalUnlock(h);
+                    if SetClipboardData(13, HANDLE(h.0)).is_err() {
+                        let _ = GlobalFree(h);
+                    }
+                }
             }
         }
         let _ = CloseClipboard();
