@@ -1404,12 +1404,13 @@ unsafe extern "system" fn vigia_teclado_filho_proc(h: HWND, m: u32, w_: WPARAM, 
     if m != WM_INPUT {
         return DefWindowProcW(h, m, w_, l);
     }
-    let mut buf = [0u8; 64];
-    let mut n = buf.len() as u32;
+    let mut buf = [0u64; 8];
+    let mut n = std::mem::size_of_val(&buf) as u32;
     let hdr = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+    let need_kb = hdr + std::mem::size_of::<comum::windows::Win32::UI::Input::RAWKEYBOARD>() as u32;
     if GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(buf.as_mut_ptr() as *mut _), &mut n, hdr) != u32::MAX && n >= hdr {
-        let ri = &*(buf.as_ptr() as *const RAWINPUT);
-        if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
+        let ri = std::ptr::read_unaligned(buf.as_ptr() as *const RAWINPUT);
+        if ri.header.dwType == RIM_TYPEKEYBOARD.0 && n >= need_kb {
             let kb = ri.data.keyboard;
             if kb.VKey != 0xFF && kb.VKey != 0xE8 {
                 let solta = kb.Flags as u32 & RI_KEY_BREAK != 0;
@@ -2515,7 +2516,7 @@ fn cicla_janelas_do_app(para_tras: bool) {
 }
 /// ajustes que mudam o que a IA pode fazer ou de onde vem a atualização (GitLab #4, item D)
 fn ajuste_sensivel(k: &str) -> bool {
-    let k = k.to_ascii_lowercase();
+    let k = k.trim().to_ascii_lowercase();
     matches!(k.as_str(), "ilha_ia_agente" | "ilha_ia_agente_api" | "siri_provedor" | "siri_web" | "siri_modelo") || k.starts_with("atualiza")
 }
 /// o WM_COPYDATA veio de uma janela de um exe da pasta do WacOS (o wParam é a janela de quem mandou: Ajustes, app2d)
@@ -3138,7 +3139,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 // 'SJST': o Ajustes manda "chave=valor" (ele pode estar num contêiner com outro %APPDATA%)
                 if let Some(kv) = copydata_text(cd, 65536) {
                     if let Some((k, v)) = kv.split_once('=') {
-                        if !k.is_empty() && k.len() < 128 && !kv.contains('\n') {
+                        if !k.is_empty() && k.len() < 128 && k == k.trim() && !kv.contains(['\n', '\r', '\0']) {
                             if ajuste_sensivel(k) && !remetente_wacos(w_) {
                                 // GitLab #4 (D): o modo agente, o serviço da IA e as atualizações só pelos apps do WacOS
                                 log!("SJST: {k} recusado (quem mandou não é um app do WacOS)");
@@ -4011,5 +4012,12 @@ mod testes_tela_cheia {
         assert_eq!(l, [3]);
         rodar(&mut l, 3, &[]); // saiu da tela cheia
         assert!(l.is_empty());
+    }
+
+    #[test]
+    fn ajuste_sensivel_trims_and_ignores_case() {
+        assert!(ajuste_sensivel(" ilha_ia_agente "));
+        assert!(ajuste_sensivel("Atualiza_Url"));
+        assert!(!ajuste_sensivel("tema"));
     }
 }

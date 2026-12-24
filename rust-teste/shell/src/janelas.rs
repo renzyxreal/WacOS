@@ -488,10 +488,13 @@ fn allowed(h: HWND, pid: u32, is32: &mut bool) -> Permissao {
             }
             return p.clone();
         }
-        let mut path = [0u16; 260];
+        let mut path = [0u16; 1024];
         let mut n = path.len() as u32;
-        let _ = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n);
-        let path = String::from_utf16_lossy(&path[..n as usize]);
+        let path = if QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n).is_ok() {
+            String::from_utf16_lossy(&path[..n as usize])
+        } else {
+            String::new()
+        };
         // apps da Loja: só os de confiança total; os em contêiner (UWP) não carregam a DLL
         let (mut container, mut admin) = (false, false);
         let mut tok = HANDLE::default();
