@@ -3425,6 +3425,10 @@ fn new_file(client: POINT, t: &comum::novoarq::Tipo) {
     }
 }
 // ---- renomear no lugar (F2)
+/// Exact match against the real leaf filename on disk (keeps case-only renames working while skipping no-op RenameItem calls that trigger 0x80270000).
+fn rename_is_noop(new_name: &str, actual_leaf: &str) -> bool {
+    new_name == actual_leaf
+}
 fn end_edit(commit: bool) {
     let st = s();
     if st.edit.0.is_null() || st.edit_ending {
@@ -3448,14 +3452,20 @@ fn end_edit(commit: bool) {
     text = text.trim_end_matches(' ').to_string();
     if commit && idx >= 0 && (idx as usize) < st.items.len() && !text.is_empty() && text != st.items[idx as usize].name {
         let it = st.items[idx as usize].clone();
+        let real = it.path.rsplit('\\').next().unwrap_or(&it.path).to_string();
         // nome sem a extensão ("ocultar extensões" ligado): a extensão continua no arquivo, como no Mac
         if !it.dir {
-            let real = it.path.rsplit('\\').next().unwrap_or(&it.path).to_string();
             let ext = ext_of(&real);
             let escondida = !ext.is_empty() && !it.name.eq_ignore_ascii_case(&real) && it.name.chars().count() + ext.chars().count() == real.chars().count();
             if escondida && !lower(&text).ends_with(&ext) {
                 text += &real[real.len() - ext.len()..];
             }
+        }
+        // issue #1288: with hidden extensions, `it.name` omits `.txt` while `text` includes it, so `text != it.name`
+        // let RenameItem run with the identical real filename (HRESULT 0x80270000, ~17s UI freeze).
+        if rename_is_noop(&text, &real) {
+            redraw();
+            return;
         }
         // o lugar (casa e, no posicionamento livre, o deslocamento) vai para o nome novo ANTES de renomear: a operação
         // de arquivo processa mensagens e o vigia da pasta relê no meio dela; sem o lugar já guardado, o ícone
@@ -6278,5 +6288,11 @@ mod desktop_wallpaper_tests {
             assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0, 0);
             DestroyWindow(h).unwrap();
         }
+    }
+    #[test]
+    fn rename_is_noop_skips_identical_leaf_but_allows_case_change() {
+        assert!(rename_is_noop("Metin Belgesi.txt", "Metin Belgesi.txt"));
+        assert!(!rename_is_noop("metin belgesi.txt", "Metin Belgesi.txt"));
+        assert!(!rename_is_noop("New Name.txt", "Metin Belgesi.txt"));
     }
 }
