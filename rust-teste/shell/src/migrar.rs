@@ -2,8 +2,10 @@
 //! Windows no Winlogon, o Win+E e o .zip do Finder, Música e QuickTime, diálogos de arquivo, a tarefa do login) é
 //! corrigido na primeira vez que o WacOSShell abre; cada caminho só muda se o arquivo com o nome novo existir.
 
-use comum::windows::core::{PCWSTR, PWSTR};
+use comum::windows::core::{Result, BSTR, PCWSTR, PWSTR, VARIANT};
+use comum::windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use comum::windows::Win32::System::Registry::*;
+use comum::windows::Win32::System::TaskScheduler::*;
 use comum::*;
 
 use crate::{log, shell};
@@ -123,6 +125,72 @@ pub fn trocar_pelo_novo() -> bool {
     }
     std::process::Command::new(novo).args(args).current_dir(dir).spawn().is_ok()
 }
+/// passa a definição para o nível normal; true = estava no mais alto
+fn sem_elevacao(def: &ITaskDefinition) -> Result<bool> {
+    unsafe {
+        let pr = def.Principal()?;
+        let mut nivel = TASK_RUNLEVEL_LUA;
+        pr.RunLevel(&mut nivel)?;
+        if nivel != TASK_RUNLEVEL_HIGHEST {
+            return Ok(false);
+        }
+        pr.SetRunLevel(TASK_RUNLEVEL_LUA)?;
+        Ok(true)
+    }
+}
+/// as versões de 06/12 a 23/12/2026 criavam a tarefa do login com os privilégios mais altos (Alt+Tab com um programa de
+/// administrador na frente). O WacOSShell.exe fica em %LOCALAPPDATA%, onde qualquer programa do usuário escreve: trocar
+/// o arquivo dava administrador no próximo login, sem o UAC. A tarefa antiga volta para o nível normal. Só um processo
+/// elevado pode mudá-la, e é assim que ela abre o Shell: a correção sai sozinha na primeira abertura pela tarefa (esta
+/// sessão continua elevada; a próxima já não). Sem elevação, só avisa no log: desligar e ligar "Abrir ao entrar no
+/// Windows" nos Ajustes corrige, com um aviso do UAC.
+pub fn tarefa_sem_admin() {
+    if shell::foto() {
+        return;
+    }
+    std::thread::spawn(|| unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let r = (|| -> Result<bool> {
+            let svc: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let v = VARIANT::default();
+            svc.Connect(&v, &v, &v, &v)?;
+            let raiz = svc.GetFolder(&BSTR::from("\\"))?;
+            let nome = BSTR::from(comum::edicao::TAREFA);
+            let Ok(tarefa) = raiz.GetTask(&nome) else { return Ok(false) }; // sem início automático: nada a corrigir
+            let def = tarefa.Definition()?;
+            if !sem_elevacao(&def)? {
+                return Ok(false);
+            }
+            raiz.RegisterTaskDefinition(&nome, &def, TASK_UPDATE.0, &v, &v, TASK_LOGON_INTERACTIVE_TOKEN, &v)?;
+            Ok(true)
+        })();
+        match r {
+            Ok(true) => log!("tarefa do login: tirados os privilégios de administrador (vale no próximo login)"),
+            Ok(false) => {}
+            Err(e) => log!("tarefa do login: ainda abre como administrador e não deu para corrigir ({e}); desligue e ligue \"Abrir ao entrar no Windows\" nos Ajustes"),
+        }
+        if com {
+            CoUninitialize();
+        }
+    });
+}
+#[test]
+fn elevated_login_task_is_lowered() {
+    // só a definição na memória: nada é registrado no Agendador
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let svc: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).unwrap();
+        let v = VARIANT::default();
+        svc.Connect(&v, &v, &v, &v).unwrap();
+        let def = svc.NewTask(0).unwrap();
+        def.Principal().unwrap().SetRunLevel(TASK_RUNLEVEL_HIGHEST).unwrap();
+        assert!(sem_elevacao(&def).unwrap());
+        let mut nivel = TASK_RUNLEVEL_HIGHEST;
+        def.Principal().unwrap().RunLevel(&mut nivel).unwrap();
+        assert_eq!(nivel, TASK_RUNLEVEL_LUA);
+        assert!(!sem_elevacao(&def).unwrap());
+    }
+}
 pub fn registro() {
     // a edição em Rust não migra o SequoiaShell antigo para o WacOS do C++ (isso é do C++)
     if shell::foto() || comum::edicao::PASTA != "WacOS" {
@@ -156,6 +224,7 @@ pub fn registro() {
                   $x = $t.Actions[0].Execute -replace '\\\\Programs\\\\SequoiaShell\\\\', '\\Programs\\WacOS\\' -replace 'SequoiaShell\\.exe$', 'WacOSShell.exe'; \
                   if (-not (Test-Path $x)) { exit 3 }; \
                   $a = if ($t.Actions[0].Arguments) { New-ScheduledTaskAction -Execute $x -Argument $t.Actions[0].Arguments } else { New-ScheduledTaskAction -Execute $x }; \
+                  $t.Principal.RunLevel = 'Limited'; \
                   Register-ScheduledTask -TaskName WacOS -Action $a -Trigger $t.Triggers -Settings $t.Settings -Principal $t.Principal -Force | Out-Null; \
                   Unregister-ScheduledTask -TaskName SequoiaShell -Confirm:$false; exit 0";
         use std::os::windows::process::CommandExt;

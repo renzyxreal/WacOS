@@ -205,6 +205,7 @@ if ($temVelho) {
     $t = Get-ScheduledTask -TaskName 'SequoiaShell' -ErrorAction SilentlyContinue
     if ($t) {
         $a = New-ScheduledTaskAction -Execute $exeNovo -WorkingDirectory (Split-Path $exeNovo)
+        $t.Principal.RunLevel = 'Limited'  # nunca como administrador: o .exe fica em %LOCALAPPDATA%, onde o usuário escreve
         Register-ScheduledTask -TaskName 'WacOS' -Action $a -Trigger $t.Triggers -Settings $t.Settings -Principal $t.Principal `
             -Description 'Inicia o WacOS ao entrar no Windows (desinstalar.cmd remove)' -Force | Out-Null
         Unregister-ScheduledTask -TaskName 'SequoiaShell' -Confirm:$false

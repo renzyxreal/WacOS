@@ -476,13 +476,10 @@ fn task_delete(name: &str) {
         }
     }
 }
-/// ao entrar no Windows, só este usuário, sem administrador, sem limite de tempo (como o Register-ScheduledTask do ps1)
+/// ao entrar no Windows, só este usuário, sem administrador, sem limite de tempo (como o Register-ScheduledTask do ps1).
+/// Sempre TASK_RUNLEVEL_LUA, mesmo com o instalador elevado: o .exe fica em %LOCALAPPDATA%, onde qualquer programa do
+/// usuário escreve, e uma tarefa elevada apontando para lá daria administrador, sem o UAC, a quem trocasse o arquivo
 fn task_logon(name: &str, exe: &str, desc: &str) -> bool {
-    // o Shell pede os privilégios mais altos (o gancho do teclado só vê os programas elevados se também for elevado: UIPI);
-    // sem administrador o Windows nega e cai para o nível normal
-    task_logon_nivel(name, exe, desc, name == comum::edicao::TAREFA) || task_logon_nivel(name, exe, desc, false)
-}
-fn task_logon_nivel(name: &str, exe: &str, desc: &str, alto: bool) -> bool {
     let Some((svc, root)) = task_root() else { return false };
     (|| -> Result<()> {
         unsafe {
@@ -493,7 +490,7 @@ fn task_logon_nivel(name: &str, exe: &str, desc: &str, alto: bool) -> bool {
             def.RegistrationInfo()?.SetDescription(&BSTR::from(desc))?;
             let pr = def.Principal()?;
             pr.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
-            pr.SetRunLevel(if alto { TASK_RUNLEVEL_HIGHEST } else { TASK_RUNLEVEL_LUA })?;
+            pr.SetRunLevel(TASK_RUNLEVEL_LUA)?;
             let st = def.Settings()?;
             st.SetDisallowStartIfOnBatteries(VARIANT_BOOL(0))?;
             st.SetStopIfGoingOnBatteries(VARIANT_BOOL(0))?;

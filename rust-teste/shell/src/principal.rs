@@ -3643,6 +3643,7 @@ pub fn rodar(args: &[String]) -> i32 {
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1" || liquid::system1_ajuste(), Ordering::Relaxed); // System 1: sem animação
         anim::WORKSPACE_ANIMS.store(shell::setting("animar_espacos", "1").trim() != "0", Ordering::Relaxed);
         migrar::registro();
+        migrar::tarefa_sem_admin(); // tira os privilégios de administrador de uma tarefa de login criada por versão antiga
         if shell::setting("finder_volta", "") == "1" {
             // voltando depois de "Desligar o WacOS": as pastas e o Win+E voltam ao Finder (issue #1)
             shell::set_setting("finder_volta", "");
