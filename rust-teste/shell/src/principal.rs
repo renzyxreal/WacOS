@@ -1998,7 +1998,11 @@ fn restore() {
     crate::paineis::stop();
     progresso::stop();
     bloqueio::stop();
-    crate::bloqueio_midia::stop();
+    // numa queda o trinco da ponte de mídia pode estar preso (ou a queda foi na thread dela): esperar por ela aqui
+    // travava o tratador de queda, e a barra do Windows não voltava
+    if !CRASHED.load(Ordering::Relaxed) {
+        crate::bloqueio_midia::stop();
+    }
     mesa::stop(!CRASHED.load(Ordering::Relaxed) && !SESSION_ENDING.load(Ordering::Relaxed)); // sem Explorador: ele volta
     revelar::stop();
     ponteiro::stop();

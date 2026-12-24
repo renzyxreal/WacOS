@@ -123,16 +123,47 @@ fn tela_off(label: &str, bateria: bool) -> Row {
         rebuild();
     })
 }
-fn exige_senha() -> bool {
-    crate::w_energia::le(&SUB_NONE, &CONSOLELOCK).map(|(a, d)| a != 0 || d != 0).unwrap_or(true)
+/// Modern Standby (S0): o CONSOLELOCK do plano de energia não vale; quem manda é o DelayLockInterval do usuário
+fn modern_standby() -> bool {
+    use comum::windows::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
+    let mut cap = SYSTEM_POWER_CAPABILITIES::default();
+    unsafe { GetPwrCapabilities(&mut cap).as_bool() && cap.AoAc.as_bool() }
+}
+const DESKTOP: &str = "Control Panel\\Desktop";
+/// segundos até pedir a senha: 0 = na hora, u32::MAX = nunca
+const DELAY: &str = "DelayLockInterval";
+const IMEDIATAMENTE: i32 = 0;
+const NUNCA: i32 = 1;
+/// pede a senha só depois de um tempo, ou só na tomada / só na bateria
+const NEM_SEMPRE: i32 = 2;
+fn estado_senha(s0: bool, delay: u32, plano: Option<(u32, u32)>, bateria: bool) -> i32 {
+    if s0 {
+        return match delay {
+            0 => IMEDIATAMENTE,
+            u32::MAX => NUNCA,
+            _ => NEM_SEMPRE,
+        };
+    }
+    let Some((ac, dc)) = plano else { return NEM_SEMPRE };
+    match (ac != 0, if bateria { dc != 0 } else { ac != 0 }) {
+        (true, true) => IMEDIATAMENTE,
+        (false, false) => NUNCA,
+        _ => NEM_SEMPRE,
+    }
+}
+fn exige_senha() -> i32 {
+    estado_senha(modern_standby(), wc::dword_or(HKEY_CURRENT_USER, DESKTOP, DELAY, 0), crate::w_energia::le(&SUB_NONE, &CONSOLELOCK), crate::sistema::has_battery().is_some())
 }
 /// grava direto; devolve false se o Windows não deixou (o CONSOLELOCK do plano costuma pedir administrador)
 fn set_exige_senha_direto(on: bool) -> bool {
     crate::w_energia::grava(&SUB_NONE, &CONSOLELOCK, false, on as u32);
     crate::w_energia::grava(&SUB_NONE, &CONSOLELOCK, true, on as u32);
+    if modern_standby() {
+        wc::set_dword(HKEY_CURRENT_USER, DESKTOP, DELAY, if on { 0 } else { u32::MAX });
+    }
     // o protetor de tela também pede a senha (como no Mac: "depois que o protetor começar ou a tela desligar")
-    wc::set_sz(HKEY_CURRENT_USER, "Control Panel\\Desktop", "ScreenSaverIsSecure", if on { "1" } else { "0" });
-    exige_senha() == on
+    wc::set_sz(HKEY_CURRENT_USER, DESKTOP, "ScreenSaverIsSecure", if on { "1" } else { "0" });
+    exige_senha() == if on { IMEDIATAMENTE } else { NUNCA }
 }
 fn set_exige_senha(on: bool) {
     if set_exige_senha_direto(on) {
@@ -142,6 +173,9 @@ fn set_exige_senha(on: bool) {
         let v = on as u32;
         wc::admin_ps(&format!("powercfg /SETACVALUEINDEX SCHEME_CURRENT SUB_NONE CONSOLELOCK {v}; powercfg /SETDCVALUEINDEX SCHEME_CURRENT SUB_NONE CONSOLELOCK {v}; powercfg /SETACTIVE SCHEME_CURRENT"));
     }
+}
+fn policy_blocks_lock() -> bool {
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| wc::dword_or(root, "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "DisableLockWorkstation", 0) != 0)
 }
 fn mensagem() -> String {
     wc::sz(HKEY_LOCAL_MACHINE, POL, "legalnoticetext").unwrap_or_default()
@@ -220,7 +254,7 @@ fn visual_wacos() -> Vec<Row> {
         let sc = setting("bloqueio_tam", "100").parse::<f32>().unwrap_or(100.0).clamp(70.0, 140.0) / 100.0;
         let glass = setting("bloqueio_vidro", "glass") != "solid";
         if setting("bloqueio_relogio", "1") != "0" {
-            let eff_wt = if preset == "outline" { DWRITE_FONT_WEIGHT_THIN } else { DWRITE_FONT_WEIGHT(wt) };
+            let eff_wt = DWRITE_FONT_WEIGHT(wt); // como na prévia: o controle de espessura vale também no Outline
             let stretch = if preset == "condensed" && fam != "Stencil" { DWRITE_FONT_STRETCH_CONDENSED } else { DWRITE_FONT_STRETCH_NORMAL };
             let clock_pt = (28.0 * sc).clamp(19.0, 36.0);
             let (wf, wl) = (wz(&fam), wz("en-us"));
@@ -380,15 +414,26 @@ pub fn tela_bloqueada() -> Page {
     } else {
         topo.push(tela_off("Desligar a tela quando inativo", false));
     }
-    topo.push(popup("Exigir senha depois que o protetor de tela começar ou a tela desligar", &["Imediatamente", "Nunca"], || if exige_senha() { 0 } else { 1 }, |i| {
-        if i == 1 && !wc::confirma("Não exigir a senha?", "Qualquer pessoa perto do computador poderá usá-lo quando ele acordar.") {
+    let nem_sempre = comum::idioma::tr_pick("Nem sempre", "Not always");
+    topo.push(popup("Exigir senha depois que o protetor de tela começar ou a tela desligar", &["Imediatamente", "Nunca", &nem_sempre], exige_senha, |i| {
+        if i == NEM_SEMPRE {
+            rebuild(); // é só o estado atual, não uma escolha
+            return;
+        }
+        if i == NUNCA && !wc::confirma("Não exigir a senha?", "Qualquer pessoa perto do computador poderá usá-lo quando ele acordar.") {
             rebuild();
             return;
         }
-        set_exige_senha(i == 0);
+        set_exige_senha(i == IMEDIATAMENTE);
         rebuild();
     }));
     p.groups.push(g0(topo));
+    if policy_blocks_lock() {
+        p.groups.push(g0(vec![note(&comum::idioma::tr_pick(
+            "Atenção: a política DisableLockWorkstation está ligada neste PC, e o Windows recusa bloquear a tela (Win+L, menu da Apple). Para desligar, no PowerShell como administrador: reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" /v DisableLockWorkstation /f",
+            "Warning: the DisableLockWorkstation policy is on for this PC, so Windows refuses to lock the screen (Win+L, Apple menu). To turn it off, run in PowerShell as administrator: reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" /v DisableLockWorkstation /f",
+        ))]));
+    }
     p.groups.push(g(visual_wacos(), "Visual da Tela Bloqueada do WacOS", "Estas opções só mudam a prévia do WacOS (Esc para fechar). O bloqueio do Windows com Win+L não usa estas opções."));
     let msg = mensagem();
     let tem_msg = !msg.is_empty();
@@ -637,9 +682,10 @@ pub fn teste(out: &str) -> i32 {
     // exigir senha (CONSOLELOCK na tomada e na bateria) e o ScreenSaverIsSecure
     let cl = crate::w_energia::le(&SUB_NONE, &CONSOLELOCK);
     let ss = cru(HKEY_CURRENT_USER, "Control Panel\\Desktop", "ScreenSaverIsSecure");
+    let atraso = cru(HKEY_CURRENT_USER, DESKTOP, DELAY);
     r += &format!("exigir senha antes: {} {cl:?}\n", exige_senha());
     let e0 = exige_senha();
-    let direto = set_exige_senha_direto(!e0);
+    let direto = set_exige_senha_direto(e0 != IMEDIATAMENTE);
     let cl2 = crate::w_energia::le(&SUB_NONE, &CONSOLELOCK);
     // sem administrador o Windows recusa o CONSOLELOCK: a página então pede a confirmação e grava elevado
     r += &format!("  direto: {} {cl2:?}{}\n", exige_senha(), if direto { "" } else { " (precisa de administrador: a página pede e usa o powercfg elevado)" });
@@ -648,6 +694,7 @@ pub fn teste(out: &str) -> i32 {
         crate::w_energia::grava(&SUB_NONE, &CONSOLELOCK, true, dc);
     }
     devolve(HKEY_CURRENT_USER, "Control Panel\\Desktop", "ScreenSaverIsSecure", &ss);
+    devolve(HKEY_CURRENT_USER, DESKTOP, DELAY, &atraso);
     let ok = crate::w_energia::le(&SUB_NONE, &CONSOLELOCK) == cl && cru(HKEY_CURRENT_USER, "Control Panel\\Desktop", "ScreenSaverIsSecure") == ss;
     r += &format!("  devolvido igual: {ok}\n");
     if !ok {
@@ -668,4 +715,24 @@ pub fn teste(out: &str) -> i32 {
     r += &format!("falhas: {falhas}\n");
     let _ = std::fs::write(out, r);
     falhas
+}
+
+#[cfg(test)]
+mod testes_senha {
+    use super::*;
+
+    #[test]
+    fn imediatamente_so_quando_e_verdade() {
+        // S3: o plano de energia, tomada e bateria
+        assert_eq!(estado_senha(false, 0, Some((1, 1)), true), IMEDIATAMENTE);
+        assert_eq!(estado_senha(false, 0, Some((1, 0)), true), NEM_SEMPRE);
+        assert_eq!(estado_senha(false, 0, Some((0, 1)), true), NEM_SEMPRE);
+        assert_eq!(estado_senha(false, 0, Some((0, 0)), true), NUNCA);
+        assert_eq!(estado_senha(false, 0, Some((1, 0)), false), IMEDIATAMENTE); // sem bateria só vale a tomada
+        assert_eq!(estado_senha(false, 0, None, true), NEM_SEMPRE);
+        // Modern Standby: o DelayLockInterval, o plano não vale
+        assert_eq!(estado_senha(true, 0, Some((0, 0)), true), IMEDIATAMENTE);
+        assert_eq!(estado_senha(true, 900, Some((1, 1)), true), NEM_SEMPRE);
+        assert_eq!(estado_senha(true, u32::MAX, Some((1, 1)), true), NUNCA);
+    }
 }
