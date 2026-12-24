@@ -3222,7 +3222,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                         let agora = anim::now();
                         // dock_pulo_mac: o pedido dura até o app ir para a frente; um novo HSHELL_FLASH não recomeça a contagem
                         let pulo_mac = shell::setting("dock_pulo_mac", "0") == "1";
-                        if shell::setting("pulo_notificacao", "1") == "1" && (a.attention_at == 0.0 || (!pulo_mac && agora - a.attention_at > 30000.0)) {
+                        if shell::setting("pulo_notificacao", "1") == "1" && apps::comeca_atencao(a.attention_at, agora, pulo_mac, apps::em_uso(&a.id)) {
                             a.attention_at = agora;
                             dock::start_bounce();
                         }

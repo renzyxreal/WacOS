@@ -661,6 +661,28 @@ fn is_taskbar_window(h: HWND) -> bool {
 pub fn is_app_window(h: HWND) -> bool {
     is_taskbar_window(h)
 }
+/// a janela em uso agora é deste app?
+pub fn em_uso(id: &str) -> bool {
+    let h = unsafe { GetForegroundWindow() };
+    !h.0.is_null() && of_window(h).is_some_and(|a| a.id == id)
+}
+/// um pedido de atenção (HSHELL_FLASH) começa a pular? Não com o app já em uso, como no Mac: o pedido só terminava quando
+/// o app ia para a frente, e ele já estava lá, então o ícone pulava sem parar. dock_pulo_mac: um novo pedido não recomeça a
+/// contagem; sem ele, no máximo um a cada 30 s
+pub fn comeca_atencao(attention_at: f64, agora: f64, pulo_mac: bool, em_uso: bool) -> bool {
+    !em_uso && (attention_at == 0.0 || (!pulo_mac && agora - attention_at > 30000.0))
+}
+#[cfg(test)]
+#[test]
+fn attention_never_starts_for_the_app_in_use() {
+    for mac in [false, true] {
+        assert!(comeca_atencao(0.0, 50_000.0, mac, false));
+        assert!(!comeca_atencao(0.0, 50_000.0, mac, true));
+    }
+    assert!(comeca_atencao(1.0, 50_000.0, false, false));
+    assert!(!comeca_atencao(1.0, 50_000.0, false, true));
+    assert!(!comeca_atencao(1.0, 50_000.0, true, false)); // já está pulando
+}
 pub fn of_window(h: HWND) -> Option<&'static mut App> {
     if let Some(i) = list().iter().position(|a| a.wins.iter().any(|w| w.hwnd == h)) {
         return list().get_mut(i);
@@ -2765,6 +2787,9 @@ fn vive_na_bandeja(exe: &str) -> bool {
 }
 pub fn activate(a: &mut App) {
     crate::memoria::acordar_exe(&a.exe, "clique no Dock");
+    if shell::setting("dock_pulo_mac", "0") == "1" {
+        a.attention_at = 0.0; // atendido: não espera a janela aparecer para parar de pular
+    }
     if a.wins.is_empty() {
         if vive_na_bandeja(&a.exe) && crate::tray::abrir_pelo_icone(&a.exe) {
             return;

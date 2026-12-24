@@ -4578,6 +4578,14 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             return LRESULT(0);
         }
         WM_TIMER if w.0 == TIMER_ATENCAO => {
+            // o app foi para a frente sem o aviso chegar (a janela ainda não estava na lista)
+            for id in apps::list().iter().filter(|a| a.attention_at != 0.0).map(|a| a.id.clone()).collect::<Vec<_>>() {
+                if apps::em_uso(&id) {
+                    if let Some(a) = apps::find_by_id(&id) {
+                        a.attention_at = 0.0;
+                    }
+                }
+            }
             if !st.pulo_mac || !apps::list().iter().any(|a| a.attention_at != 0.0) {
                 let _ = KillTimer(h, TIMER_ATENCAO);
                 paint();
