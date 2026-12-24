@@ -1725,6 +1725,10 @@ unsafe extern "system" fn kb_proc(c: i32, w_: WPARAM, l: LPARAM) -> LRESULT {
             let _ = PostMessageW(a().msg, WM_APP_KEY, WPARAM(vk as usize), LPARAM(down as isize));
             return LRESULT(1);
         }
+        if vk == 0x43 && down && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 && ss().drag == Drag::None && (ss().has_sel || ss().mode == Mode::Screen) {
+            let _ = PostMessageW(a().msg, WM_APP_KEY, WPARAM(vk as usize), LPARAM(down as isize));
+            return LRESULT(1);
+        }
         if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
             ss().alt = down;
             let _ = PostMessageW(a().msg, WM_APP_KEY, WPARAM(VK_MENU.0 as usize), LPARAM(down as isize));
@@ -2189,6 +2193,15 @@ fn on_key(vk: u16, down: bool) {
     }
     if vk == VK_RETURN.0 && down && s.bar && s.drag == Drag::None {
         capture_now();
+        return;
+    }
+    if vk == 0x43 && down && s.drag == Drag::None && (s.has_sel || s.mode == Mode::Screen) {
+        let j = match s.mode {
+            Mode::Region if s.has_sel => Job { kind: JobKind::Region, r: s.sel, clip: true, ..Default::default() },
+            Mode::Screen => Job { kind: JobKind::Screens, mon: -1, clip: true, ..Default::default() },
+            _ => return,
+        };
+        launch(j);
         return;
     }
     if vk == VK_MENU.0 {
