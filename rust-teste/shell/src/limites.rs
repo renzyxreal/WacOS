@@ -42,6 +42,7 @@ struct S {
     timer: usize,
     feitas: Vec<isize>,
     antes: HashMap<isize, (RECT, i32, u32)>,
+    max_work: HashMap<isize, RECT>,
     era_max: Vec<isize>,
     // acabou de sair de maximizada: com barra de título e do tamanho do monitor não é tela cheia (é o tamanho "normal" que o
     // app guardou), então volta para a área de trabalho mesmo cobrindo o monitor inteiro. Vale até o tique guardado.
@@ -49,7 +50,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { hook_move: HWINEVENTHOOK::default(), hook_show: HWINEVENTHOOK::default(), rechecks: Vec::new(), timer: 0, feitas: Vec::new(), antes: HashMap::new(), era_max: Vec::new(), saiu_max: HashMap::new() })
+    SS.get().get_or_insert_with(|| S { hook_move: HWINEVENTHOOK::default(), hook_show: HWINEVENTHOOK::default(), rechecks: Vec::new(), timer: 0, feitas: Vec::new(), antes: HashMap::new(), max_work: HashMap::new(), era_max: Vec::new(), saiu_max: HashMap::new() })
 }
 /// jogo em "tela cheia sem borda" (Discord, build 69: Rocket League e quase todo jogo sem borda, em um ou mais monitores):
 /// sem barra de título e cobrindo o monitor inteiro, pela janela ou pela área do app. Quem guarda o WS_THICKFRAME sem
@@ -442,9 +443,8 @@ pub fn clamp_agora() {
     if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
         return;
     }
-    let st = s();
-    st.feitas.clear();
-    st.antes.clear();
+    // Keep per-maximize retry state. Explorer broadcasts can repeat during AppBar
+    // negotiation, and clearing this here defeats the three-attempt limit.
     unsafe extern "system" fn enum_snap(h: HWND, _: LPARAM) -> BOOL {
         if IsZoomed(h).as_bool() {
             maximizada(h);
@@ -551,6 +551,19 @@ fn decide_maximized_action(sem_titulo: bool, topo_cliente: i32, fb: RECT, wa: RE
     MaxAction::Ignore
 }
 
+fn max_work_changed(previous: Option<&RECT>, current: RECT) -> bool {
+    previous != Some(&current)
+}
+
+#[test]
+fn repeated_work_area_checks_preserve_maximize_retry_budget() {
+    let work = RECT { left: 0, top: 45, right: 2560, bottom: 1493 };
+    assert!(max_work_changed(None, work));
+    for _ in 0..100 { assert!(!max_work_changed(Some(&work), work)); }
+    let resized = RECT { bottom: 1400, ..work };
+    assert!(max_work_changed(Some(&work), resized));
+}
+
 /// maximizada por cima da barra de menus e do Dock (issue #24): volta para a área de trabalho, com as bordas invisíveis
 /// para fora; até 3 vezes a cada maximizar, e quem volta exatamente para onde estava insiste no lugar dele
 pub fn maximizada(h: HWND) {
@@ -585,9 +598,10 @@ pub fn maximizada(h: HWND) {
             tira_recorte(h);
             st.feitas.retain(|x| *x != k);
             st.antes.remove(&k);
+            st.max_work.remove(&k);
             return;
         }
-        if !IsWindowVisible(h).as_bool() || apps::is_shell_window(h) || st.feitas.contains(&k) {
+        if !IsWindowVisible(h).as_bool() || apps::is_shell_window(h) {
             return;
         }
         // como no clamp: o que o Organizador estacionou fora da tela e os programas em que o WacOS não toca (#550)
@@ -602,6 +616,12 @@ pub fn maximizada(h: HWND) {
         let sem_titulo = GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0;
         let hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         let wa = principal::work_area_for(hm);
+        if max_work_changed(st.max_work.get(&k), wa) {
+            st.feitas.retain(|x| *x != k);
+            st.antes.remove(&k);
+            st.max_work.insert(k, wa);
+        }
+        if st.feitas.contains(&k) { return; }
         let mut wr = RECT::default();
         // fora da tela de propósito (o alerta do Mac esconde a caixa original em -32000)
         if GetWindowRect(h, &mut wr).is_err() || wr.left <= -30000 || wr.top <= -30000 {

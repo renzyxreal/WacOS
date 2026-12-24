@@ -1673,7 +1673,8 @@ fn estado_da_barra(set: bool, estado: usize) -> usize {
 }
 /// issue #37: barra do Windows em "ocultar automaticamente" brigava pela área de trabalho: desligado enquanto o Shell roda
 fn ocultar_automatico_off() {
-    if shell::foto() {
+    // MyDockFinder manages the taskbar state. Reversing it restarts AppBar negotiation.
+    if shell::foto() || crate::mydockfinder::running() {
         return;
     }
     let st = estado_da_barra(false, 0);
@@ -1930,6 +1931,7 @@ pub fn apply_work_area() {
     if QUITTING.load(Ordering::Relaxed) || shell::foto() {
         return;
     }
+    crate::menu_appbar::sync();
     let mut changed = false;
     unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -1985,6 +1987,7 @@ fn restore() {
         return;
     }
     para_vigia_teclado();
+    crate::menu_appbar::stop();
     tray::stop();
     menus::stop();
     dialogs::stop();
@@ -2855,23 +2858,13 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         crate::limites::reconferir_todas();
     }
     if m == WM_SETTINGCHANGE && w_.0 == SPI_SETWORKAREA.0 as usize && !QUITTING.load(Ordering::Relaxed) {
-        // outro programa devolveu a área de trabalho para a tela inteira: reaplica a nossa NA HORA (issue #1), no
-        // máximo 8 por segundo; a briga (3 ou mais em 1 s) desliga o ocultar automático da barra do Windows (issue #62)
-        static WIN: AtomicU32 = AtomicU32::new(0);
-        static N: AtomicI32 = AtomicI32::new(0);
-        let now = GetTickCount();
-        if now.wrapping_sub(WIN.load(Ordering::Relaxed)) > 1000 {
-            WIN.store(now, Ordering::Relaxed);
-            N.store(0, Ordering::Relaxed);
+        // Coalesce Explorer/Dock broadcasts. Applying synchronously while Explorer
+        // negotiates AppBars repeatedly overwrites the same work area and moves Qt windows.
+        unsafe extern "system" fn settled(h: HWND, _: u32, id: usize, _: u32) {
+            let _ = KillTimer(h, id);
+            if !QUITTING.load(Ordering::Relaxed) { apply_work_area(); }
         }
-        let n = N.fetch_add(1, Ordering::Relaxed) + 1;
-        if n <= 8 {
-            apply_work_area();
-            crate::limites::reconferir_todas(); // as janelas que o Windows pôs debaixo da barra nessa hora voltam
-        }
-        if n == 3 {
-            ocultar_automatico_off();
-        }
+        SetTimer(h, 0x182, 150, Some(settled));
     }
     let reload = reg_msg("ShellAjustesMudaram");
     if m == reg_msg("ShellReiniciar") {

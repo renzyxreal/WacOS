@@ -265,3 +265,5 @@ pub fn quit(motivo: &str) {
 pub fn apply_work_area() {
     principal::apply_work_area();
 }
+
+mod menu_appbar;
