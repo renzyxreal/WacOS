@@ -127,14 +127,14 @@ pub fn personalizar_dock() -> Page {
         popup_v(
             &tr_pick("Motor do efeito Gênio", "Genie animation engine"),
             vec![
-                tr_pick("Compositor (padrão)", "Compositor (default)"),
-                tr_pick("GPU 4x MSAA + Sombra", "GPU 4x MSAA + Shadow"),
+                tr_pick("Compositor (DWM)", "Compositor (DWM)"),
+                tr_pick("GenieEffect (GPU, padrão)", "GenieEffect (GPU, default)"),
                 tr_pick("Clássico (DWM)", "Classic (DWM)"),
             ],
-            || match setting("genio_motor", "composicao").as_str() {
-                "gpu" => 1,
+            || match setting("genio_motor", "gpu").as_str() {
+                "composicao" => 0,
                 "antigo" => 2,
-                _ => 0,
+                _ => 1,
             },
             |i| set_setting("genio_motor", ["composicao", "gpu", "antigo"][i.clamp(0, 2) as usize]),
         ),
