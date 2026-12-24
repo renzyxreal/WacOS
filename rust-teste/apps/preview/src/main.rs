@@ -2287,6 +2287,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 let _ = DestroyWindow(h);
             }
+            // sair da conta ou desligar: pergunta pela marcação como no fechar
+            WM_QUERYENDSESSION => return LRESULT(pode_largar() as isize),
             WM_DESTROY => {
                 let (mx, cv) = fila();
                 mx.lock().unwrap().quit = true;
