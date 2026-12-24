@@ -441,8 +441,8 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     let geo_antes = (i.chunk_w, i.chunk_dst, i.chunk_src, i.chunk_top, i.chunk_h, i.seta_x, i.seta_y, i.seta_w, i.seta_h, i.gr_w, i.gr_src, i.gr_top, i.gr_h);
     i.gr_w = 0;
     i.chunk_w = 0;
-    // sem os três botões do app medidos, a faixa da direita cobriria uma largura chutada: também recusa
-    let mut recusa = !i.sem_botoes_dir && pr <= 0.0;
+    // sem os três botões do app medidos (nem medida anterior válida), a faixa da direita cobriria uma largura chutada: também recusa
+    let mut recusa = !i.sem_botoes_dir && pr <= 0.0 && i.patch_r <= 0.0;
     let mut porque: i32 = if recusa { 1 } else { 0 }; // 1 botões do app não medidos, 2 desenho do app debaixo dos botões do Mac
     let abas_reservadas = gancho_vivo() && !unsafe { GetPropW(h, w!("MacJanelaAbas")) }.is_invalid();
     if abas_reservadas || i.coluna_pt != 0 {
