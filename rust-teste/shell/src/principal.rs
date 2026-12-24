@@ -3639,6 +3639,11 @@ pub fn rodar(args: &[String]) -> i32 {
             return 1;
         }
         shell::load_settings();
+        // só no Shell de verdade, nunca nos processos vigias: no main() cada um deles subia estas threads também, contando o
+        // Tempo de Uso de novo por cima do mesmo arquivo. E baixar_simbolos=0 só vale com os ajustes já lidos
+        crate::tempo_tela::iniciar();
+        crate::semwin::agendar();
+        crate::sf_baixar::iniciar();
         backdrop::reload();
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1" || liquid::system1_ajuste(), Ordering::Relaxed); // System 1: sem animação
         anim::WORKSPACE_ANIMS.store(shell::setting("animar_espacos", "1").trim() != "0", Ordering::Relaxed);
