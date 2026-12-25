@@ -999,19 +999,27 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         post(WM_APP_WINKEY, vk as usize, 0); // sem o Explorador ninguém trata o Win+R
         return LRESULT(1);
     }
-    if st.win_down && down && (!st.win_combo || st.win_segurado) {
+    let falta_win = win_falta_ao_windows(st.win_segurado, st.win_engolido, st.win_eaten);
+    if st.win_down && down && (!st.win_combo || falta_win) {
         // combinação do Windows: a tecla Win já foi para ele; esta segue também
         st.win_combo = true;
         st.win_passed = true;
-        if st.win_segurado {
+        if falta_win {
             // o Win segurado vai agora ao Windows, antes desta tecla (Win+V, Win+L, Win+.), na ordem certa
             st.win_segurado = false;
+            st.win_engolido = false; // o soltar também vai para ele
             inject(st.win_vk, false);
             inject(vk, false);
             return LRESULT(1);
         }
     }
     next()
+}
+/// O Windows ainda não viu este Win descer e a combinação é dele: o Win segurado na mesa, ou o engolido com o
+/// Launchpad/Spotlight aberto (issue #1327: o Win+Shift+S chegava lá só como "S" e era digitado na busca). Se um atalho
+/// nosso já usou este Win, ele continua só nosso
+fn win_falta_ao_windows(segurado: bool, engolido: bool, usado_por_nos: bool) -> bool {
+    segurado || (engolido && !usado_por_nos)
 }
 #[derive(Debug, PartialEq, Eq)]
 enum MenuDoWin {
@@ -3919,6 +3927,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn windows_gets_the_win_key_it_never_saw() {
+        use super::win_falta_ao_windows;
+        assert!(win_falta_ao_windows(true, false, false)); // segurado na mesa
+        assert!(win_falta_ao_windows(false, true, false)); // Win+Shift+S com o Spotlight aberto
+        assert!(!win_falta_ao_windows(false, true, true)); // depois de um atalho nosso (Win+E)
+        assert!(!win_falta_ao_windows(false, false, false)); // o Windows já o viu descer
     }
 
     #[test]
