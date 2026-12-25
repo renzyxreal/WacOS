@@ -867,14 +867,18 @@ pub mod rg {
     const COMPOSE_MARGIN: i32 = 64;
     /// Peça escondida atrás de um app em tela cheia (YouTube/F11/jogo): cada quadro do vídeo remontava o vidro dela
     fn covered_by_fullscreen(piece: HWND) -> bool {
-        static C: Global<(u32, isize, isize, bool)> = Global::new((0, 0, 0, false));
-        let c = C.get();
+        static POR_PECA: Global<Vec<(u32, isize, isize, bool)>> = Global::new(Vec::new());
+        let todas = POR_PECA.get();
         unsafe {
             let fg = GetForegroundWindow();
-            if tick().wrapping_sub(c.0) < 100 && fg.0 as isize == c.1 && piece.0 as isize == c.2 {
-                return c.3;
+            if let Some(c) = todas.iter().find(|c| c.2 == piece.0 as isize) {
+                if tick().wrapping_sub(c.0) < 100 && fg.0 as isize == c.1 {
+                    return c.3;
+                }
             }
-            *c = (tick(), fg.0 as isize, piece.0 as isize, false);
+            todas.retain(|c| c.2 != piece.0 as isize && tick().wrapping_sub(c.0) < 5000);
+            todas.push((tick(), fg.0 as isize, piece.0 as isize, false));
+            let c = todas.last_mut().unwrap();
             if fg.0.is_null() || fg == piece || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() || cloaked(fg) {
                 return false;
             }

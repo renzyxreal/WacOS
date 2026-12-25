@@ -209,13 +209,32 @@ fn janela_de_app(h: HWND) -> Option<Jan> {
         Some(Jan { h, pid, app, key, r })
     }
 }
+const MOLDURA_VALE_MS: u32 = 1000;
+fn moldura_guardada(guardada: Option<&(RECT, RECT, u32)>, janela: RECT, agora: u32) -> Option<RECT> {
+    guardada.filter(|g| g.0 == janela && agora.wrapping_sub(g.2) < MOLDURA_VALE_MS).map(|g| g.1)
+}
 fn moldura(h: HWND) -> RECT {
+    static VISTAS: std::sync::Mutex<Option<HashMap<isize, (RECT, RECT, u32)>>> = std::sync::Mutex::new(None);
+    let mut janela = RECT::default();
+    let agora = unsafe {
+        let _ = GetWindowRect(h, &mut janela);
+        GetTickCount()
+    };
+    let mut g = VISTAS.lock().unwrap_or_else(|e| e.into_inner());
+    let vistas = g.get_or_insert_with(HashMap::new);
+    if let Some(r) = moldura_guardada(vistas.get(&hk(h)), janela, agora) {
+        return r;
+    }
     let mut r = RECT::default();
     unsafe {
         if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
-            let _ = GetWindowRect(h, &mut r);
+            r = janela;
         }
     }
+    if vistas.len() > 256 {
+        vistas.clear();
+    }
+    vistas.insert(hk(h), (janela, r, agora));
     r
 }
 fn owner(h: HWND) -> HWND {
@@ -2408,6 +2427,18 @@ pub fn recupera() {
 #[cfg(test)]
 mod palco_tests {
     use super::*;
+
+    #[test]
+    fn moldura_guardada_so_vale_com_a_mesma_janela_e_dentro_do_prazo() {
+        let janela = RECT { left: 10, top: 20, right: 810, bottom: 620 };
+        let moldura = RECT { left: 17, top: 20, right: 803, bottom: 613 };
+        let guardada = (janela, moldura, 5000);
+        assert_eq!(moldura_guardada(Some(&guardada), janela, 5400), Some(moldura));
+        assert_eq!(moldura_guardada(Some(&guardada), janela, 5000 + MOLDURA_VALE_MS), None);
+        let movida = RECT { left: 11, ..janela };
+        assert_eq!(moldura_guardada(Some(&guardada), movida, 5001), None);
+        assert_eq!(moldura_guardada(None, janela, 5001), None);
+    }
 
     #[test]
     fn adaptive_strip_layout_fits_small_and_tall_screens() {
