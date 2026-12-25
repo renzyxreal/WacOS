@@ -10,7 +10,7 @@
 //! ligado). Pega a falha quando o WerFault não roda ou some antes da volta da lista; aí o processo já morreu, então
 //! vale o .exe de interface gráfica (subsistema do PE = 2) no lugar da janela visível. O mesmo pid só é visto uma vez
 //! pelos dois caminhos (CONSIDERADOS).
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
@@ -18,8 +18,8 @@ use std::time::Instant;
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
-use comum::windows::Win32::System::Diagnostics::ToolHelp::*;
 use comum::windows::Win32::System::EventLog::*;
+use comum::windows::Win32::System::ProcessStatus::EnumProcesses;
 use comum::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
@@ -97,21 +97,44 @@ fn tem_janela_visivel(pid: u32) -> bool {
     }
     b.achou
 }
-fn werfaults() -> Vec<u32> {
-    let mut v = Vec::new();
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return v };
-        let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snap, &mut pe).is_ok();
-        while ok {
-            let n = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
-            if String::from_utf16_lossy(&pe.szExeFile[..n]).eq_ignore_ascii_case("WerFault.exe") {
-                v.push(pe.th32ProcessID);
-            }
-            ok = Process32NextW(snap, &mut pe).is_ok();
+fn pids_atuais() -> Vec<u32> {
+    let mut v = vec![0u32; 4096];
+    loop {
+        let mut bytes = 0u32;
+        if unsafe { EnumProcesses(v.as_mut_ptr(), (v.len() * 4) as u32, &mut bytes) }.is_err() {
+            return Vec::new();
         }
-        let _ = CloseHandle(snap);
+        let n = bytes as usize / 4;
+        if n < v.len() {
+            v.truncate(n);
+            return v;
+        }
+        v.resize(v.len() * 2, 0);
     }
+}
+fn e_werfault(pid: u32) -> bool {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut buf = [0u16; 520];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok && nome_e_werfault(&String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+pub fn nome_e_werfault(caminho: &str) -> bool {
+    caminho.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("WerFault.exe"))
+}
+pub fn atualiza_conhecidos(antes: &HashMap<u32, bool>, atuais: &[u32], mut e: impl FnMut(u32) -> bool) -> HashMap<u32, bool> {
+    atuais.iter().map(|&pid| (pid, antes.get(&pid).copied().unwrap_or_else(|| e(pid)))).collect()
+}
+fn werfaults() -> Vec<u32> {
+    static CONHECIDOS: Mutex<Option<HashMap<u32, bool>>> = Mutex::new(None);
+    let atuais = pids_atuais();
+    let mut g = CONHECIDOS.lock().unwrap_or_else(|e| e.into_inner());
+    let agora = atualiza_conhecidos(g.as_ref().unwrap_or(&HashMap::new()), &atuais, e_werfault);
+    let v = agora.iter().filter(|(_, e)| **e).map(|(p, _)| *p).collect();
+    *g = Some(agora);
     v
 }
 /// o Report.wer mais novo deste .exe (o Windows o grava em ReportQueue ou ReportArchive alguns segundos depois)
@@ -315,7 +338,31 @@ pub fn sync() {
 
 #[cfg(test)]
 mod testes {
-    use super::{dado_do_evento, pid_da_falha, pid_do_evento, wacos_fora_da_instalacao};
+    use super::{atualiza_conhecidos, dado_do_evento, nome_e_werfault, pid_da_falha, pid_do_evento, wacos_fora_da_instalacao};
+    use std::collections::HashMap;
+
+    #[test]
+    fn so_pids_novos_sao_consultados() {
+        let antes: HashMap<u32, bool> = [(4, false), (8, true), (12, false)].into_iter().collect();
+        let mut consultados = Vec::new();
+        let agora = atualiza_conhecidos(&antes, &[8, 12, 16, 20], |p| {
+            consultados.push(p);
+            p == 20
+        });
+        consultados.sort();
+        assert_eq!(consultados, vec![16, 20]);
+        assert_eq!(agora.len(), 4);
+        assert!(!agora.contains_key(&4));
+        assert!(agora[&8] && agora[&20] && !agora[&12] && !agora[&16]);
+    }
+
+    #[test]
+    fn nome_do_werfault() {
+        assert!(nome_e_werfault("C:\\Windows\\System32\\WerFault.exe"));
+        assert!(nome_e_werfault("c:/windows/syswow64/werfault.EXE"));
+        assert!(!nome_e_werfault("C:\\Windows\\System32\\WerFaultSecure.exe"));
+        assert!(!nome_e_werfault(""));
+    }
 
     #[test]
     fn build_de_teste_do_wacos() {
