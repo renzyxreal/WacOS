@@ -1659,8 +1659,11 @@ pub fn aparencia_golden() -> Page {
     }
 
     // ---- Tema: cor de destaque (Multicor + 10 cores) e cor do realce do texto
-    let color = custom(61.0, |c, rr| unsafe {
-        text(c, "Cor", rf(rr.left + 10.0, rr.top + 8.0, rr.left + 120.0, rr.top + 28.0), &c.body, c.text);
+    let color = custom(83.0, |c, rr| unsafe {
+        text(c, "Cor", rf(rr.left + 10.0, rr.top + 8.0, rr.right - 10.0, rr.top + 28.0), &c.body, c.text);
+        // o título ocupa a própria linha e o resto desce: com nomes longos (vietnamita) as opções cobriam o título
+        let mut rr = rr;
+        rr.top += 22.0;
         let cur = setting("destaque", "azul");
         let sel = GG_KEYS.iter().position(|k| *k == cur).unwrap_or(1);
         for k in 0..10 {
@@ -1699,6 +1702,8 @@ pub fn aparencia_golden() -> Page {
         }
     });
     let color = on_click_at(color, |p, rr| {
+        let mut rr = rr;
+        rr.top += 22.0;
         for k in 0..10 {
             let x = rr.right - 21.75 - (9 - k) as f32 * 36.0;
             if (p.x - x).abs() <= 15.0 && (p.y - (rr.top + 21.25)).abs() <= 15.0 {
@@ -1717,9 +1722,12 @@ pub fn aparencia_golden() -> Page {
     p.groups.push(g(vec![color, hl], "Tema", ""));
 
     // ---- Estilo de ícones e widgets (o símbolo do Tempo em cada estilo) e cor das pastas
-    let icons_h = if setting("estilo_icones", "padrao") == "escuro" { 102.5 } else { 87.5 };
+    let icons_h = if setting("estilo_icones", "padrao") == "escuro" { 124.5 } else { 109.5 };
     let icons = custom(icons_h, |c, rr| unsafe {
-        text(c, "Estilo de ícones e widgets", rf(rr.left + 10.0, rr.top + 8.0, rr.left + 220.0, rr.top + 28.0), &c.body, c.text);
+        text(c, "Estilo de ícones e widgets", rf(rr.left + 10.0, rr.top + 8.0, rr.right - 10.0, rr.top + 28.0), &c.body, c.text);
+        // o título ocupa a própria linha e o resto desce: com nomes longos (vietnamita) as opções cobriam o título
+        let mut rr = rr;
+        rr.top += 22.0;
         let names = ["Padrão", "Escuro", "Transparente", "Tingido"];
         let v = setting("estilo_icones", "padrao");
         let cur = ESTILOS.iter().position(|e| *e == v).unwrap_or(0);
@@ -1781,6 +1789,8 @@ pub fn aparencia_golden() -> Page {
         }
     });
     let icons = on_click_at(icons, |p, rr| {
+        let mut rr = rr;
+        rr.top += 22.0;
         let (s, pitch) = (29.5, f32::from_bits(ESTILO_PASSO.load(std::sync::atomic::Ordering::Relaxed)).max(51.5));
         for k in 0..4 {
             let x = rr.right - 13.0 - s - (3 - k) as f32 * pitch;
