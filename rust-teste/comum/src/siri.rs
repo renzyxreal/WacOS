@@ -391,9 +391,15 @@ pub fn roda_cli(comando: &str, pergunta: &str, cancelado: Option<&dyn Fn() -> bo
             let _ = AssignProcessToJobObject(job, pi.hProcess);
         }
         ResumeThread(pi.hThread);
-        let mut n = 0u32;
-        let _ = WriteFile(in_w, Some(pergunta.as_bytes()), Some(&mut n), None);
-        let _ = CloseHandle(in_w); // fim da entrada: o CLI começa
+        // a entrada vai numa thread: um CLI que não lê (preso no login, travado) enche o cano, e um WriteFile aqui nunca
+        // voltaria, sem o tempo limite nem o cancelamento. Ao encerrar o job o cano quebra e a thread sai
+        let (entrada, texto) = (in_w.0 as isize, pergunta.as_bytes().to_vec());
+        std::thread::spawn(move || {
+            let h = HANDLE(entrada as *mut std::ffi::c_void);
+            let mut n = 0u32;
+            let _ = WriteFile(h, Some(&texto), Some(&mut n), None);
+            let _ = CloseHandle(h); // fim da entrada: o CLI começa
+        });
         let mut saida = Vec::new();
         let mut b = [0u8; 4096];
         let ate = std::time::Instant::now() + std::time::Duration::from_secs(LIMITE_CLI.load(std::sync::atomic::Ordering::Relaxed));

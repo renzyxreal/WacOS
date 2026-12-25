@@ -99,6 +99,15 @@ pub fn sha256(p: &std::path::Path) -> String {
     let Ok(o) = std::process::Command::new(sistema("certutil.exe")).args(["-hashfile", &p.to_string_lossy(), "SHA256"]).creation_flags(0x0800_0000).output() else { return String::new() };
     String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("").chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase()
 }
+// ---- o motor de voz Piper (baixado pela Ilha e pelos Ajustes): o zip de um release antigo e fixo, conferido antes de
+// extrair um .exe dele
+pub const PIPER_URL: &str = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
+const PIPER_SHA256: &str = "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea";
+/// o commit do catálogo de vozes no Hugging Face (um commit não muda; "main" muda)
+pub const PIPER_VOZES_REV: &str = "670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05";
+pub fn piper_confere(zip: &std::path::Path) -> bool {
+    sha256(zip) == PIPER_SHA256
+}
 /// baixa com o curl (continua de onde parou), somando `base` no progresso; true = chegou com o tamanho certo
 fn curl(url: &str, dest: &std::path::Path, bytes: u64, base: u64) -> bool {
     use std::os::windows::process::CommandExt;

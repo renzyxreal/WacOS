@@ -998,7 +998,7 @@ fn baixa_voz_local(id: &str) {
     if BAIXANDO.swap(1, std::sync::atomic::Ordering::SeqCst) == 1 {
         return;
     }
-    let (id, base) = (id.to_string(), format!("https://huggingface.co/rhasspy/piper-voices/resolve/main/{}{}", vz.2, id));
+    let (id, base) = (id.to_string(), format!("https://huggingface.co/rhasspy/piper-voices/resolve/{}/{}{}", comum::whisper::PIPER_VOZES_REV, vz.2, id));
     std::thread::spawn(move || {
         let d = pasta_voz_local();
         let _ = std::fs::create_dir_all(d.join("vozes"));
@@ -1007,7 +1007,8 @@ fn baixa_voz_local(id: &str) {
             // o zip traz a pasta piper\ (piper.exe, espeak-ng-data)
             let zip = d.join("piper.zip");
             let z = zip.to_string_lossy().to_string();
-            ok = roda_escondido("curl.exe", &["-L", "-f", "-s", "-o", &z, "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip"])
+            ok = roda_escondido("curl.exe", &["-L", "-f", "-s", "-o", &z, comum::whisper::PIPER_URL])
+                && comum::whisper::piper_confere(&zip)
                 && roda_escondido("tar.exe", &["-xf", &z, "-C", &d.to_string_lossy()]);
             let _ = std::fs::remove_file(&zip);
         }

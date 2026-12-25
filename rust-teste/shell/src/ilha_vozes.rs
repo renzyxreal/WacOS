@@ -8,8 +8,8 @@
 // O catálogo e os downloads usam a mesma revisão fixa do repositório (REV): o que foi conferido aqui é o que a pessoa baixa.
 
 const SUB_VOZES: usize = 10;
-const VZ_REV: &str = "670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05";
-const VZ_MOTOR_URL: &str = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
+const VZ_REV: &str = comum::whisper::PIPER_VOZES_REV;
+const VZ_MOTOR_URL: &str = comum::whisper::PIPER_URL;
 const VZ_MOTOR_MB: u64 = 22_477_236;
 const K_VOZES: u64 = 0x5E2E_0001;
 
@@ -558,6 +558,10 @@ fn vz_baixa(v: VozPiper) {
             });
             let zip = d.join("piper.zip.baixando");
             if !vz_curl(VZ_MOTOR_URL, &zip, VZ_MOTOR_MB, 0) {
+                return falha(tr("O motor Piper não baixou"));
+            }
+            if !comum::whisper::piper_confere(&zip) {
+                let _ = std::fs::remove_file(&zip);
                 return falha(tr("O motor Piper não baixou"));
             }
             let ok = vz_roda("tar.exe", &["-xf", &zip.to_string_lossy(), "-C", &d.to_string_lossy()]).is_some_and(|o| o.status.success());

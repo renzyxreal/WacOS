@@ -173,6 +173,11 @@ fn main() {
         std::process::exit(0);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // o Claude Code, no modo agente da Ilha, pergunta por aqui antes de cada ferramenta (siri_agente_api.rs)
+    if args.iter().any(|a| a == "--confirmar-ferramenta") {
+        shell::load_settings();
+        std::process::exit(siri::gancho_confirmar());
+    }
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
     }

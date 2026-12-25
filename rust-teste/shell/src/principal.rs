@@ -3101,6 +3101,12 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             0x4952_4953 | 0x5452_4953 | 0x4152_4953 | 0x4C49_5242 => {
                 // 'SIRI'/'SIRT' pergunta, 'SIRA' abre o campo, 'BRIL' mostra o brilho n na Ilha
                 let Some(t) = copydata_text(cd, 16384) else { return LRESULT(0) };
+                // uma pergunta para a IA só dos apps do WacOS (quem manda escolhe o wParam: isto barra o acaso, não um
+                // programa feito para enganar; o que protege o PC é a janela de confirmação do modo agente)
+                if matches!(cd.dwData, 0x4952_4953 | 0x5452_4953) && !remetente_wacos(w_) {
+                    log!("SIRI: recusado (quem mandou não é um app do WacOS)");
+                    return LRESULT(0);
+                }
                 match cd.dwData {
                     0x4C49_5242 => ilha::brilho(t.trim().parse().unwrap_or(0)),
                     0x4152_4953 => post(WM_APP + 79, 0, 0),
@@ -3129,7 +3135,12 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 return LRESULT(ok as isize);
             }
             0x4149_4C49 => {
-                // 'ILIA': uma frase para a IA da Ilha como se tivesse sido falada (scripts e testes sem microfone)
+                // 'ILIA': uma frase para a IA da Ilha como se tivesse sido falada (scripts e testes sem microfone); como o
+                // 'SIRI', só de um app do WacOS
+                if !remetente_wacos(w_) {
+                    log!("ILIA: recusado (quem mandou não é um app do WacOS)");
+                    return LRESULT(0);
+                }
                 let Some(t) = copydata_text(cd, 16384) else { return LRESULT(0) };
                 ilha::assistente_texto(&t);
                 return LRESULT(1);
