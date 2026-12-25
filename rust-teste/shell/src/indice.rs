@@ -7,13 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
+use comum::windows::Win32::System::Memory::*;
 use comum::windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount, GetTickCount64};
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Shell::*;
@@ -25,6 +26,8 @@ const ROOT: u32 = u32::MAX;
 const LOCAL: u32 = 0x8000_0000;
 const MAGIC: u32 = 0x5844_4E49; // 'INDX'
 const VERSION: u32 = 2;
+const HEADER: usize = 24;
+const RELEASE_AFTER_MS: u32 = 20_000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -38,11 +41,128 @@ struct Node {
     /// FILETIME
     mtime: u64,
 }
+struct Base {
+    view: *const u8,
+    bytes: usize,
+    nodes: usize,
+    names: usize,
+}
+unsafe impl Send for Base {}
+unsafe impl Sync for Base {}
+impl Drop for Base {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view as *mut _ });
+        }
+    }
+}
+impl Base {
+    fn open(path: &str) -> Option<Base> {
+        unsafe {
+            let f = CreateFileW(pc(&wz(path)), FILE_GENERIC_READ.0, FILE_SHARE_READ, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None).ok()?;
+            let mut size = 0i64;
+            let sized = GetFileSizeEx(f, &mut size).is_ok() && size >= HEADER as i64;
+            let section = if sized { CreateFileMappingW(f, None, PAGE_READONLY, 0, 0, None).ok() } else { None };
+            let _ = CloseHandle(f);
+            let section = section?;
+            let view = MapViewOfFile(section, FILE_MAP_READ, 0, 0, 0);
+            let _ = CloseHandle(section);
+            if view.Value.is_null() {
+                return None;
+            }
+            let mut base = Base { view: view.Value as *const u8, bytes: size as usize, nodes: 0, names: 0 };
+            let (n, c) = header(std::slice::from_raw_parts(base.view, HEADER))?;
+            if HEADER as u64 + n * std::mem::size_of::<Node>() as u64 + c * 2 != size as u64 {
+                return None;
+            }
+            base.nodes = n as usize;
+            base.names = c as usize;
+            valid_nodes(base.nodes(), base.names).then_some(base)
+        }
+    }
+    fn nodes(&self) -> &[Node] {
+        unsafe { std::slice::from_raw_parts(self.view.add(HEADER) as *const Node, self.nodes) }
+    }
+    fn names(&self) -> &[u16] {
+        unsafe { std::slice::from_raw_parts(self.view.add(HEADER + self.nodes * std::mem::size_of::<Node>()) as *const u16, self.names) }
+    }
+    fn release(&self) {
+        unsafe {
+            let _ = VirtualUnlock(self.view as *const _, self.bytes);
+        }
+    }
+}
 #[derive(Default)]
 struct Index {
+    base: Option<Base>,
+    dead: Vec<u64>,
+    touched: BTreeMap<u32, u64>,
     nodes: Vec<Node>,
     /// todos os nomes, um atrás do outro
     names: Vec<u16>,
+}
+impl Index {
+    fn base_nodes(&self) -> &[Node] {
+        self.base.as_ref().map(Base::nodes).unwrap_or(&[])
+    }
+    fn base_names(&self) -> &[u16] {
+        self.base.as_ref().map(Base::names).unwrap_or(&[])
+    }
+    fn len(&self) -> usize {
+        self.base_nodes().len() + self.nodes.len()
+    }
+    fn names_len(&self) -> usize {
+        self.base_names().len() + self.names.len()
+    }
+    fn is_dead(&self, i: usize) -> bool {
+        self.dead.get(i >> 6).is_some_and(|w| w & (1 << (i & 63)) != 0)
+    }
+    fn get(&self, i: u32) -> Node {
+        let base = self.base_nodes();
+        let i = i as usize;
+        if i >= base.len() {
+            return self.nodes[i - base.len()];
+        }
+        let mut n = base[i];
+        if self.is_dead(i) {
+            n.len = 0;
+            n.dir = 0;
+        } else if let Some(&mtime) = self.touched.get(&(i as u32)) {
+            n.mtime = mtime;
+        }
+        n
+    }
+    fn name(&self, n: &Node) -> &[u16] {
+        let base = self.base_names();
+        let (at, len) = (n.name as usize, n.len as usize);
+        if at < base.len() {
+            base.get(at..at + len).unwrap_or(&[])
+        } else {
+            self.names.get(at - base.len()..at - base.len() + len).unwrap_or(&[])
+        }
+    }
+    fn kill(&mut self, i: u32) {
+        let based = self.base_nodes().len();
+        let i = i as usize;
+        if i >= based {
+            let n = &mut self.nodes[i - based];
+            n.len = 0;
+            n.dir = 0;
+            return;
+        }
+        if self.dead.is_empty() {
+            self.dead = vec![0; based.div_ceil(64)];
+        }
+        self.dead[i >> 6] |= 1 << (i & 63);
+    }
+    fn touch(&mut self, i: u32, mtime: u64) {
+        let based = self.base_nodes().len();
+        if i as usize >= based {
+            self.nodes[i as usize - based].mtime = mtime;
+        } else {
+            self.touched.insert(i, mtime);
+        }
+    }
 }
 pub struct Hit {
     pub path: String,
@@ -51,7 +171,8 @@ pub struct Hit {
     pub score: i32,
 }
 
-static IDX: RwLock<Index> = RwLock::new(Index { nodes: Vec::new(), names: Vec::new() });
+static IDX: RwLock<Index> = RwLock::new(Index { base: None, dead: Vec::new(), touched: BTreeMap::new(), nodes: Vec::new(), names: Vec::new() });
+static WARM: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static DEAD: AtomicU64 = AtomicU64::new(0);
 static ULTIMA_COMPLETA: AtomicU64 = AtomicU64::new(0);
@@ -185,60 +306,70 @@ fn crawl(ix: &mut Index, root: &str, profile: bool) {
     crawl_from(ix, root_id, root, true, profile);
 }
 fn name_of(ix: &Index, n: &Node) -> String {
-    String::from_utf16_lossy(&ix.names[n.name as usize..n.name as usize + n.len as usize])
+    String::from_utf16_lossy(ix.name(n))
 }
 fn path_of(ix: &Index, id: u32) -> String {
     let mut chain = Vec::new();
     let mut i = id;
     while i != ROOT {
         chain.push(i);
-        i = ix.nodes[i as usize].parent;
+        i = ix.get(i).parent;
     }
-    chain.iter().rev().map(|&k| name_of(ix, &ix.nodes[k as usize])).collect::<Vec<_>>().join("\\")
+    chain.iter().rev().map(|&k| name_of(ix, &ix.get(k))).collect::<Vec<_>>().join("\\")
 }
 // ---- arquivo salvo: cabeçalho, nós e os nomes
-fn save(ix: &Index) {
+fn node_bytes(nodes: &[Node]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(nodes.as_ptr() as *const u8, std::mem::size_of_val(nodes)) }
+}
+fn name_bytes(names: &[u16]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(names.as_ptr() as *const u8, std::mem::size_of_val(names)) }
+}
+fn header(h: &[u8]) -> Option<(u64, u64)> {
+    let m = u32::from_le_bytes(h[0..4].try_into().ok()?);
+    let v = u32::from_le_bytes(h[4..8].try_into().ok()?);
+    let n = u64::from_le_bytes(h[8..16].try_into().ok()?);
+    let c = u64::from_le_bytes(h[16..24].try_into().ok()?);
+    (m == MAGIC && v == VERSION && n < 50_000_000 && c < 2_000_000_000).then_some((n, c))
+}
+fn write_index(ix: &Index, path: &str) -> std::io::Result<()> {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    f.write_all(&MAGIC.to_le_bytes())?;
+    f.write_all(&VERSION.to_le_bytes())?;
+    f.write_all(&(ix.len() as u64).to_le_bytes())?;
+    f.write_all(&(ix.names_len() as u64).to_le_bytes())?;
+    let base = ix.base_nodes();
+    if ix.dead.is_empty() && ix.touched.is_empty() {
+        f.write_all(node_bytes(base))?;
+    } else {
+        for start in (0..base.len()).step_by(1 << 16) {
+            let chunk: Vec<Node> = (start..base.len().min(start + (1 << 16))).map(|i| ix.get(i as u32)).collect();
+            f.write_all(node_bytes(&chunk))?;
+        }
+    }
+    f.write_all(node_bytes(&ix.nodes))?;
+    f.write_all(name_bytes(ix.base_names()))?;
+    f.write_all(name_bytes(&ix.names))?;
+    f.flush()
+}
+fn write_tmp(ix: &Index) -> Option<String> {
     if file().is_empty() {
-        return;
+        return None;
     }
     let tmp = format!("{}.novo", file());
-    let r = (|| -> std::io::Result<()> {
-        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        f.write_all(&MAGIC.to_le_bytes())?;
-        f.write_all(&VERSION.to_le_bytes())?;
-        f.write_all(&(ix.nodes.len() as u64).to_le_bytes())?;
-        f.write_all(&(ix.names.len() as u64).to_le_bytes())?;
-        let nb = unsafe { std::slice::from_raw_parts(ix.nodes.as_ptr() as *const u8, ix.nodes.len() * std::mem::size_of::<Node>()) };
-        f.write_all(nb)?;
-        let sb = unsafe { std::slice::from_raw_parts(ix.names.as_ptr() as *const u8, ix.names.len() * 2) };
-        f.write_all(sb)?;
-        f.flush()
-    })();
-    if r.is_ok() {
-        let _ = std::fs::rename(&tmp, file());
-    } else {
+    if write_index(ix, &tmp).is_err() {
         let _ = std::fs::remove_file(&tmp);
+        return None;
     }
+    Some(tmp)
 }
-fn load(ix: &mut Index) -> bool {
-    let Ok(mut f) = std::fs::File::open(file()) else { return false };
-    read_index(&mut f, ix)
-}
-
 fn read_index(f: &mut std::fs::File, ix: &mut Index) -> bool {
-    let mut h = [0u8; 24];
+    let mut h = [0u8; HEADER];
     if f.read_exact(&mut h).is_err() {
         return false;
     }
-    let m = u32::from_le_bytes(h[0..4].try_into().unwrap());
-    let v = u32::from_le_bytes(h[4..8].try_into().unwrap());
-    let n = u64::from_le_bytes(h[8..16].try_into().unwrap());
-    let c = u64::from_le_bytes(h[16..24].try_into().unwrap());
-    if m != MAGIC || v != VERSION || n >= 50_000_000 || c >= 2_000_000_000 {
-        return false;
-    }
+    let Some((n, c)) = header(&h) else { return false };
     // A header alone must never trigger gigabytes of allocations.
-    let bytes = 24 + n * std::mem::size_of::<Node>() as u64 + c * 2;
+    let bytes = HEADER as u64 + n * std::mem::size_of::<Node>() as u64 + c * 2;
     if f.metadata().map_or(true, |m| m.len() != bytes) {
         return false;
     }
@@ -250,21 +381,64 @@ fn read_index(f: &mut std::fs::File, ix: &mut Index) -> bool {
     data.names.resize(c as usize, 0);
     let nb = unsafe { std::slice::from_raw_parts_mut(data.nodes.as_mut_ptr() as *mut u8, data.nodes.len() * std::mem::size_of::<Node>()) };
     let sb = unsafe { std::slice::from_raw_parts_mut(data.names.as_mut_ptr() as *mut u8, data.names.len() * 2) };
-    if f.read_exact(nb).is_err() || f.read_exact(sb).is_err() || !valid_nodes(&data) {
+    if f.read_exact(nb).is_err() || f.read_exact(sb).is_err() || !valid_nodes(&data.nodes, data.names.len()) {
         return false;
     }
     *ix = data;
     true
 }
+fn read_vecs(path: &str) -> Option<Index> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut ix = Index::default();
+    read_index(&mut f, &mut ix).then_some(ix)
+}
+fn open(path: &str) -> Option<Index> {
+    match Base::open(path) {
+        Some(base) => Some(Index { base: Some(base), ..Default::default() }),
+        None => read_vecs(path),
+    }
+}
+fn install(ix: &mut Index, tmp: &str) -> bool {
+    let mapped = ix.base.is_some();
+    ix.base = None;
+    if std::fs::rename(tmp, file()).is_ok() {
+        if let Some(base) = Base::open(file()) {
+            *ix = Index { base: Some(base), ..Default::default() };
+            return true;
+        }
+        if !mapped {
+            return true;
+        }
+        *ix = read_vecs(file()).unwrap_or_default();
+        return ix.len() > 0;
+    }
+    if !mapped {
+        let _ = std::fs::remove_file(tmp);
+        return true;
+    }
+    let whole = read_vecs(tmp);
+    let _ = std::fs::remove_file(tmp);
+    let intact = whole.is_some();
+    *ix = whole.or_else(|| open(file())).unwrap_or_default();
+    intact
+}
+fn save_live() -> bool {
+    let tmp = {
+        let ix = IDX.read().unwrap();
+        write_tmp(&ix)
+    };
+    let Some(tmp) = tmp else { return true };
+    install(&mut IDX.write().unwrap(), &tmp)
+}
 
-fn valid_nodes(ix: &Index) -> bool {
+fn valid_nodes(nodes: &[Node], names_len: usize) -> bool {
     // Both builders append parents first. Enforce that invariant, even for tombstones.
     let mut lengths = Vec::<u16>::new();
-    if lengths.try_reserve_exact(ix.nodes.len()).is_err() {
+    if lengths.try_reserve_exact(nodes.len()).is_err() {
         return false;
     }
-    for n in &ix.nodes {
-        if n.name as usize + n.len as usize > ix.names.len() {
+    for n in nodes {
+        if n.name as usize + n.len as usize > names_len {
             return false;
         }
         let parent = if n.parent == ROOT {
@@ -285,7 +459,7 @@ fn valid_nodes(ix: &Index) -> bool {
 
 fn rebuild() {
     let t0 = unsafe { GetTickCount() };
-    let mut ix = Index { nodes: Vec::with_capacity(200_000), names: Vec::new() };
+    let mut ix = Index { nodes: Vec::with_capacity(200_000), ..Default::default() };
     let mut per_root = String::new();
     for (root, profile) in roots() {
         let before = ix.nodes.len();
@@ -295,9 +469,16 @@ fn rebuild() {
     let n = ix.nodes.len();
     ix.nodes.shrink_to_fit(); // sem a folga do crescimento
     ix.names.shrink_to_fit();
-    save(&ix);
+    let tmp = write_tmp(&ix);
     ULTIMA_COMPLETA.store(agora_ft(), Ordering::Relaxed);
-    *IDX.write().unwrap() = ix;
+    {
+        let mut live = IDX.write().unwrap();
+        *live = Index::default();
+        if let Some(tmp) = tmp {
+            install(&mut ix, &tmp);
+        }
+        *live = ix;
+    }
     DEAD.store(0, Ordering::Relaxed);
     READY.store(true, Ordering::Relaxed);
     log!("índice: {n} itens em {} ms ({per_root})", unsafe { GetTickCount() } - t0);
@@ -346,12 +527,12 @@ fn incremental(dirs: &[String]) -> bool {
     let mut kids: HashMap<u32, BTreeMap<String, Kid>> = HashMap::new();
     {
         let ix = IDX.read().unwrap();
-        let n_ = ix.nodes.len() as u32;
+        let n_ = ix.len() as u32;
         let mut root_ids: HashMap<String, u32> = HashMap::new();
         for i in 0..n_ {
-            let n = &ix.nodes[i as usize];
+            let n = ix.get(i);
             if n.parent == ROOT && n.len > 0 {
-                root_ids.insert(lower(&name_of(&ix, n)), i);
+                root_ids.insert(lower(&name_of(&ix, &n)), i);
             }
         }
         for d in dirs {
@@ -376,8 +557,8 @@ fn incremental(dirs: &[String]) -> bool {
                     // desce pelos nomes até onde o índice conhece
                     let cw: Vec<u16> = comp.encode_utf16().collect();
                     let next = ((cur + 1)..n_).find(|&j| {
-                        let n = &ix.nodes[j as usize];
-                        n.parent == cur && n.dir != 0 && n.len as usize == cw.len() && String::from_utf16_lossy(&ix.names[n.name as usize..n.name as usize + n.len as usize]).eq_ignore_ascii_case(comp)
+                        let n = ix.get(j);
+                        n.parent == cur && n.dir != 0 && n.len as usize == cw.len() && String::from_utf16_lossy(ix.name(&n)).eq_ignore_ascii_case(comp)
                     });
                     let Some(next) = next else { break }; // pasta nova: relê a de cima (a nova entra inteira)
                     cur = next;
@@ -385,7 +566,7 @@ fn incremental(dirs: &[String]) -> bool {
                 }
             }
             if !targets.iter().any(|t| t.id == cur) {
-                targets.push(Target { id: cur, path: cur_path, top: ix.nodes[cur as usize].parent == ROOT, profile: rts[ri].1 });
+                targets.push(Target { id: cur, path: cur_path, top: ix.get(cur).parent == ROOT, profile: rts[ri].1 });
             }
         }
         if targets.is_empty() {
@@ -395,14 +576,15 @@ fn incremental(dirs: &[String]) -> bool {
             kids.insert(t.id, BTreeMap::new());
         }
         for i in 0..n_ {
-            let n = &ix.nodes[i as usize];
+            let n = ix.get(i);
             if n.len == 0 || n.parent == ROOT {
                 continue;
             }
             if let Some(m) = kids.get_mut(&n.parent) {
-                m.insert(lower(&name_of(&ix, n)), Kid { id: i, mtime: n.mtime, dir: n.dir != 0 });
+                m.insert(lower(&name_of(&ix, &n)), Kid { id: i, mtime: n.mtime, dir: n.dir != 0 });
             }
         }
+        WARM.store(unsafe { GetTickCount() } | 1, Ordering::Relaxed);
     }
     // sem trava: lê as pastas no disco e monta a diferença
     let mut add = Index::default();
@@ -440,7 +622,7 @@ fn incremental(dirs: &[String]) -> bool {
         return true;
     }
     let mut ix = IDX.write().unwrap();
-    let n_ = ix.nodes.len() as u32;
+    let n_ = ix.len() as u32;
     let mut dead = 0u64;
     if !gone.is_empty() {
         // apaga a subárvore (o pai sempre vem antes do filho no índice)
@@ -451,20 +633,21 @@ fn incremental(dirs: &[String]) -> bool {
             }
         }
         for i in 0..n_ as usize {
-            let p = ix.nodes[i].parent;
+            let node = ix.get(i as u32);
+            let p = node.parent;
             if !d[i] && p != ROOT && (p as usize) < i && d[p as usize] {
                 d[i] = true;
             }
-            if d[i] && ix.nodes[i].len > 0 {
-                ix.nodes[i].len = 0;
-                ix.nodes[i].dir = 0;
+            if d[i] && node.len > 0 {
+                ix.kill(i as u32);
                 dead += 1;
             }
         }
+        WARM.store(unsafe { GetTickCount() } | 1, Ordering::Relaxed);
     }
     for (id, mt) in &touch {
         if *id < n_ {
-            ix.nodes[*id as usize].mtime = *mt;
+            ix.touch(*id, *mt);
         }
     }
     // cresce só o que entra (com ~1,5% de folga): o push/extend dobrava a capacidade na primeira atualização depois de
@@ -477,7 +660,7 @@ fn incremental(dirs: &[String]) -> bool {
     let (na, nn) = (add.nodes.len(), add.names.len());
     crescer(&mut ix.nodes, na);
     crescer(&mut ix.names, nn);
-    let (base, name_base) = (n_, ix.names.len() as u32);
+    let (base, name_base) = (n_, ix.names_len() as u32);
     for mut n in add.nodes.iter().copied() {
         if n.parent != ROOT && n.parent & LOCAL != 0 {
             n.parent = (n.parent & !LOCAL) + base;
@@ -593,6 +776,13 @@ fn watcher() {
             vivo_at = now0 | 1;
             grava_vivo();
         }
+        let warm = WARM.load(Ordering::Relaxed);
+        if warm != 0 && now0.wrapping_sub(warm) > RELEASE_AFTER_MS {
+            WARM.store(0, Ordering::Relaxed);
+            if let Some(base) = &IDX.read().unwrap().base {
+                base.release();
+            }
+        }
         let evs: Vec<HANDLE> = ws.iter().map(|w_| w_.ev).collect();
         let r = if evs.is_empty() {
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -667,7 +857,7 @@ fn watcher() {
             let mut ok = !drives_changed && !full && pending.len() <= 300;
             if ok {
                 ok = incremental(&pending.iter().cloned().collect::<Vec<_>>());
-                let total = IDX.read().unwrap().nodes.len() as u64;
+                let total = IDX.read().unwrap().len() as u64;
                 if ok && DEAD.load(Ordering::Relaxed) * 6 > total {
                     ok = false; // muito apagado: limpa com a varredura completa
                 }
@@ -694,7 +884,9 @@ fn watcher() {
         }
         if unsaved && unsafe { GetTickCount() }.wrapping_sub(last_save) > 10 * 60 * 1000 {
             // o arquivo salvo, no máximo a cada 10 min
-            save(&IDX.read().unwrap());
+            if !save_live() {
+                full = true;
+            }
             last_save = unsafe { GetTickCount() };
             unsaved = false;
         }
@@ -706,10 +898,10 @@ pub fn start() {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         }
-        let mut ix = Index::default();
-        let loaded = load(&mut ix);
-        if loaded {
-            let n = ix.nodes.len();
+        let found = open(file());
+        let loaded = found.is_some();
+        if let Some(ix) = found {
+            let n = ix.len();
             *IDX.write().unwrap() = ix;
             READY.store(true, Ordering::Relaxed);
             log!("índice: {n} itens lidos do disco");
@@ -840,8 +1032,11 @@ fn matches_kind_u16(dir: bool, name: &[u16], kind: KindFilter, fold: &[u16]) -> 
 
 fn ancestors_contain(ix: &Index, mut parent: u32, needle: &[u16], fold: &[u16]) -> bool {
     while parent != ROOT {
-        let Some(pn) = ix.nodes.get(parent as usize) else { return false };
-        let s = &ix.names[pn.name as usize..pn.name as usize + pn.len as usize];
+        if parent as usize >= ix.len() {
+            return false;
+        }
+        let pn = ix.get(parent);
+        let s = ix.name(&pn);
         if matches_folded_sub(s, needle, fold).is_some() {
             return true;
         }
@@ -862,14 +1057,20 @@ pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut 
     let fold = fold_table();
     // Min-heap of best `max` hits by (score, mtime, node_id) so we only keep O(max) candidates.
     let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(i32, u64, u32)>> = std::collections::BinaryHeap::with_capacity(max.saturating_add(1));
-    for (i, n) in ix.nodes.iter().enumerate() {
-        if n.parent == ROOT {
+    let base = ix.base_nodes();
+    let any_dead = !ix.dead.is_empty();
+    WARM.store(unsafe { GetTickCount() } | 1, Ordering::Relaxed);
+    for (i, n) in base.iter().chain(ix.nodes.iter()).enumerate() {
+        if n.parent == ROOT || n.len == 0 {
             continue;
         }
         if i & 0xFFFF == 0 && cancelled() {
             return;
         }
-        let s_ = &ix.names[n.name as usize..n.name as usize + n.len as usize];
+        if any_dead && i < base.len() && ix.is_dead(i) {
+            continue;
+        }
+        let s_ = ix.name(n);
         if pq.kind != KindFilter::Any && !matches_kind_u16(n.dir != 0, s_, pq.kind, fold) {
             continue;
         }
@@ -918,7 +1119,8 @@ pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut 
             }
             score += 10;
         }
-        let cand = (score, n.mtime, i as u32);
+        let mtime = if i < base.len() { ix.touched.get(&(i as u32)).copied().unwrap_or(n.mtime) } else { n.mtime };
+        let cand = (score, mtime, i as u32);
         if heap.len() < max {
             heap.push(std::cmp::Reverse(cand));
         } else if let Some(&std::cmp::Reverse(worst)) = heap.peek() {
@@ -931,8 +1133,8 @@ pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut 
     let mut top: Vec<(i32, u64, u32)> = heap.into_iter().map(|r| r.0).collect();
     top.sort_by(|a, b| b.cmp(a));
     for (score, _, id) in top {
-        let n = &ix.nodes[id as usize];
-        out.push(Hit { path: path_of(&ix, id), name: name_of(&ix, n), dir: n.dir != 0, score });
+        let n = ix.get(id);
+        out.push(Hit { path: path_of(&ix, id), name: name_of(&ix, &n), dir: n.dir != 0, score });
     }
 }
 
@@ -989,20 +1191,59 @@ mod search_tests {
             assert_eq!(out[0].name, "Tax_Report_2026.pdf");
         });
     }
+
+    #[test]
+    fn mapped_base_applies_overlays_and_round_trips() {
+        let path = std::env::temp_dir().join(format!("wacos-indice-test-{}.db", std::process::id()));
+        let path = path.to_string_lossy().to_string();
+        let mut built = Index::default();
+        let root = add_node(&mut built, ROOT, "C:\\Users\\test", true, 10);
+        let docs = add_node(&mut built, root, "Documents", true, 30);
+        let old = add_node(&mut built, docs, "old.txt", false, 100);
+        let kept = add_node(&mut built, docs, "kept.txt", false, 200);
+        write_index(&built, &path).unwrap();
+
+        let mut ix = open(&path).unwrap();
+        assert!(ix.base.is_some());
+        assert_eq!((ix.len(), ix.names_len()), (built.len(), built.names_len()));
+        assert_eq!(path_of(&ix, kept), "C:\\Users\\test\\Documents\\kept.txt");
+
+        ix.kill(old);
+        ix.touch(kept, 999);
+        let added = ix.len() as u32;
+        let name: Vec<u16> = "new.txt".encode_utf16().collect();
+        let at = ix.names_len() as u32;
+        ix.nodes.push(Node { parent: docs, name: at, len: name.len() as u16, dir: 0, mtime: 300 });
+        ix.names.extend_from_slice(&name);
+        assert_eq!(ix.get(old).len, 0);
+        assert_eq!(ix.get(kept).mtime, 999);
+        assert_eq!(name_of(&ix, &ix.get(added)), "new.txt");
+
+        let second = format!("{path}.2");
+        write_index(&ix, &second).unwrap();
+        drop(ix);
+        let reopened = open(&second).unwrap();
+        assert_eq!(reopened.len(), 5);
+        assert_eq!(reopened.get(old).len, 0);
+        assert_eq!(reopened.get(kept).mtime, 999);
+        assert_eq!(path_of(&reopened, added), "C:\\Users\\test\\Documents\\new.txt");
+        drop(reopened);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&second).unwrap();
+    }
 }
 pub fn count() -> usize {
-    IDX.read().unwrap().nodes.len()
+    IDX.read().unwrap().len()
 }
 /// teste só de leitura (--teste-indice=<termo>): lê o indice.db salvo e busca, sem varrer nem gravar nada
 pub fn teste(q: &str) {
     let _ = FILE.set(format!("{}\\Shell\\indice.db", known(&FOLDERID_RoamingAppData)));
     let t0 = unsafe { GetTickCount() };
-    let mut ix = Index::default();
-    if !load(&mut ix) {
+    let Some(ix) = open(file()) else {
         println!("índice: não deu para ler {}", file());
         return;
-    }
-    let n = ix.nodes.len();
+    };
+    let n = ix.len();
     *IDX.write().unwrap() = ix;
     READY.store(true, Ordering::Relaxed);
     let t1 = unsafe { GetTickCount() };
@@ -1024,15 +1265,16 @@ mod index_tests {
         let mut ix = Index {
             nodes: vec![Node { parent: ROOT, len: 1, ..Default::default() }, Node { parent: 0, ..Default::default() }],
             names: vec![65],
+            ..Default::default()
         };
-        assert!(valid_nodes(&ix));
+        assert!(valid_nodes(&ix.nodes, ix.names.len()));
         ix.nodes[1].parent = 1;
-        assert!(!valid_nodes(&ix));
+        assert!(!valid_nodes(&ix.nodes, ix.names.len()));
         ix.nodes[1].parent = 0;
         ix.nodes[1].name = u32::MAX;
-        assert!(!valid_nodes(&ix));
+        assert!(!valid_nodes(&ix.nodes, ix.names.len()));
         ix.nodes[0].parent = 1;
-        assert!(!valid_nodes(&ix));
+        assert!(!valid_nodes(&ix.nodes, ix.names.len()));
     }
 
     #[test]
