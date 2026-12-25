@@ -2726,8 +2726,9 @@ fn force_foreground(h: HWND) {
         let fg = GetForegroundWindow();
         let ft = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
         let me = GetCurrentThreadId();
-        let junto = ft != 0 && ft != me && AttachThreadInput(me, ft, true).as_bool();
-        let _ = BringWindowToTop(h);
+        let parada = IsHungAppWindow(h).as_bool() || (!fg.0.is_null() && IsHungAppWindow(fg).as_bool());
+        let junto = !parada && ft != 0 && ft != me && AttachThreadInput(me, ft, true).as_bool();
+        let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         let _ = SetForegroundWindow(h);
         if junto {
             let _ = AttachThreadInput(me, ft, false);
