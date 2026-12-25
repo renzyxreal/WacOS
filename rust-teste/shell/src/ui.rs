@@ -2595,6 +2595,14 @@ pub fn shell_image(name: &str, px: i32, icon_only: bool) -> Option<Img> {
             return Some(i);
         }
     }
+    if crate::icon_worker::usable() {
+        if let Some(found) = crate::icon_worker::fetch(crate::icon_worker::BY_NAME, name.as_bytes(), px, icon_only) {
+            return found;
+        }
+    }
+    shell_image_local(name, px, icon_only)
+}
+pub fn shell_image_local(name: &str, px: i32, icon_only: bool) -> Option<Img> {
     unsafe {
         let wn = wz(name);
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&wn), None).ok()?;
@@ -2603,6 +2611,17 @@ pub fn shell_image(name: &str, px: i32, icon_only: bool) -> Option<Img> {
 }
 /// o mesmo pelos bytes do PIDL (itens cujo nome não volta a virar item)
 pub fn shell_image_id(id_list: &[u8], px: i32) -> Option<Img> {
+    if id_list.is_empty() {
+        return None;
+    }
+    if crate::icon_worker::usable() {
+        if let Some(found) = crate::icon_worker::fetch(crate::icon_worker::BY_ID_LIST, id_list, px, true) {
+            return found;
+        }
+    }
+    shell_image_id_local(id_list, px)
+}
+pub fn shell_image_id_local(id_list: &[u8], px: i32) -> Option<Img> {
     if id_list.is_empty() {
         return None;
     }

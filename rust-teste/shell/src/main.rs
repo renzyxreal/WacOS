@@ -49,6 +49,7 @@ mod genio;
 mod genio_gpu;
 mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
+mod icon_worker;
 mod iconpicker;
 mod ilha;
 mod isla_bridge;
@@ -178,6 +179,9 @@ fn main() {
     }
     if let Some(r) = imprimir::ajudante(&args) {
         std::process::exit(r);
+    }
+    if args.iter().any(|a| a == icon_worker::FLAG) {
+        std::process::exit(icon_worker::run());
     }
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-indice=")) {
         indice::teste(q); // só lê o indice.db salvo

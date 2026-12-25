@@ -3600,6 +3600,7 @@ pub fn rodar(args: &[String]) -> i32 {
     if migrar::trocar_pelo_novo() {
         return 0;
     }
+    crate::icon_worker::mark_ui_thread();
     unsafe {
         if let Some(i) = args.iter().position(|a| a == "--depois-de") {
             // reinício: espera o Shell antigo sair (até 20 s)
