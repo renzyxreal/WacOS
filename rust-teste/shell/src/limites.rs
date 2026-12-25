@@ -95,6 +95,11 @@ fn jogo_do_tamanho_do_monitor(h: HWND) -> bool {
         wr.right - wr.left >= m.right - m.left && wr.bottom - wr.top >= m.bottom - m.top && crate::menubar::janela_de_jogo(h)
     }
 }
+/// A cópia que o Windows mostra no lugar de uma janela que parou de responder. Ela nasce onde a janela está; com a janela
+/// estacionada fora da tela pelo Organizador, trazer a cópia para dentro punha na tela um programa que não estava lá.
+fn copia_de_travada(h: HWND) -> bool {
+    shell::class_name(h) == "Ghost"
+}
 fn candidate(h: HWND) -> bool {
     unsafe {
         if !IsWindow(h).as_bool() || GetAncestor(h, GA_ROOT) != h || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || IsZoomed(h).as_bool() {
@@ -103,7 +108,7 @@ fn candidate(h: HWND) -> bool {
         if sem_borda_cobrindo(h) || jogo_do_tamanho_do_monitor(h) {
             return false; // tela cheia sem borda (jogo): fica onde o programa pôs
         }
-        if crate::janelas::fora_de_tudo(h) {
+        if copia_de_travada(h) || crate::janelas::fora_de_tudo(h) {
             return false; // pedido de 02/12/2026: o WacOS não toca nesses programas
         }
         let st = GetWindowLongW(h, GWL_STYLE) as u32;
@@ -276,6 +281,26 @@ fn keep_inside_monitor(start: i32, end: i32, min: i32, max: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{keep_inside_monitor, title_reachable, RECT};
+
+    #[test]
+    fn stand_in_for_a_hung_window_is_recognized() {
+        use super::*;
+        use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            DefWindowProcW(h, m, w, l)
+        }
+        unsafe {
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: GetModuleHandleW(None).unwrap().into(), lpszClassName: w!("Ghost"), ..Default::default() };
+            assert_ne!(RegisterClassW(&wc), 0);
+            let janela = |classe| CreateWindowExW(WINDOW_EX_STYLE(0), classe, w!("teste"), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, wc.hInstance, None).unwrap();
+            let (copia, comum_) = (janela(w!("Ghost")), janela(w!("STATIC")));
+            assert!(copia_de_travada(copia));
+            assert!(!copia_de_travada(comum_));
+            for h in [copia, comum_] {
+                let _ = DestroyWindow(h);
+            }
+        }
+    }
 
     #[test]
     fn partially_offscreen_windows_keep_the_user_position() {
