@@ -292,6 +292,7 @@ pub fn personalizar_mesa() -> Page {
         flag("Notas", "widget.notas.on", "0", ""),
         flag("Lembretes", "widget.lembretes.on", "0", ""),
         flag("Tocando Agora", "widget.musica.on", "0", ""),
+        flag("Bateria", "widget.bateria.on", "0", ""),
     ], "Widgets na Mesa", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["mesa_icone_tamanho", "mesa_espaco", "mesa_texto"] {

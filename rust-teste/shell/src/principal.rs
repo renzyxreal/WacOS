@@ -2847,6 +2847,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
     // PBT_APMRESUMEAUTOMATIC (0x12) e PBT_APMRESUMESUSPEND (7)
     if m == WM_POWERBROADCAST && w_.0 == 0xA {
         crate::alerta_bateria::conferir(); // PBT_APMPOWERSTATUSCHANGE
+        crate::widgets::bateria_mudou();
     }
     if m == WM_POWERBROADCAST && (w_.0 == 0x12 || w_.0 == 0x7) {
         // acordou: o Windows reposiciona as janelas contra a tela inteira antes da barra de menus voltar a reservar o

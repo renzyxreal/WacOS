@@ -21,6 +21,7 @@ use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Foundation::Numerics::Matrix3x2;
+use comum::windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use comum::windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
 use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use comum::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -42,6 +43,7 @@ const WM_WX_READY: u32 = WM_APP + 60;
 const WM_WG_FRAME: u32 = WM_APP + 61;
 const WM_WG_DESK: u32 = WM_APP + 62;
 const WM_WG_MUSIC: u32 = WM_APP + 63;
+const WM_WG_BATT: u32 = WM_APP + 64;
 const TIMER_WEATHER_MOTION: usize = 3;
 const PI: f32 = std::f32::consts::PI;
 const PITCH: f32 = SMALL + GAP;
@@ -88,6 +90,8 @@ enum Kind {
     Reminders,
     /// Tocando Agora: a capa, a música e os botões, como na Central de Controle
     Music,
+    /// Bateria: anel de carga, ícone de notebook e porcentagem grande (pequeno 170 × 170 pt)
+    Battery,
 }
 // A hidden clock must not promote the next tick to a repaint of every widget.
 fn widget_due(kind: Kind, pending: bool, all: bool, notes: bool, reminders: bool) -> bool {
@@ -1636,6 +1640,85 @@ pub fn musica_mudou() {
         }
     }
 }
+/// a janela principal avisa (`WM_POWERBROADCAST` / `PBT_APMPOWERSTATUSCHANGE`): a bateria ou o carregador mudaram
+pub fn bateria_mudou() {
+    let h = s().timer;
+    if !h.0.is_null() {
+        unsafe {
+            let _ = PostMessageW(h, WM_WG_BATT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+// ---------------------------------------------------------------- bateria
+fn ler_bateria() -> (i32, bool, bool) {
+    let mut sp = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut sp) }.is_err() || sp.BatteryLifePercent > 100 {
+        return (100, true, false);
+    }
+    (sp.BatteryLifePercent as i32, sp.ACLineStatus == 1, sp.SystemStatusFlag == 1)
+}
+fn cor_bateria(pct: i32, carregando: bool, economia: bool, dark: bool) -> Cor {
+    if economia {
+        if dark { c(1.0, 0.83, 0.04, 1.0) } else { c(0.76, 0.52, 0.0, 1.0) }
+    } else if pct < 30 && !carregando {
+        if dark { c(1.0, 0.27, 0.23, 1.0) } else { c(0.84, 0.14, 0.11, 1.0) }
+    } else if carregando && pct < 95 {
+        if dark { c(0.19, 0.82, 0.35, 1.0) } else { c(0.11, 0.58, 0.24, 1.0) }
+    } else if dark {
+        WHITE
+    } else {
+        c(0.0, 0.0, 0.0, 0.88)
+    }
+}
+unsafe fn desenha_arco(dc: &Dc, br: &Br, caps: Option<&ID2D1StrokeStyle>, cx: f32, cy: f32, r: f32, frac: f32, esp: f32) {
+    let sweep = frac.clamp(0.0, 1.0) * 354.0;
+    if sweep <= 0.5 {
+        return;
+    }
+    let a0 = (-90.0f32 + 3.0).to_radians();
+    let a1 = a0 + sweep.to_radians();
+    let Ok(p) = ui::d2d().CreatePathGeometry() else { return };
+    let Ok(sk) = p.Open() else { return };
+    sk.BeginFigure(pt(cx + r * a0.cos(), cy + r * a0.sin()), D2D1_FIGURE_BEGIN_HOLLOW);
+    sk.AddArc(&D2D1_ARC_SEGMENT {
+        point: pt(cx + r * a1.cos(), cy + r * a1.sin()),
+        size: D2D_SIZE_F { width: r, height: r },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: if sweep > 180.0 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+    });
+    sk.EndFigure(D2D1_FIGURE_END_OPEN);
+    if sk.Close().is_ok() {
+        dc.DrawGeometry(&p, br, esp, caps);
+    }
+}
+/// pequeno (170 × 170 pt): anel de carga com laptop no centro e porcentagem grande embaixo
+unsafe fn paint_battery(dc: &Dc, br: &Br, caps: Option<&ID2D1StrokeStyle>, w_: f32, _h: f32, dark: bool) {
+    let (pct, carregando, economia) = ler_bateria();
+    let ink = if dark { WHITE } else { c(0.0, 0.0, 0.0, 0.88) };
+    let track = if dark { c(1.0, 1.0, 1.0, 0.16) } else { c(0.0, 0.0, 0.0, 0.12) };
+    let ring_col = cor_bateria(pct, carregando, economia, dark);
+    let (cx, cy, r, esp) = (56.0f32, 56.0f32, 34.0f32, 7.5f32);
+    br.SetColor(&track);
+    dc.DrawEllipse(&ell(pt(cx, cy), r, r), br, esp, None);
+    br.SetColor(&ring_col);
+    desenha_arco(dc, br, caps, cx, cy, r, pct as f32 / 100.0, esp);
+    // ícone de laptop minimalista no centro do anel
+    let tela = rr(rf(cx - 14.5, cy - 10.5, cx + 14.5, cy + 7.5), 3.0, 3.0);
+    br.SetColor(&c(0.37, 0.50, 0.96, 1.0));
+    dc.FillRoundedRectangle(&tela, br);
+    br.SetColor(&ink);
+    dc.DrawRoundedRectangle(&tela, br, 2.2, None);
+    dc.DrawLine(pt(cx - 19.5, cy + 10.5), pt(cx + 19.5, cy + 10.5), br, 2.4, caps);
+    // porcentagem grande embaixo (com o "%" menor e alinhado pela base)
+    let pct_s = format!("{pct}%");
+    let tf = ui::format(44.0, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if let Ok(lay) = ui::dw().CreateTextLayout(&w(&pct_s), &tf, (w_ - 28.0).max(1.0), 52.0) {
+        let _ = lay.SetFontSize(30.0, DWRITE_TEXT_RANGE { startPosition: (pct_s.len() - 1) as u32, length: 1 });
+        br.SetColor(&ink);
+        dc.DrawTextLayout(pt(18.0, 104.0), &lay, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+}
 /// o app que está tocando vem para a frente; sem nenhum, o Spotify ou, sem ele, o Música do WacOS
 fn abre_musica() {
     let m = &s().musica;
@@ -1820,6 +1903,7 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
         Kind::Clock => paint_clock(dc, &br, caps, w_, h, dark),
         Kind::Digital => paint_digital(dc, &br, w_, h, dark),
         Kind::Music => paint_music(dc, &br, w_, h, dark),
+        Kind::Battery => paint_battery(dc, &br, caps, w_, h, dark),
         Kind::Calendar => paint_calendar(dc, &br, w_, h, dark),
         Kind::Sun => paint_sun(dc, &br, caps, w_, h, dark),
         Kind::Moon => paint_moon(dc, &br, w_, h, dark),
@@ -1835,7 +1919,7 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
     }
     let mut tint = if dark {
         c(0.10, 0.10, 0.11, 0.38)
-    } else if matches!(kind, Kind::Clock | Kind::Digital | Kind::Music) {
+    } else if matches!(kind, Kind::Clock | Kind::Digital | Kind::Music | Kind::Battery) {
         c(0.96, 0.95, 1.0, 0.30)
     } else {
         c(1.0, 1.0, 1.0, 0.0)
@@ -2208,6 +2292,7 @@ fn default_cell(k: Kind) -> (i32, i32) {
         Kind::Notes => (5, 0),
         Kind::Reminders => (4, 1),
         Kind::Music => (0, 2),
+        Kind::Battery => (5, 1),
     }
 }
 fn move_win(i: usize, x: i32, y: i32) {
@@ -2415,6 +2500,9 @@ fn show(i: usize, on: bool) {
 }
 /// tamanho (issue #39): widget.<id>.tam = p, m ou g. O Nascer do Sol e a Lua não têm o grande.
 fn tem_tamanho(k: Kind, t: char) -> bool {
+    if k == Kind::Battery {
+        return t == 'p';
+    }
     !((k == Kind::Sun || k == Kind::Moon) && t == 'g')
 }
 fn tamanho_padrao(k: Kind) -> char {
@@ -2565,6 +2653,10 @@ fn click(i: usize) {
             }
             "outlookcal:".into()
         }
+        Kind::Battery => {
+            shell::open_settings("energia");
+            return;
+        }
         Kind::Notes | Kind::Reminders => {
             // os apps do WacOS; sem eles não há o que abrir
             let exe = if s().w[i].kind == Kind::Notes { comum::nomes::EXE_NOTES } else { comum::nomes::EXE_REMINDERS };
@@ -2582,10 +2674,11 @@ fn click(i: usize) {
 }
 /// Relógio Digital > Formato da Hora (widget.digital.formato); vazio: o da barra de menus
 const FORMATOS: [(&str, &str); 3] = [("Automático", ""), ("12 horas", "12"), ("24 horas", "24")];
+const ID_WIDGET: i32 = 1000;
 /// wd nulo: "Editar Widgets…" da mesa (só ligar/desligar e organizar)
 fn menu(wd: Option<usize>, p: POINT) {
     let st = s();
-    let mut items: Vec<ctxmenu::Item> = st.w.iter().enumerate().map(|(i, w)| ctxmenu::Item { label: tr(w.name), id: 10 + i as i32, checked: w.on, ..Default::default() }).collect();
+    let mut items: Vec<ctxmenu::Item> = st.w.iter().enumerate().map(|(i, w)| ctxmenu::Item { label: tr(w.name), id: ID_WIDGET + i as i32, checked: w.on, ..Default::default() }).collect();
     items.push(ctxmenu::Item::sep());
     let mut cidades_menu: Vec<String> = Vec::new();
     // Tempo e Nascer do Sol: o local é o "Meu Local" do app Tempo; daqui abre o Tempo já na busca
@@ -2667,8 +2760,8 @@ fn menu(wd: Option<usize>, p: POINT) {
                 position(i, true, true);
             }
         }
-    } else if id >= 10 && ((id - 10) as usize) < st.w.len() {
-        let i = (id - 10) as usize;
+    } else if id >= ID_WIDGET && ((id - ID_WIDGET) as usize) < st.w.len() {
+        let i = (id - ID_WIDGET) as usize;
         let on = !st.w[i].on;
         show(i, on);
         shell::set_setting(&format!("widget.{}.on", st.w[i].id), if on { "1" } else { "0" });
@@ -2927,6 +3020,12 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             }
             LRESULT(0)
         }
+        WM_WG_BATT => {
+            if let Some(i) = st.w.iter().position(|w| w.kind == Kind::Battery && w.on) {
+                paint(i);
+            }
+            LRESULT(0)
+        }
         WM_WG_MUSIC => {
             if ilha::tocando(&mut st.musica) {
                 if let Some(i) = st.w.iter().position(|w| w.kind == Kind::Music) {
@@ -3072,7 +3171,7 @@ pub fn settings_changed() {
 /// widget.<id>.on quando a pessoa nunca escolheu: os do Mac ligados; os novos (relógio digital, Lua, Notas,
 /// Lembretes, Tocando Agora) desligados
 fn padrao_on(k: Kind) -> &'static str {
-    if matches!(k, Kind::Digital | Kind::Moon | Kind::Notes | Kind::Reminders | Kind::Music) {
+    if matches!(k, Kind::Digital | Kind::Moon | Kind::Notes | Kind::Reminders | Kind::Music | Kind::Battery) {
         "0"
     } else {
         "1"
@@ -3090,6 +3189,7 @@ fn lista() -> Vec<Widget> {
         Widget::new(Kind::Notes, "notas", "Notas", SMALL, SMALL),
         Widget::new(Kind::Reminders, "lembretes", "Lembretes", SMALL, SMALL),
         Widget::new(Kind::Music, "musica", "Tocando Agora", MEDIUM, SMALL),
+        Widget::new(Kind::Battery, "bateria", "Bateria", SMALL, SMALL),
     ]
 }
 pub fn create(hi: HINSTANCE) -> bool {
@@ -3221,7 +3321,7 @@ pub fn foto(tela_w: f32, tela_h: f32, barra_h: f32, dock_h: f32, todos: bool) {
             // o vidro de trás (no Shell é o desfoque do DWM): um véu na tinta dele
             let est = ui::icon_style();
             let vidro = (est == "transparente" || est == "tingido") && !backdrop::current().reduce;
-            let veu = if st.dark || vidro { c(0.12, 0.12, 0.13, 0.55) } else if matches!(kind, Kind::Clock | Kind::Digital | Kind::Music) { c(0.96, 0.95, 1.0, 0.55) } else { c(1.0, 1.0, 1.0, 0.0) };
+            let veu = if st.dark || vidro { c(0.12, 0.12, 0.13, 0.55) } else if matches!(kind, Kind::Clock | Kind::Digital | Kind::Music | Kind::Battery) { c(0.96, 0.95, 1.0, 0.55) } else { c(1.0, 1.0, 1.0, 0.0) };
             if let Ok(br) = dc.CreateSolidColorBrush(&veu, None) {
                 dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, ww_, hh_), widget_radius(), widget_radius()), &br);
             }
@@ -3260,6 +3360,19 @@ mod testes {
         assert_eq!(t(Kind::Music, 'm', 340.0, 200.0), 'm');
         assert_eq!(t(Kind::Music, 'g', 150.0, 150.0), 'p');
         assert_eq!(t(Kind::Sun, 'm', 400.0, 400.0), 'm'); // o Nascer do Sol não tem o grande
+        assert!(tem_tamanho(Kind::Battery, 'p'));
+        assert!(!tem_tamanho(Kind::Battery, 'm'));
+        assert!(!tem_tamanho(Kind::Battery, 'g'));
+        assert!(ID_WIDGET > ID_CIDADE + 100);
+        assert!(!(20..=22).any(|id| (ID_WIDGET..(ID_WIDGET + lista().len() as i32)).contains(&id)));
+        let saver = cor_bateria(80, false, true, true);
+        assert!(saver.r > 0.9 && saver.g > 0.8 && saver.b < 0.1);
+        let low = cor_bateria(29, false, false, true);
+        assert!(low.r > 0.9 && low.g < 0.35);
+        let norm = cor_bateria(30, false, false, true);
+        assert!(norm.r == WHITE.r && norm.g == WHITE.g && norm.b == WHITE.b);
+        let chg = cor_bateria(50, true, false, true);
+        assert!(chg.g > 0.7 && chg.r < 0.3);
         // médio na coluna 1 da direita, linha 3: o canto oposto fica parado
         let c_ = |esq, topo| Canto { esq, topo, tam: 'm', w: 361.0, h: 170.0, rc: 1, row: 3 };
         assert_eq!(casa_do_canto(&c_(false, false), 'p'), (2, 3));
