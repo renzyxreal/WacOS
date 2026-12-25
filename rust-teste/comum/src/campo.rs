@@ -4,7 +4,9 @@
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{CreateCaret, SetCaretPos};
 
 use crate::{clipboard_get_text, clipboard_set_text, pt, rf, RectF};
 
@@ -16,6 +18,26 @@ pub struct TextField {
     pub scroll_x: f32,
     pub last_rect: RectF,
     pub last_offset: f32,
+    /// o cursor no último desenho, na mesma unidade do retângulo passado ao `draw`
+    pub last_caret: RectF,
+}
+/// issue #277: onde o teclado chinês/japonês mostra a composição e a lista de candidatos (pixels da área cliente de
+/// `h`): o cursor do campo, de `top` a `bottom`. Sem isto a lista aparecia longe do campo (no canto da janela, que no
+/// Launchpad é a tela inteira). O IMM32 recebe o ponto e o retângulo a evitar; os teclados TSF (Microsoft Pinyin,
+/// WeType) seguem o cursor do sistema, criado aqui invisível só para isso
+pub fn posiciona_ime(h: HWND, x: i32, top: i32, bottom: i32) {
+    unsafe {
+        let c = ImmGetContext(h);
+        if !c.is_invalid() {
+            let cf = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: POINT { x, y: top }, rcArea: RECT::default() };
+            let _ = ImmSetCompositionWindow(c, &cf);
+            let cand = CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: POINT { x, y: bottom }, rcArea: RECT { left: x, top, right: x + 1, bottom } };
+            let _ = ImmSetCandidateWindow(c, &cand);
+            let _ = ImmReleaseContext(h, c);
+        }
+        let _ = CreateCaret(h, None, 1, (bottom - top).max(1));
+        let _ = SetCaretPos(x, top);
+    }
 }
 fn is_word(c: u16) -> bool {
     char::from_u32(c as u32).map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false)
@@ -187,6 +209,8 @@ impl TextField {
                 self.last_offset = 2.0 - self.scroll_x;
             }
             self.last_rect = rc;
+            let x = rc.left + self.last_offset + cx;
+            self.last_caret = rf(x, rc.top + hm.top, x, rc.top + hm.top + hm.height);
             rt.PushAxisAlignedClip(&rc, D2D1_ANTIALIAS_MODE_ALIASED);
             if self.caret != self.anchor {
                 let (a, len) = (self.sel_min() as u32, (self.sel_max() - self.sel_min()) as u32);
@@ -201,11 +225,15 @@ impl TextField {
             }
             rt.DrawTextLayout(pt(rc.left + self.last_offset, rc.top), &tl, text_b, D2D1_DRAW_TEXT_OPTIONS_NONE);
             if show_caret {
-                let x = rc.left + self.last_offset + cx;
                 rt.FillRectangle(&rf(x, rc.top + hm.top + 1.0, x + 1.2, rc.top + hm.top + hm.height - 1.0), caret_b);
             }
             rt.PopAxisAlignedClip();
         }
+    }
+    /// põe a janela do teclado chinês/japonês no cursor deste campo (`escala`: pixels por unidade do `draw`)
+    pub fn posiciona_ime(&self, h: HWND, escala: f32) {
+        let c = self.last_caret;
+        posiciona_ime(h, (c.left * escala).round() as i32, (c.top * escala).round() as i32, (c.bottom * escala).round() as i32);
     }
     pub fn click(&mut self, dw: &IDWriteFactory, tf: &IDWriteTextFormat, p: crate::Ponto, shift: bool) {
         let h = self.last_rect.bottom - self.last_rect.top;
@@ -238,6 +266,56 @@ impl TextField {
             }
             self.anchor = s as i32;
             self.caret = e as i32;
+        }
+    }
+}
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::Graphics::Direct2D::Common::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    /// issue #1358: a janela do IME fica no cursor do campo, também em telas com escala
+    #[test]
+    fn ime_window_follows_the_caret_of_the_drawn_field() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            assert!(crate::app2d::init());
+            let dw = crate::app2d::dw();
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            let bmp = wic.CreateBitmap(300, 60, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).unwrap();
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                ..Default::default()
+            };
+            let rt = crate::app2d::d2d().CreateWicBitmapRenderTarget(&bmp, &props).unwrap();
+            let b: ID2D1Brush = windows::core::Interface::cast(&rt.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None).unwrap()).unwrap();
+            let tf = dw.CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0, w!("en-us")).unwrap();
+            let rc = rf(40.0, 20.0, 240.0, 40.0);
+            let desenha = |f: &mut TextField| {
+                rt.BeginDraw();
+                f.draw(&rt, dw, &tf, rc, &b, &b, &b, true, false);
+                rt.EndDraw(None, None).unwrap();
+            };
+            let mut f = TextField::default();
+            desenha(&mut f);
+            let vazio = f.last_caret;
+            assert!(vazio.left >= rc.left && vazio.left < rc.left + 6.0);
+            assert!(vazio.top >= rc.top && vazio.bottom > vazio.top);
+            f.set_text("relatorio", false);
+            desenha(&mut f);
+            assert!(f.last_caret.left > vazio.left + 20.0);
+
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 600, 120, None, None, None, None).unwrap();
+            f.posiciona_ime(h, 1.5);
+            let mut p = POINT::default();
+            GetCaretPos(&mut p).unwrap();
+            assert_eq!((p.x, p.y), ((f.last_caret.left * 1.5).round() as i32, (f.last_caret.top * 1.5).round() as i32));
+            let _ = DestroyWindow(h);
         }
     }
 }

@@ -941,6 +941,23 @@ fn scroll_by(dy: f32, animate: bool) {
     set_timer(T_SCROLLBAR, 50);
     invalidate();
 }
+/// o campo de texto que recebe a digitação agora, na mesma ordem do WM_CHAR
+fn campo_com_foco() -> Option<&'static comum::campo::TextField> {
+    let st = s();
+    if st.power_mode != power::OverlayMode::None {
+        Some(&st.power_field)
+    } else if st.go_open {
+        Some(&st.go)
+    } else if st.rename_idx >= 0 {
+        Some(&st.rename)
+    } else if st.pick_name_focus {
+        Some(&st.pick_name)
+    } else if st.search_focus {
+        Some(&st.search)
+    } else {
+        None
+    }
+}
 fn cursor_dip() -> Ponto {
     let mut c = POINT::default();
     unsafe {
@@ -1702,6 +1719,13 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         WM_KEYUP | WM_SYSKEYUP => {
             if w.0 == 0x12 {
                 rodape::alt_path_up();
+            }
+        }
+        // issue #1358: a composição e os candidatos do teclado chinês/japonês ficam no cursor do campo, e não no canto da
+        // tela. O resto segue o caminho do Windows (o texto pronto chega como WM_CHAR)
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+            if let Some(f) = campo_com_foco() {
+                f.posiciona_ime(h, s().scale);
             }
         }
         WM_CHAR => {
