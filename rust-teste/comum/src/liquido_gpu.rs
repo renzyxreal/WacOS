@@ -1172,8 +1172,9 @@ unsafe fn desenhar_sem_d3d_cru(rt: &ID2D1RenderTarget, v: &Vidro, fundo: &mut dy
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: ox - x0, M32: oy - y0 });
-            fundo(&dc);
-            let ok = desenhar(&dc, v, Fundo::Alvo, 0);
+            // desenha o fundo apenas na textura interna (Fundo::Desenhar) para que o palco fique transparente
+            // fora do vidro e da sombra — evita vazar um retângulo opaco de margem por cima do alvo
+            let ok = desenhar(&dc, v, Fundo::Desenhar(fundo), 0);
             let fim = dc.EndDraw(None, None);
             dc.SetTarget(None);
             fim?;
