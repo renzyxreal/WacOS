@@ -123,19 +123,62 @@ fn our_canonical(path: &str) -> String {
         path.into()
     }
 }
+/// pid -> (quando o processo nasceu, caminho do .exe)
+type Caminhos = Mutex<HashMap<u32, (u64, String)>>;
+static CAMINHOS: std::sync::LazyLock<Caminhos> = std::sync::LazyLock::new(Default::default);
+/// O caminho já lido deste processo, ou `le`. O Windows reaproveita os pids: vale só com a mesma hora de criação (0 = não
+/// deu para saber). `le` roda sem a trava, porque pode demorar.
+fn caminho_guardado(cache: &Caminhos, pid: u32, nasc: u64, le: impl FnOnce() -> String) -> String {
+    if let Some((_, c)) = cache.lock().unwrap().get(&pid).filter(|g| nasc != 0 && g.0 == nasc) {
+        return c.clone();
+    }
+    let c = le();
+    if nasc != 0 && !c.is_empty() {
+        let mut g = cache.lock().unwrap();
+        if g.len() >= 1024 {
+            g.clear();
+        }
+        g.insert(pid, (nasc, c.clone()));
+    }
+    c
+}
+/// O modo jogo pergunta isto a cada 2 s, na thread da interface, sobre a janela da frente. O QueryFullProcessImageNameW às
+/// vezes espera segundos (até 7 s no shell.log), então cada processo é perguntado uma vez só.
 fn exe_of_process(pid: u32) -> String {
     let mut out = String::new();
     unsafe {
         if let Ok(hp) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            let mut buf = [0u16; 520];
-            let mut n = buf.len() as u32;
-            if QueryFullProcessImageNameW(hp, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
-                out = String::from_utf16_lossy(&buf[..n as usize]);
-            }
+            let mut t = [FILETIME::default(); 4];
+            let [criado, saiu, nucleo, usuario] = &mut t;
+            let nasc = if GetProcessTimes(hp, criado, saiu, nucleo, usuario).is_ok() { (t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64 } else { 0 };
+            out = caminho_guardado(&CAMINHOS, pid, nasc, || {
+                let mut buf = [0u16; 520];
+                let mut n = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(hp, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+                if ok { String::from_utf16_lossy(&buf[..n as usize]) } else { String::new() }
+            });
             let _ = CloseHandle(hp);
         }
     }
     our_canonical(&out)
+}
+#[cfg(test)]
+#[test]
+fn process_path_is_read_once_and_not_reused_for_another_process() {
+    let cache = Caminhos::default();
+    let le = |c: &str| { let c = c.to_string(); move || c };
+    assert_eq!(caminho_guardado(&cache, 7, 100, le("a.exe")), "a.exe");
+    assert_eq!(caminho_guardado(&cache, 7, 100, || panic!("lido de novo")), "a.exe");
+    assert_eq!(caminho_guardado(&cache, 7, 200, le("b.exe")), "b.exe"); // o mesmo pid, outro processo
+    assert_eq!(caminho_guardado(&cache, 8, 0, le("c.exe")), "c.exe"); // sem a hora de criação não guarda
+    assert_eq!(caminho_guardado(&cache, 8, 0, le("d.exe")), "d.exe");
+    assert_eq!(caminho_guardado(&cache, 9, 300, le("")), ""); // a falha não fica guardada
+    assert_eq!(caminho_guardado(&cache, 9, 300, le("e.exe")), "e.exe");
+
+    let eu = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
+    for _ in 0..2 {
+        assert_eq!(exe_of_process(std::process::id()).to_lowercase(), eu);
+    }
 }
 /// o .exe de um processo (caminho completo)
 pub fn exe_of_pid(pid: u32) -> String {

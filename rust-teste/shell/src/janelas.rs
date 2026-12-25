@@ -101,20 +101,33 @@ pub fn fora_de_tudo(h: HWND) -> bool {
         if pid == 0 {
             return false;
         }
-        // sem crate::apps: este arquivo também entra no WacOSTitleBars
-        use comum::windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
-        let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let mut buf = [0u16; 260];
+        nome_do_exe(pid).is_some_and(|nome| FORA_DE_TUDO.contains(&nome.as_str()))
+    }
+}
+/// O nome do .exe de um processo, em minúsculas e sem a pasta (sem crate::apps: este arquivo também entra no
+/// WacOSTitleBars). PROCESS_NAME_NATIVE lê o caminho que o kernel já guarda; o PROCESS_NAME_WIN32 ainda procura a letra da
+/// unidade, e no login essa chamada, feita aqui para cada janela na thread da interface, a deixou parada por 5 s.
+fn nome_do_exe(pid: u32) -> Option<String> {
+    unsafe {
+        let ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
         let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_NATIVE, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(ph);
         if !ok {
-            return false;
+            return None;
         }
         let exe = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
-        let nome = exe.rsplit('\\').next().unwrap_or("");
-        FORA_DE_TUDO.contains(&nome)
+        exe.rsplit('\\').next().map(str::to_string)
     }
+}
+#[cfg(test)]
+#[test]
+fn nome_do_exe_e_o_mesmo_do_caminho_completo() {
+    let exe = std::env::current_exe().unwrap();
+    let nome = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert_eq!(nome_do_exe(std::process::id()), Some(nome));
+    assert_eq!(nome_do_exe(0), None);
 }
 const EXCLUDED_EXE: &[&str] = &[
     // apps Qt e de jogo cuja janela a DLL quebra (PRs #224 e #225, 28/11/2026): Premiere Pro (issue #219: atalhos e o
