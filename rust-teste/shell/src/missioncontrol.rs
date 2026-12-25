@@ -2649,7 +2649,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_ACTIVATE => {
             let in_ws_grace = st.ws_switch_grace.is_some_and(|at| at.elapsed().as_millis() < 300);
-            if (w_.0 & 0xFFFF) as u32 == WA_INACTIVE && st.open && !st.closing && !st.scrub_active && !in_ws_grace {
+            if (w_.0 & 0xFFFF) as u32 == WA_INACTIVE && st.open && !st.closing && !st.scrub_active && !in_ws_grace
+                && !crate::principal::is_windows_task_view(HWND(l.0 as *mut _))
+            {
                 close(HWND::default());
             }
             LRESULT(0)
@@ -3130,8 +3132,13 @@ pub fn is_blocking_reveal() -> bool {
     MC_BLOCKING_REVEAL.load(std::sync::atomic::Ordering::Acquire)
 }
 pub fn toggle_front_app() {
-    if let Some((id, name, mon)) = pick_expose_app(ui::cursor_monitor_rect()) {
-        toggle_app_on_monitor(&id, &name, mon);
+    let mon = ui::cursor_monitor_rect();
+    if is_app_expose_open() && s().mon == mon {
+        close(HWND::default());
+        return;
+    }
+    if let Some((id, name, target_mon)) = pick_expose_app(mon) {
+        toggle_app_on_monitor(&id, &name, target_mon);
     }
 }
 pub fn scrub_begin(app_expose: bool) {
@@ -3261,6 +3268,24 @@ static MC_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(M
 static MC_BLOCKING_REVEAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn toggle() {
     toggle_on_monitor(ui::cursor_monitor_rect());
+}
+pub fn open_overview() {
+    // O mesmo gesto pode chegar pelo touchpad e pela Visão de Tarefas do Windows.
+    if MC_MODE.load(std::sync::atomic::Ordering::Acquire) == MC_OVERVIEW {
+        let wnd = s().wnd;
+        unsafe {
+            if GetForegroundWindow() != wnd {
+                let _ = SetForegroundWindow(wnd);
+                let _ = SetFocus(wnd);
+            }
+        }
+        return;
+    }
+    if is_app_expose_open() {
+        close(HWND::default());
+        finish();
+    }
+    toggle();
 }
 fn toggle_on_monitor(mon: RECT) {
     if crate::liquid::system1() {

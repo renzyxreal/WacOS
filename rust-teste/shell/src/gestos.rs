@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Gdi::IntersectRect;
+use comum::windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, IServiceProvider, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED};
 use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use comum::windows::Win32::System::Registry::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
@@ -700,47 +701,78 @@ fn grava_ptp_val(valor: PCWSTR, v: Option<u32>) -> bool {
         r == ERROR_SUCCESS || (v.is_none() && matches!(r, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND))
     }
 }
+#[windows_core::interface("4214F6FA-EB36-4E2F-9CA2-23FDC1832DF7")]
+unsafe trait IImmersiveSettingsCache: IUnknown {
+    fn OnSettingChanged(&self, setting: i32) -> HRESULT;
+}
+
+// O Explorer pode continuar executando o gesto antigo depois da escrita no registro.
+fn atualiza_cache_tres_dedos() {
+    const IMMERSIVE_SHELL: GUID = GUID::from_u128(0xC2F03A33_21F5_47FA_B4BB_156362A2F239);
+    const SETTINGS_CACHE: GUID = GUID::from_u128(0x53660488_8855_460B_A9AB_5CFC6B5012CA);
+    const THREE_FINGER_SLIDE_ENABLED: i32 = 0x11;
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let result = if initialized.is_ok() || initialized == RPC_E_CHANGED_MODE {
+        let update = (|| -> Result<()> {
+            unsafe {
+                let provider: IServiceProvider = CoCreateInstance(&IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER)?;
+                let cache: IImmersiveSettingsCache = provider.QueryService(&SETTINGS_CACHE)?;
+                cache.OnSettingChanged(THREE_FINGER_SLIDE_ENABLED).ok()
+            }
+        })();
+        if initialized.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+        update
+    } else {
+        initialized.ok()
+    };
+    match result {
+        Ok(()) => log!("gestos: cache de três dedos do Windows atualizado"),
+        Err(e) => log!("gestos: não foi possível atualizar o cache de três dedos do Windows: {e}"),
+    }
+}
+
 fn arquivo_antes() -> std::path::PathBuf {
     comum::data_path("gesto-tres-dedos-antes.txt")
 }
 fn arquivo_antes_4() -> std::path::PathBuf {
     comum::data_path("gesto-quatro-dedos-antes.txt")
 }
-fn desliga_ptp(valor: PCWSTR, f: std::path::PathBuf, label: &str) {
-    let Ok(current) = le_ptp_val(valor) else { return };
+fn desliga_ptp(valor: PCWSTR, f: std::path::PathBuf, label: &str) -> bool {
+    let Ok(current) = le_ptp_val(valor) else { return false };
     if !f.exists() {
         let antes = current.map(|v| v.to_string()).unwrap_or_else(|| "ausente".into());
         if std::fs::write(&f, &antes).is_err() {
             log!("gestos: não deu para guardar {label}; o gesto do Windows fica como está");
-            return;
+            return false;
         }
         log!("gestos: {label} do Windows guardado ({antes})");
     }
-    if current != Some(0) {
-        grava_ptp_val(valor, Some(0));
-    }
+    current == Some(0) || grava_ptp_val(valor, Some(0))
 }
-fn devolve_ptp(valor: PCWSTR, f: std::path::PathBuf, label: &str) {
-    let Ok(antes) = std::fs::read_to_string(&f) else { return };
+fn devolve_ptp(valor: PCWSTR, f: std::path::PathBuf, label: &str) -> bool {
+    let Ok(antes) = std::fs::read_to_string(&f) else { return false };
     let antes = antes.trim();
     let original = match antes {
         "ausente" => None,
         value => match value.parse() {
             Ok(n) => Some(n),
-            Err(_) => return,
+            Err(_) => return false,
         },
     };
     if !grava_ptp_val(valor, original) {
-        return; // preserve the original for retry on shutdown or next launch
+        return false; // preserve the original for retry on shutdown or next launch
     }
     let _ = std::fs::remove_file(&f);
     log!("gestos: {label} do Windows devolvido ({antes})");
+    true
 }
-fn desliga_gesto_do_windows() {
-    desliga_ptp(VALOR_PTP, arquivo_antes(), "gesto de três dedos");
+fn desliga_gesto_do_windows() -> bool {
+    desliga_ptp(VALOR_PTP, arquivo_antes(), "gesto de três dedos")
 }
-fn devolve_gesto_do_windows() {
-    devolve_ptp(VALOR_PTP, arquivo_antes(), "gesto de três dedos");
+fn devolve_gesto_do_windows() -> bool {
+    devolve_ptp(VALOR_PTP, arquivo_antes(), "gesto de três dedos")
 }
 fn desliga_gesto_4_do_windows() {
     desliga_ptp(VALOR_PTP4, arquivo_antes_4(), "gesto de quatro dedos");
@@ -772,8 +804,12 @@ fn update_native_gestures(request: Option<(bool, bool)>, registered: Option<bool
         state.registered = ok;
     }
     let (three, four) = state.suppress();
-    if three { desliga_gesto_do_windows(); } else { devolve_gesto_do_windows(); }
+    let refresh_three = if three { desliga_gesto_do_windows() } else { devolve_gesto_do_windows() };
     if four { desliga_gesto_4_do_windows(); } else { devolve_gesto_4_do_windows(); }
+    drop(state);
+    if refresh_three {
+        atualiza_cache_tres_dedos();
+    }
 }
 
 #[test]
@@ -1579,7 +1615,7 @@ fn troca(dir: i32) {
 fn vertical(cima: bool) {
     if cima {
         log!("gestos: três dedos para cima -> Mission Control");
-        missioncontrol::toggle();
+        missioncontrol::open_overview();
         return;
     }
     log!("gestos: três dedos para baixo -> Exposé do app");
