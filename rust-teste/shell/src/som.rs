@@ -1248,7 +1248,7 @@ fn paint_menu() {
     // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
     // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
     // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
-    let mo = anim::panel_in(anim::now() - st.open_at);
+    let mo = anim::painel_barra(anim::now() - st.open_at);
     let Some(dc) = ui::gpu_begin(&mut st.m.s, wpx, hpx, k) else { return };
     unsafe { paint_menu_on(&dc, mo.fade) };
     ui::gpu_end(&mut st.m.s);
@@ -1355,7 +1355,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             ui::frame_ack(h, WM_SOM_FRAME);
             let moving = step_knob();
             paint_menu();
-            if !moving && anim::panel_in(anim::now() - st.open_at).done {
+            if !moving && anim::painel_barra(anim::now() - st.open_at).done {
                 ui::frame_clock(h, WM_SOM_FRAME, false);
             }
             LRESULT(0)
