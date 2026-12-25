@@ -276,6 +276,11 @@ fn update_keyboard_remap() {
         REMAP_BLOCKED.store(bloqueado, Ordering::Relaxed);
     }
 }
+/// issue #1356: com a janela do jogo na frente, Alt+Espaço e Ctrl+Espaço são dele. Só a janela da frente conta (com o jogo
+/// aberto em outro monitor os atalhos continuam), e uma tecla que já engolimos continua nossa até soltar
+fn espaco_do_jogo(ja_engolida: bool, jogo_na_frente: impl Fn() -> bool) -> bool {
+    !ja_engolida && jogo_na_frente()
+}
 /// true = a tecla foi trocada aqui (o gancho engole a original)
 fn remap_mac_keyboard(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     if (k.flags.0 & LLKHF_INJECTED.0) != 0 || k.dwExtraInfo == KEY_MARK {
@@ -297,7 +302,7 @@ fn remap_mac_keyboard(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         let (sa, sc) = (SWAPPED_ALT.load(Ordering::Relaxed), SWAPPED_CTRL.load(Ordering::Relaxed));
         let physical_ctrl = sc || (held_ctrl && !sa);
         let physical_alt = sa || (held_alt && !sc);
-        if physical_ctrl == physical_alt {
+        if physical_ctrl == physical_alt || espaco_do_jogo(false, jogo::na_frente) {
             return false;
         }
         REMAP_SPACE_HELD.store(true, Ordering::Relaxed);
@@ -513,7 +518,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let (ctrl, shift) = (down_now(VK_CONTROL), down_now(VK_SHIFT));
             let win = down_now(VK_LWIN) || down_now(VK_RWIN);
             let combina = !shift && !win && if sa == 1 { alt && !ctrl } else { ctrl && !alt };
-            if down && combina {
+            if down && combina && !espaco_do_jogo(st.spot_segura, jogo::na_frente) {
                 if !st.spot_segura {
                     if alt {
                         inject(0xE8, false); // a tecla muda: o Alt solto não vira um "Alt sozinho"
@@ -3931,6 +3936,14 @@ mod tests {
         assert!(!super::vigia_teclado(&a(&["--mesa-vigia", "1234"])));
         // argumentos ruins: o modo é reconhecido e sai na hora, sem virar um Shell
         assert!(super::vigia_teclado(&a(&["--teclado-vigia", "x"])));
+    }
+
+    #[test]
+    fn space_shortcuts_belong_to_the_game_in_front() {
+        use super::espaco_do_jogo;
+        assert!(espaco_do_jogo(false, || true));
+        assert!(!espaco_do_jogo(false, || false)); // jogo aberto, mas outro programa na frente
+        assert!(!espaco_do_jogo(true, || true)); // o descer foi engolido: a repetição e o soltar também
     }
 
     #[test]
