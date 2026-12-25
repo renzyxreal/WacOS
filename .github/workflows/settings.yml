@@ -1,0 +1,17 @@
+name: settings
+on: [push, workflow_dispatch]
+jobs:
+  settings:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-teste
+      - run: cargo build --release -p wacos-ajustes
+        working-directory: rust-teste
+      - uses: actions/upload-artifact@v4
+        with:
+          name: settings-exe
+          path: "rust-teste/**/release/WacOSSettings.exe"
+          if-no-files-found: error
