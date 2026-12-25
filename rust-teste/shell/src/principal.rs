@@ -1187,6 +1187,22 @@ unsafe fn conserta_nvidia(top: HWND) {
     }
     let _ = EnumChildWindows(top, Some(filho), LPARAM(0));
 }
+pub(crate) fn is_windows_task_view(h: HWND) -> bool {
+    // O Alt+Tab do Windows usa a mesma classe de janela.
+    if h.0.is_null() || ALT_TAB_WIN.load(Ordering::Relaxed)
+        || visao_pedida(VISAO_DO_WINDOWS_AT.load(Ordering::Relaxed), unsafe { GetTickCount() })
+        || shell::class_name(h) != "XamlExplorerHostIslandWindow" {
+        return false;
+    }
+    unsafe {
+        let mut wr = RECT::default();
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetWindowRect(h, &mut wr).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+            && wr.right - wr.left >= (mi.rcMonitor.right - mi.rcMonitor.left) - 20
+            && wr.bottom - wr.top >= (mi.rcMonitor.bottom - mi.rcMonitor.top) - 20
+    }
+}
 unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj != 0 || h.0.is_null() {
         return;
@@ -1211,29 +1227,17 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     }
     // Visão de Tarefas do Windows (Win+Tab / gesto de 3 dedos para cima): XamlExplorerHostIslandWindow em tela inteira.
     // Fecha ela imediatamente e abre o Mission Control do WacOS (evita sobreposição e engasgo do fundo)
-    // O Alt+Tab do Windows usa a mesma janela: com ele em uso (voltando para um jogo) não é a Visão de Tarefas
-    if shell::class_name(h) == "XamlExplorerHostIslandWindow" && !crate::jogo::na_frente() && !ALT_TAB_WIN.load(Ordering::Relaxed) && !visao_pedida(VISAO_DO_WINDOWS_AT.load(Ordering::Relaxed), GetTickCount()) {
-        let mut wr = RECT::default();
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetWindowRect(h, &mut wr).is_ok()
-            && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
-            && wr.right - wr.left >= (mi.rcMonitor.right - mi.rcMonitor.left) - 20
-            && wr.bottom - wr.top >= (mi.rcMonitor.bottom - mi.rcMonitor.top) - 20
-        {
-            static TASKVIEW_AT: AtomicU32 = AtomicU32::new(0);
-            let agora = GetTickCount();
-            if agora.wrapping_sub(TASKVIEW_AT.load(Ordering::Relaxed)) > 700 {
-                TASKVIEW_AT.store(agora, Ordering::Relaxed);
-                log_fora("teclado: Visão de Tarefas do Windows substituída pelo Mission Control".into());
-                inject(VK_ESCAPE.0 as u32, false);
-                inject(VK_ESCAPE.0 as u32, true);
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(45));
-                    post(WM_APP_MISSION, 0, 0);
-                });
-            }
-            return;
+    if !crate::jogo::na_frente() && is_windows_task_view(h) {
+        if GetForegroundWindow() == h {
+            log_fora("teclado: Visão de Tarefas do Windows substituída pelo Mission Control".into());
+            inject(VK_ESCAPE.0 as u32, false);
+            inject(VK_ESCAPE.0 as u32, true);
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(45));
+                post(WM_APP_MISSION, 1, 0);
+            });
         }
+        return;
     }
     if GetTickCount().wrapping_sub(ULTIMO_WIN.load(Ordering::Relaxed)) > 1500 {
         return;
@@ -3383,7 +3387,11 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 launchpad::toggle();
             }
             shell::libera_frente();
-            missioncontrol::toggle();
+            if w_.0 == 1 {
+                missioncontrol::open_overview();
+            } else {
+                missioncontrol::toggle();
+            }
             return LRESULT(0);
         }
         WM_APP_EXPOSE => {
