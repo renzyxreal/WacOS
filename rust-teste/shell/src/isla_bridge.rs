@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ const IPC_ADDR: ([u8; 4], u16) = ([127, 0, 0, 1], 47821);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const REGISTER_COOLDOWN: Duration = Duration::from_secs(15);
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 
 static ISLA_ALIVE: AtomicBool = AtomicBool::new(false);
 static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
@@ -50,9 +51,14 @@ struct WorkerState {
     last_register: Option<Instant>,
 }
 
-/// Liga a ponte com o iSla (`ilha_isla_ponte=1`, desligada por padrão).
+/// Retorna `true` quando o usuário escolheu o estilo `iSla` diretamente em `ilha_estilo`.
+pub fn style_is_isla() -> bool {
+    shell::setting("ilha_estilo", "notch") == "isla"
+}
+
+/// Liga a ponte com o iSla (`ilha_estilo=isla` ou `ilha_isla_ponte=1`, desligada por padrão).
 pub fn enabled() -> bool {
-    shell::setting("ilha_isla_ponte", "0") == "1"
+    style_is_isla() || shell::setting("ilha_isla_ponte", "0") == "1"
 }
 
 /// Cede o topo quando o iSla estiver ativo (`ilha_isla_ceder=1`, desligado por padrão).
@@ -60,9 +66,15 @@ pub fn yield_notch() -> bool {
     enabled() && shell::setting("ilha_isla_ceder", "0") == "1"
 }
 
-/// Retorna `true` quando o usuário pediu para ceder o topo e o iSla respondeu ao último ping/envio.
+/// Retorna `true` quando o estilo é `iSla` ou quando o usuário pediu para ceder o topo e o iSla respondeu.
 pub fn should_yield_notch() -> bool {
-    yield_notch() && ISLA_ALIVE.load(Ordering::Relaxed)
+    style_is_isla() || (yield_notch() && ISLA_ALIVE.load(Ordering::Relaxed))
+}
+
+fn set_alive(alive: bool) {
+    if ISLA_ALIVE.swap(alive, Ordering::Relaxed) != alive {
+        crate::ilha::isla_mudou();
+    }
 }
 
 /// Verifica em segundo plano se o iSla está ativo e registra o WacOS caso ainda não tenha token.
@@ -70,7 +82,7 @@ pub fn probe() {
     if enabled() {
         send_cmd(Cmd::Probe);
     } else {
-        ISLA_ALIVE.store(false, Ordering::Relaxed);
+        set_alive(false);
     }
 }
 
@@ -153,7 +165,26 @@ fn send_cmd(cmd: Cmd) {
                 activities: HashMap::new(),
                 last_register: None,
             };
-            while let Ok(cmd) = rx.recv() {
+            loop {
+                let cmd = if enabled() {
+                    match rx.recv_timeout(PROBE_INTERVAL) {
+                        Ok(cmd) => cmd,
+                        Err(RecvTimeoutError::Timeout) => {
+                            if enabled() {
+                                Cmd::Probe
+                            } else {
+                                set_alive(false);
+                                continue;
+                            }
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => break,
+                    }
+                };
                 handle_cmd(cmd, &mut st);
             }
         });
@@ -166,14 +197,14 @@ fn handle_cmd(cmd: Cmd, st: &mut WorkerState) {
     match cmd {
         Cmd::Probe => {
             if let Some(resp) = post_ipc(r#"{"op":"ping"}"#) {
-                ISLA_ALIVE.store(true, Ordering::Relaxed);
+                set_alive(true);
                 if st.token.is_empty() {
                     ensure_registered(st);
                 } else {
                     let _ = resp;
                 }
             } else {
-                ISLA_ALIVE.store(false, Ordering::Relaxed);
+                set_alive(false);
             }
         }
         Cmd::Push(p) => {
@@ -182,15 +213,28 @@ fn handle_cmd(cmd: Cmd, st: &mut WorkerState) {
             }
             let body = build_push_json(&st.token, st.activities.get(&p.key).map(String::as_str), &p);
             let Some(resp) = post_ipc(&body) else {
-                ISLA_ALIVE.store(false, Ordering::Relaxed);
+                set_alive(false);
                 return;
             };
-            ISLA_ALIVE.store(true, Ordering::Relaxed);
+            set_alive(true);
             if let Some(id) = json_str_field(&resp, "activity_id") {
                 st.activities.insert(p.key, id);
             } else if resp.contains(r#""status":"error""#) && resp.contains("unauthorized") {
                 st.token.clear();
+                st.activities.clear();
+                st.last_register = None;
                 shell::set_setting("ilha_isla_token", "");
+                if ensure_registered(st) {
+                    let retry_body = build_push_json(&st.token, None, &p);
+                    if let Some(retry_resp) = post_ipc(&retry_body) {
+                        ISLA_ALIVE.store(true, Ordering::Relaxed);
+                        if let Some(id) = json_str_field(&retry_resp, "activity_id") {
+                            st.activities.insert(p.key, id);
+                        }
+                    } else {
+                        ISLA_ALIVE.store(false, Ordering::Relaxed);
+                    }
+                }
             }
         }
         Cmd::Dismiss(key) => {
@@ -204,9 +248,9 @@ fn handle_cmd(cmd: Cmd, st: &mut WorkerState) {
                 json_esc(&act_id)
             );
             if post_ipc(&body).is_some() {
-                ISLA_ALIVE.store(true, Ordering::Relaxed);
+                set_alive(true);
             } else {
-                ISLA_ALIVE.store(false, Ordering::Relaxed);
+                set_alive(false);
             }
         }
     }
@@ -224,10 +268,10 @@ fn ensure_registered(st: &mut WorkerState) -> bool {
     st.last_register = Some(Instant::now());
     let req = r#"{"op":"register","app_id":"com.wacos.shell","display_name":"WacOS","description":"Forwards WacOS timers, downloads, assistant status, and alerts to iSla Notch"}"#;
     let Some(resp) = post_ipc(req) else {
-        ISLA_ALIVE.store(false, Ordering::Relaxed);
+        set_alive(false);
         return false;
     };
-    ISLA_ALIVE.store(true, Ordering::Relaxed);
+    set_alive(true);
     if let Some(tok) = json_str_field(&resp, "token") {
         st.token = tok.clone();
         shell::set_setting("ilha_isla_token", &tok);

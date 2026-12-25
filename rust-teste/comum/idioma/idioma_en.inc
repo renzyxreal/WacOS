@@ -1254,6 +1254,7 @@
 { L"Envia timers, downloads e notificações da ilha para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Desligado por padrão.", L"Sends timers, downloads, and island notifications to iSla over local IPC (127.0.0.1:47821, MIT open protocol). Off by default." },
 { L"Ceder o topo quando o iSla estiver ativo", L"Yield top notch when iSla is active" },
 { L"Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição.", L"Automatically hides WacOS Dynamic Island while iSla is responding to avoid overlap." },
+{ L"O WacOS oculta a própria Ilha Dinâmica e envia timers, downloads, Siri/IA e notificações para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Com o WacOS, o iSla abre os apps nativos do WacOS e funciona só localmente; na versão independente do repositório, o iSla usa seus próprios mini-apps, fontes de clima e sincronização Google.", L"WacOS hides its own Dynamic Island and forwards timers, downloads, Siri/AI, and notifications to iSla over local IPC (127.0.0.1:47821, MIT open protocol). With WacOS, iSla opens WacOS's native apps and stays local-only; the standalone repo build uses iSla's own mini-apps, weather sources, and Google sync." },
 { L"Teclado de Toque", L"Touch Keyboard" },
 { L"Teclado de toque do Windows", L"Windows touch keyboard" },
 { L"Teclado de Toque do Windows", L"Windows Touch Keyboard" },

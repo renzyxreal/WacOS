@@ -59,6 +59,7 @@ const WM_IL_PALAVRA: u32 = WM_APP + 9;
 const WM_IL_VOZ: u32 = WM_APP + 10;
 const WM_IL_IARESP: u32 = WM_APP + 11;
 const WM_IL_LETRA: u32 = WM_APP + 32;
+const WM_IL_ISLA: u32 = WM_APP + 33;
 const TM_IA: usize = 15;
 const TM_IAFIM: usize = 16;
 const TM_IAMUSICA: usize = 17;
@@ -9244,6 +9245,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
             return LRESULT(0);
         }
+        WM_IL_ISLA => {
+            update();
+            return LRESULT(0);
+        }
         WM_IL_MEDIA => {
             if wp.0 == 0 {
                 MEDIA_NA_FILA.store(false, Ordering::Release); // o próximo aviso da thread da mídia pode entrar na fila
@@ -10855,6 +10860,9 @@ pub fn letra_toggle() {
 pub fn letra_pronta() {
     media_wake(false);
     post(WM_IL_LETRA, 0, 0);
+}
+pub fn isla_mudou() {
+    post(WM_IL_ISLA, 0, 0);
 }
 /// As barras só consultam lyrics em baixa frequência enquanto a opção está ligada e há letra carregada.
 pub fn letra_ativa() -> bool {

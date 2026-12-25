@@ -916,7 +916,8 @@
 { L"Integrar com iSla (Live Activities)", L"Tích hợp với iSla (Live Activities)" },
 { L"Envia timers, downloads e notificações da ilha para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Desligado por padrão.", L"Gửi bộ hẹn giờ, tải xuống và thông báo từ Đảo sang iSla qua IPC nội bộ (127.0.0.1:47821, giao thức mở MIT). Tắt theo mặc định." },
 { L"Ceder o topo quando o iSla estiver ativo", L"Nhường vùng trên cùng khi iSla đang hoạt động" },
-{ L"Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição.", L"Tự động ẩn Dynamic Island của WacOS khi iSla đang phản hồi để tránh chồng chéo." }
+{ L"Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição.", L"Tự động ẩn Dynamic Island của WacOS khi iSla đang phản hồi để tránh chồng chéo." },
+{ L"O WacOS oculta a própria Ilha Dinâmica e envia timers, downloads, Siri/IA e notificações para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Com o WacOS, o iSla abre os apps nativos do WacOS e funciona só localmente; na versão independente do repositório, o iSla usa seus próprios mini-apps, fontes de clima e sincronização Google.", L"WacOS ẩn Dynamic Island của chính nó và chuyển tiếp bộ hẹn giờ, tải xuống, Siri/AI và thông báo sang iSla qua IPC nội bộ (127.0.0.1:47821, giao thức mở MIT). Khi dùng với WacOS, iSla mở thẳng các ứng dụng đi kèm WacOS và chỉ lưu cục bộ; bản iSla tải trực tiếp từ repo dùng bộ mini-app riêng, nguồn thời tiết và đồng bộ Google." },
 { L"Teclado de Toque", L"Bàn phím cảm ứng" },
 { L"Teclado de toque do Windows", L"Bàn phím cảm ứng Windows" },
 { L"Teclado de Toque do Windows", L"Bàn phím cảm ứng Windows" },

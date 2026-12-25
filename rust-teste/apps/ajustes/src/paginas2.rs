@@ -653,16 +653,19 @@ pub fn ilha_dinamica() -> Page {
     let mut ilha = vec![toggle("Ilha Dinâmica", is1("ilha", "0"), flag_set_rb("ilha"), "Mostra no topo da tela a música tocando, timers, notificações, downloads, o volume e uma estante de arquivos. Passe o ponteiro sobre ela para abrir.")];
     let on = setting("ilha", "0") == "1";
     if on {
-        // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
-        ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
+        // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra), só quando acontece algo ou iSla
+        ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo", "iSla"], || match setting("ilha_estilo", "notch").as_str() {
             "ilha" => 1,
             "notificacao" => 2,
+            "isla" => 3,
             _ => 0,
         }, |i| set_setting("ilha_estilo", match i {
             1 => "ilha",
             2 => "notificacao",
+            3 => "isla",
             _ => "notch",
         })));
+        let estilo_isla = setting("ilha_estilo", "notch") == "isla";
         // o tamanho da ilha aberta (normal, compacto com visualizador integrado, médio com painel compacto, ou grande)
         ilha.push(popup("Tamanho ao abrir", &["Normal", "Compacto (visualizador)", "Médio (painel compacto)", "Grande (painel com barra lateral)"], || match setting("ilha_tamanho", "normal").as_str() {
             "compacto" => 1,
@@ -696,9 +699,13 @@ pub fn ilha_dinamica() -> Page {
         // o Claude Code trabalhando e o uso dele (tokens e custo estimado), lidos só dos arquivos locais do Claude Code
         ilha.push(toggle("Mostrar o Claude na ilha", is1("ilha_claude", "0"), flag_set_rb("ilha_claude"), "Enquanto o Claude Code (no terminal ou no app Claude) trabalha, a ilha mostra a estrela do Claude girando. Aberta, a aba Claude mostra os tokens da sessão, da janela de 5 horas e do dia, com o custo estimado pelo preço da API. Só lê os arquivos do Claude Code neste PC; nada sai daqui."));
         ilha.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
-        ilha.push(toggle("Integrar com iSla (Live Activities)", is1("ilha_isla_ponte", "0"), flag_set_rb("ilha_isla_ponte"), "Envia timers, downloads e notificações da ilha para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Desligado por padrão."));
-        if setting("ilha_isla_ponte", "0") == "1" {
-            ilha.push(toggle("Ceder o topo quando o iSla estiver ativo", is1("ilha_isla_ceder", "0"), flag_set_rb("ilha_isla_ceder"), "Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição."));
+        if estilo_isla {
+            ilha.push(note("O WacOS oculta a própria Ilha Dinâmica e envia timers, downloads, Siri/IA e notificações para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Com o WacOS, o iSla abre os apps nativos do WacOS e funciona só localmente; na versão independente do repositório, o iSla usa seus próprios mini-apps, fontes de clima e sincronização Google."));
+        } else {
+            ilha.push(toggle("Integrar com iSla (Live Activities)", is1("ilha_isla_ponte", "0"), flag_set_rb("ilha_isla_ponte"), "Envia timers, downloads e notificações da ilha para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Desligado por padrão."));
+            if setting("ilha_isla_ponte", "0") == "1" {
+                ilha.push(toggle("Ceder o topo quando o iSla estiver ativo", is1("ilha_isla_ceder", "0"), flag_set_rb("ilha_isla_ceder"), "Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição."));
+            }
         }
     }
     // issue #40: com a ilha desligada (ou "Só quando houver algo"), aparece na Estante ao arrastar um arquivo até o topo
