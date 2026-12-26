@@ -25,7 +25,7 @@ pub mod rg {
     use comum::windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use comum::windows::Win32::UI::WindowsAndMessaging::*;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, Weak};
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     const WM_RG_FRAME: u32 = WM_APP + 140;
     const T_RG: usize = 1;
@@ -179,6 +179,8 @@ pub mod rg {
         preto: AtomicI32,
         /// intervalo mínimo entre quadros pedido à captura, ms
         ritmo: AtomicI32,
+        /// já há um pedido de ritmo cheio na fila da thread do ritmo
+        ritmo_na_fila: AtomicBool,
         /// último quadro que mudou atrás de alguma peça
         toque_at: AtomicU64,
         /// GitHub #9/#140 (o Shell travava e era reiniciado ao trocar de área de trabalho): o FrameArrived roda dentro do
@@ -197,10 +199,26 @@ pub mod rg {
         }
         /// volta ao ritmo cheio já (sem esperar o próximo quadro, que no ritmo de "fora das peças" demora até 250 ms):
         /// a janela vai aparecer atrás do vidro agora (veio para a frente, ou o seletor do Alt+Tab vai abrir em cima)
-        fn ritmo_cheio(&self) {
+        ///
+        /// Issue #1397: the interface thread never makes the capture call itself. SetMinUpdateInterval holds a lock of
+        /// the session while it waits for the capture service, and that COM wait delivers window events on the calling
+        /// thread. A foreground change arriving then (on_win_change) asked for the full rate again, from inside the first
+        /// call, and waited for that same lock forever. ritmo_thread has no windows or event hooks, so nothing re-enters
+        fn ritmo_cheio(self: &Arc<Self>) {
             self.toque_at.store(tick64(), Ordering::Relaxed);
             self.relevant.store(true, Ordering::Relaxed);
-            let ms = if crate::leve::economia() && !SEM_RITMO.load(Ordering::Relaxed) { 33 } else { 0 };
+            if self.ritmo.load(Ordering::Relaxed) == ritmo_cheio_ms() || self.ritmo_na_fila.swap(true, Ordering::AcqRel) {
+                return; // already at the full rate, or already asked for
+            }
+            if !ritmo_thread().is_some_and(|tx| tx.send(Arc::downgrade(self)).is_ok()) {
+                self.ritmo_na_fila.store(false, Ordering::Release);
+            }
+        }
+        /// the capture call of ritmo_cheio, only on ritmo_thread
+        fn aplica_ritmo_cheio(&self) {
+            // cleared before reading the state: a request made from here on is queued again instead of being lost
+            self.ritmo_na_fila.store(false, Ordering::Release);
+            let ms = ritmo_cheio_ms();
             if self.ritmo.load(Ordering::Relaxed) == ms {
                 return;
             }
@@ -234,6 +252,34 @@ pub mod rg {
                 }
             });
         }
+    }
+
+    /// the shortest interval between frames: none, or 33 ms when saving power
+    fn ritmo_cheio_ms() -> i32 {
+        if crate::leve::economia() && !SEM_RITMO.load(Ordering::Relaxed) {
+            33
+        } else {
+            0
+        }
+    }
+    /// the thread that asks the captures for the full rate (see WinCap::ritmo_cheio); it starts with the first request
+    fn ritmo_thread() -> Option<&'static std::sync::mpsc::Sender<Weak<WinCap>>> {
+        static TX: OnceLock<Option<std::sync::mpsc::Sender<Weak<WinCap>>>> = OnceLock::new();
+        TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Weak<WinCap>>();
+            let run = move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                for c in rx {
+                    if let Some(c) = c.upgrade() {
+                        c.aplica_ritmo_cheio();
+                    }
+                }
+            };
+            std::thread::Builder::new().name("vidro-ritmo".into()).spawn(run).ok().map(|_| tx)
+        })
+        .as_ref()
     }
 
     // ---- o estado da thread da interface
@@ -729,6 +775,7 @@ pub mod rg {
                 mesa,
                 preto: AtomicI32::new(-1),
                 ritmo: AtomicI32::new(0),
+                ritmo_na_fila: AtomicBool::new(false),
                 toque_at: AtomicU64::new(tick64()),
                 uso: Arc::new(Mutex::new(())),
             });
