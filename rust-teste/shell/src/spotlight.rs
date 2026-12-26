@@ -3170,6 +3170,11 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             dc.FillRectangle(&rf(cx + 0.5, fh / 2.0 - 16.0, cx + 2.5, fh / 2.0 + 16.0), &br);
         }
     }
+    if st.query.is_empty() && st.caret_on {
+        // the empty field already has the keyboard: the cursor blinks before the placeholder, as on the Mac (issue #1324)
+        br.SetColor(&p.sel);
+        dc.FillRectangle(&rf(field.left - 2.5, fh / 2.0 - 16.0, field.left - 0.5, fh / 2.0 + 16.0), &br);
+    }
     if mode_panel() && st.query.is_empty() && st.mode == 1 {
         // botão ⋯ (grade ou lista)
         let mr = if gg { fpw - 48.0 } else { w_ - 20.0 };
