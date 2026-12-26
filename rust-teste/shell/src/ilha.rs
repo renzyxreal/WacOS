@@ -36,6 +36,7 @@ use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use comum::windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -2340,6 +2341,20 @@ pub fn estante_arrasta(p: &str) {
         shelf_drag_out(i);
     }
 }
+/// arrastar vários itens da Estante da borda; a Ilha continua no arrasto de um arquivo só
+pub fn estante_arrasta_varios(paths: &[String]) {
+    let mut lista: Vec<String> = Vec::new();
+    for p in paths {
+        if s().shelf.iter().any(|x| x == p) && !lista.iter().any(|x| x == p) {
+            lista.push(p.clone());
+        }
+    }
+    match lista.as_slice() {
+        [] => {}
+        [p] => estante_arrasta(p),
+        _ => shelf_drag_out_paths(&lista),
+    }
+}
 /// os ícones/miniaturas da Estante lidos numa thread: (caminho → imagem, None = não deu), e os que estão sendo lidos
 static ESTANTE_PRONTOS: std::sync::Mutex<Vec<(String, Option<ui::Img>)>> = std::sync::Mutex::new(Vec::new());
 static ESTANTE_LENDO: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -2406,6 +2421,58 @@ fn shelf_drag_out(i: usize) {
         crate::mesa::arrastando(false);
         if hr == DRAGDROP_S_DROP && (eff.0 & DROPEFFECT_MOVE.0 != 0 || !std::path::Path::new(&p).exists()) {
             st.shelf.retain(|x| *x != p);
+            shelf_save();
+        }
+    }
+}
+/// IDataObject de vários arquivos, inclusive de pastas diferentes
+fn shelf_data_object(paths: &[String]) -> Option<IDataObject> {
+    unsafe {
+        let mut ids: Vec<*const ITEMIDLIST> = Vec::new();
+        let mut ok = true;
+        for p in paths {
+            let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
+            if SHParseDisplayName(pc(&wz(p)), None, &mut id, 0, None).is_err() || id.is_null() {
+                ok = false;
+                break;
+            }
+            ids.push(id as *const ITEMIDLIST);
+        }
+        let d = if ok && ids.len() == paths.len() {
+            SHCreateShellItemArrayFromIDLists(&ids).ok().and_then(|a| a.BindToHandler::<_, IDataObject>(None, &BHID_DataObject).ok())
+        } else {
+            None
+        };
+        for id in ids {
+            CoTaskMemFree(Some(id as *const _));
+        }
+        d
+    }
+}
+fn shelf_drag_out_paths(paths: &[String]) {
+    let Some(d) = shelf_data_object(paths) else { return };
+    unsafe {
+        let src: IDropSource = Fonte.into();
+        let mut eff = DROPEFFECT(0);
+        crate::mesa::arrastando(true);
+        let hr = DoDragDrop(&d, &src, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut eff);
+        crate::mesa::arrastando(false);
+        if hr != DRAGDROP_S_DROP {
+            return;
+        }
+        let st = s();
+        let n = st.shelf.len();
+        let moved = eff.0 & DROPEFFECT_MOVE.0 != 0;
+        st.shelf.retain(|x| {
+            if !paths.iter().any(|p| p == x) {
+                return true;
+            }
+            if moved {
+                return false;
+            }
+            std::path::Path::new(x).exists()
+        });
+        if st.shelf.len() != n {
             shelf_save();
         }
     }

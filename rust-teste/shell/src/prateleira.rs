@@ -1,10 +1,11 @@
 //! Estante na borda (opcional, `estante_borda=1`): uma aba fina na borda direita da tela principal. Soltar arquivos nela
 //! guarda na Estante (a mesma lista da Ilha, %APPDATA%\Shell\estante.txt); clicar abre um painel de vidro com os itens:
-//! Ctrl+V cola arquivos copiados, Enter abre, Del tira, as setas escolhem, Esc fecha; arrastar um item o leva para fora.
+//! Ctrl+V cola arquivos copiados, Ctrl+A escolhe todos, Ctrl+clique soma, Shift+clique faz um intervalo, Enter abre,
+//! Del tira, as setas escolhem, Esc limpa a escolha e depois fecha; arrastar a escolha leva os arquivos para fora.
 //! O painel também abre pelo atalho "estante" (Ajustes > Teclado) e pelo Canto Ativo "Estante", com a aba desligada.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -53,7 +54,9 @@ struct S {
     k: f32,
     caixa: RECT,
     itens: Vec<String>,
-    sel: usize,
+    marcados: HashSet<String>,
+    foco: usize,
+    ancora: usize,
     topo: usize,
     icones: HashMap<String, Option<ID2D1Bitmap>>,
     sobre: bool,
@@ -77,7 +80,9 @@ fn s() -> &'static mut S {
         k: 1.0,
         caixa: RECT::default(),
         itens: Vec::new(),
-        sel: 0,
+        marcados: HashSet::new(),
+        foco: 0,
+        ancora: 0,
         topo: 0,
         icones: HashMap::new(),
         sobre: false,
@@ -228,8 +233,70 @@ fn recarrega() {
     let st = s();
     // os mais novos em cima
     st.itens = ilha::estante().into_iter().rev().filter(|p| std::path::Path::new(p).exists()).collect();
-    st.sel = st.sel.min(st.itens.len().saturating_sub(1));
-    st.topo = st.topo.min(st.itens.len().saturating_sub(VIS));
+    st.marcados.retain(|p| st.itens.iter().any(|x| x == p));
+    let n = st.itens.len();
+    st.foco = st.foco.min(n.saturating_sub(1));
+    st.ancora = st.ancora.min(n.saturating_sub(1));
+    st.topo = st.topo.min(n.saturating_sub(VIS));
+}
+fn marcado(i: usize) -> bool {
+    let st = s();
+    st.itens.get(i).is_some_and(|p| st.marcados.contains(p))
+}
+fn caminhos_marcados() -> Vec<String> {
+    let st = s();
+    st.itens.iter().filter(|p| st.marcados.contains(*p)).cloned().collect()
+}
+fn marca_um(i: usize) {
+    let st = s();
+    st.marcados.clear();
+    if let Some(p) = st.itens.get(i) {
+        st.marcados.insert(p.clone());
+        st.foco = i;
+        st.ancora = i;
+    }
+}
+fn marca_ctrl(i: usize) {
+    let st = s();
+    let Some(p) = st.itens.get(i).cloned() else { return };
+    if !st.marcados.remove(&p) {
+        st.marcados.insert(p);
+    }
+    st.foco = i;
+    st.ancora = i;
+}
+fn marca_shift(i: usize) {
+    let st = s();
+    if st.itens.is_empty() {
+        return;
+    }
+    let a = st.ancora.min(st.itens.len() - 1);
+    let (lo, hi) = if a <= i { (a, i) } else { (i, a) };
+    st.marcados.clear();
+    for k in lo..=hi {
+        if let Some(p) = st.itens.get(k) {
+            st.marcados.insert(p.clone());
+        }
+    }
+    st.foco = i;
+}
+fn marca_todos() {
+    let st = s();
+    st.marcados = st.itens.iter().cloned().collect();
+    if !st.itens.is_empty() {
+        st.foco = 0;
+        st.ancora = 0;
+    }
+}
+fn escolhe_foco() {
+    let st = s();
+    if st.itens.is_empty() {
+        st.marcados.clear();
+        return;
+    }
+    if st.marcados.is_empty() {
+        marca_um(st.foco);
+    }
 }
 /// o painel ao lado da aba (ou na borda direita da tela do ponteiro, com a aba desligada)
 fn posiciona() {
@@ -322,7 +389,7 @@ fn pinta() {
             for i in st.topo..(st.topo + VIS).min(n) {
                 let y = y0 + 4.0 + (i - st.topo) as f32 * ROW;
                 let row = rf(8.0, y, pw - 8.0, y + ROW);
-                let escolhido = i == st.sel;
+                let escolhido = st.marcados.contains(&st.itens[i]);
                 if escolhido {
                     br.SetColor(&ui::accent());
                     dc.FillRoundedRectangle(&comum::rr(row, 8.0, 8.0), &br);
@@ -351,7 +418,7 @@ fn pinta() {
             }
         }
         br.SetColor(&cinza);
-        let dica = tr_pick("Ctrl+V cola \u{00B7} Enter abre \u{00B7} Del tira \u{00B7} arraste para fora", "Ctrl+V pastes \u{00B7} Enter opens \u{00B7} Del removes \u{00B7} drag out");
+        let dica = tr_pick("Ctrl+A escolhe \u{00B7} Ctrl+clique soma \u{00B7} arraste a escolha", "Ctrl+A selects \u{00B7} Ctrl-click adds \u{00B7} drag selection");
         ui::text(&dc, &dica, &centro, rf(8.0, ph - FOOT, pw - 8.0, ph - 6.0), &br);
     }
     ui::gpu_end(&mut st.ps);
@@ -368,15 +435,27 @@ fn refaz() {
     posiciona();
     pinta();
 }
+fn refaz_escolhe() {
+    if !s().aberto {
+        return;
+    }
+    recarrega();
+    escolhe_foco();
+    posiciona();
+    pinta();
+}
 pub fn abre() {
     let st = s();
     if st.wnd.0.is_null() || shell::foto() {
         return;
     }
-    st.sel = 0;
+    st.foco = 0;
+    st.ancora = 0;
     st.topo = 0;
+    st.marcados.clear();
     st.aberto = true;
     recarrega();
+    escolhe_foco();
     posiciona();
     unsafe {
         let _ = ShowWindow(st.back, SW_SHOWNOACTIVATE);
@@ -418,22 +497,48 @@ fn linha_em(y_px: i32) -> Option<usize> {
 }
 fn ve_escolhido() {
     let st = s();
-    if st.sel < st.topo {
-        st.topo = st.sel;
-    } else if st.sel >= st.topo + VIS {
-        st.topo = st.sel + 1 - VIS;
+    if st.foco < st.topo {
+        st.topo = st.foco;
+    } else if st.foco >= st.topo + VIS {
+        st.topo = st.foco + 1 - VIS;
     }
 }
-fn abre_item(i: usize) {
-    let Some(p) = s().itens.get(i).cloned() else { return };
-    log!("estante na borda: abre {p}");
+fn abre_marcados() {
+    let paths = caminhos_marcados();
+    if paths.is_empty() {
+        return;
+    }
+    log!("estante na borda: abre {} arquivo(s)", paths.len());
     fecha();
-    shell::abrir(None, &p, "", "", SW_SHOWNORMAL);
+    for p in paths {
+        shell::abrir(None, &p, "", "", SW_SHOWNORMAL);
+    }
 }
-fn tira_item(i: usize) {
-    let Some(p) = s().itens.get(i).cloned() else { return };
-    ilha::estante_tira(&p);
-    refaz();
+fn tira_marcados() {
+    let paths = caminhos_marcados();
+    if paths.is_empty() {
+        return;
+    }
+    for p in &paths {
+        ilha::estante_tira(p);
+    }
+    s().marcados.clear();
+    refaz_escolhe();
+}
+fn anda_foco(delta: isize, shift: bool) {
+    let st = s();
+    let n = st.itens.len();
+    if n == 0 {
+        return;
+    }
+    let next = if delta < 0 { st.foco.saturating_sub(1) } else { (st.foco + 1).min(n - 1) };
+    if shift {
+        marca_shift(next);
+    } else {
+        marca_um(next);
+    }
+    ve_escolhido();
+    pinta();
 }
 /// Ctrl+V: os arquivos copiados (CF_HDROP) entram na Estante
 fn cola() {
@@ -460,9 +565,11 @@ fn cola() {
     }
     if n > 0 {
         log!("estante na borda: {n} arquivo(s) colados");
-        st.sel = 0;
+        st.foco = 0;
+        st.ancora = 0;
         st.topo = 0;
-        refaz();
+        st.marcados.clear();
+        refaz_escolhe();
     }
 }
 unsafe extern "system" fn painel_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
@@ -481,21 +588,25 @@ unsafe extern "system" fn painel_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) ->
         }
         WM_KEYDOWN => {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             let n = st.itens.len();
             match VIRTUAL_KEY(w_.0 as u16) {
-                VK_ESCAPE => fecha(),
-                VK_UP if n > 0 => {
-                    st.sel = st.sel.saturating_sub(1);
-                    ve_escolhido();
+                VK_ESCAPE => {
+                    if !st.marcados.is_empty() {
+                        st.marcados.clear();
+                        pinta();
+                    } else {
+                        fecha();
+                    }
+                }
+                VK_UP if n > 0 => anda_foco(-1, shift),
+                VK_DOWN if n > 0 => anda_foco(1, shift),
+                VK_RETURN if n > 0 => abre_marcados(),
+                VK_DELETE | VK_BACK if n > 0 => tira_marcados(),
+                k if ctrl && k.0 == 'A' as u16 && n > 0 => {
+                    marca_todos();
                     pinta();
                 }
-                VK_DOWN if n > 0 => {
-                    st.sel = (st.sel + 1).min(n - 1);
-                    ve_escolhido();
-                    pinta();
-                }
-                VK_RETURN if n > 0 => abre_item(st.sel),
-                VK_DELETE | VK_BACK if n > 0 => tira_item(st.sel),
                 k if ctrl && k.0 == 'V' as u16 => cola(),
                 _ => {}
             }
@@ -504,25 +615,47 @@ unsafe extern "system" fn painel_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) ->
         WM_LBUTTONDOWN => {
             let (x, y) = (get_x_lparam(l), get_y_lparam(l));
             if let Some(i) = linha_em(y) {
-                st.sel = i;
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                let mut colapsa = false;
+                if shift {
+                    marca_shift(i);
+                } else if ctrl {
+                    marca_ctrl(i);
+                } else if !marcado(i) {
+                    marca_um(i);
+                } else {
+                    st.foco = i;
+                    colapsa = st.marcados.len() > 1;
+                }
                 pinta();
-                // arrastou: o item vai para fora (Finder, mesa, um app); só clicou: fica escolhido
+                // arrastou: a escolha vai para fora (Finder, mesa, um app); só clicou: fica escolhido
                 let mut pt = POINT { x, y };
                 let _ = ClientToScreen(h, &mut pt);
                 if DragDetect(h, pt).as_bool() {
-                    if let Some(p) = st.itens.get(i).cloned() {
+                    if !marcado(i) {
+                        marca_um(i);
+                    }
+                    let paths = caminhos_marcados();
+                    if !paths.is_empty() {
                         st.arrastando = true;
-                        ilha::estante_arrasta(&p);
+                        ilha::estante_arrasta_varios(&paths);
                         st.arrastando = false;
                         refaz();
                     }
+                } else if colapsa {
+                    marca_um(i);
+                    pinta();
                 }
             }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
             if let Some(i) = linha_em(get_y_lparam(l)) {
-                abre_item(i);
+                if !marcado(i) {
+                    marca_um(i);
+                }
+                abre_marcados();
             }
             LRESULT(0)
         }
@@ -592,9 +725,11 @@ impl IDropTarget_Impl for Alvo_Impl {
         }
         marca(self.painel, false);
         let st = s();
-        st.sel = 0;
+        st.foco = 0;
+        st.ancora = 0;
         st.topo = 0;
-        refaz();
+        st.marcados.clear();
+        refaz_escolhe();
         Ok(())
     }
 }
