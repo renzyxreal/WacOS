@@ -1150,7 +1150,7 @@ pub fn refresh() -> bool {
     }
     recent().clear();
     let now_anim = crate::anim::now();
-    list().retain(|a| a.pinned || !a.wins.is_empty() || (a.launched_at > 0.0 && now_anim - a.launched_at <= 20000.0));
+    reter_apps(list(), |a| a.pinned || !a.wins.is_empty() || (a.launched_at > 0.0 && now_anim - a.launched_at <= 20000.0));
     let (p, o): (Vec<App>, Vec<App>) = std::mem::take(list()).into_iter().partition(|a| a.pinned);
     *list() = p.into_iter().chain(o).collect();
     static PERFIS_ANTES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -1710,6 +1710,28 @@ fn invalidar_tentativas_icone(id: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .retain(|k| !k.starts_with(&prefixo));
     ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| !x.0.starts_with(&prefixo));
+}
+/// tira da lista os apps que não passam em `fica`. O ícone lido sai junto com a entrada: esquece também as tentativas,
+/// senão o app reaberto ficava sem ícone no Dock até reiniciar o WacOS
+fn reter_apps(lista: &mut Vec<App>, fica: impl Fn(&App) -> bool) {
+    lista.retain(|a| {
+        let ok = fica(a);
+        if !ok {
+            invalidar_tentativas_icone(&a.id);
+        }
+        ok
+    });
+}
+#[test]
+fn app_fechado_e_reaberto_le_o_icone_de_novo() {
+    let app = |id: &str, pinned: bool| App { id: id.into(), pinned, ..Default::default() };
+    ICONES_TENTADOS.lock().unwrap().extend(["t-fechado|256".to_string(), "t-fixo|256".to_string()]);
+    let mut lista = vec![app("t-fixo", true), app("t-fechado", false)];
+    reter_apps(&mut lista, |a| a.pinned);
+    let tentados = ICONES_TENTADOS.lock().unwrap();
+    assert_eq!(lista.len(), 1);
+    assert!(!tentados.contains(&"t-fechado|256".to_string()), "a entrada nova ficaria sem ícone");
+    assert!(tentados.contains(&"t-fixo|256".to_string()));
 }
 /// issue #1089: as leituras que falharam (id|px, tentativas, quando pode tentar de novo). Antes a primeira falha ia
 /// direto para ICONES_TENTADOS e o ícone ficava vazio a sessão inteira (o Weixin fixo e apps abertos no login, com o
@@ -3014,7 +3036,7 @@ pub fn set_pinned(id: &str, pin: bool) {
         }
         a.pinned = pin;
         if !pin && a.wins.is_empty() {
-            list().retain(|x| x.id != id);
+            reter_apps(list(), |x| x.id != id);
         }
     }
     let (p, o): (Vec<App>, Vec<App>) = std::mem::take(list()).into_iter().partition(|a| a.pinned);
@@ -3144,7 +3166,7 @@ pub fn pin_apps_folder(parsing: &str, name: &str, at: i32) -> bool {
 }
 pub fn forget_recent(id: &str) {
     recent().retain(|r| r != id);
-    list().retain(|x| !(x.id == id && !x.pinned && x.wins.is_empty()));
+    reter_apps(list(), |x| !(x.id == id && !x.pinned && x.wins.is_empty()));
 }
 pub fn move_app(from: usize, to: usize) {
     let n = list().len();
