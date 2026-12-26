@@ -55,6 +55,8 @@ struct Moved {
     h: isize,
     from: RECT,
     to: RECT,
+    /// Posição fora da tela durante a animação na camada transparente (zero captura de mesa/widgets).
+    off: RECT,
     failed: bool,
     at_edge: bool,
     /// parte visível da janela (sem a borda invisível)
@@ -72,7 +74,6 @@ struct S {
     t0: f64,
     dur: f32,
     ov_rect: RECT,
-    desk_thumbs: Vec<isize>,
     win_thumbs: Vec<isize>,
     from_k: f32,
     /// "Animações líquidas": a velocidade com que a volta começou (a ida interrompida passa a velocidade adiante)
@@ -80,7 +81,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), ov: HWND::default(), revealed: false, via_atalho: false, anim_at: 0, moved: Vec::new(), uia: None, phase: Phase::Idle, t0: 0.0, dur: 0.45, ov_rect: RECT::default(), desk_thumbs: Vec::new(), win_thumbs: Vec::new(), from_k: 0.0, vel0: 0.0 })
+    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), ov: HWND::default(), revealed: false, via_atalho: false, anim_at: 0, moved: Vec::new(), uia: None, phase: Phase::Idle, t0: 0.0, dur: 0.45, ov_rect: RECT::default(), win_thumbs: Vec::new(), from_k: 0.0, vel0: 0.0 })
 }
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -196,10 +197,34 @@ fn at(m: &Moved, k: f32) -> RECT {
     let dx = lerp(0.0, (m.to.left - m.from.left) as f32, k).round() as i32;
     RECT { left: m.from.left + dx, top: m.from.top, right: m.from.right + dx, bottom: m.from.bottom }
 }
+fn offscreen_rect(from: RECT, src: RECT, mon: RECT, vscreen: RECT, a_esquerda: bool, ambos_vizinhos: bool, pad: i32) -> RECT {
+    let w = src.right - src.left;
+    let pad = pad.max(0);
+    let bounds = if ambos_vizinhos { vscreen } else { mon };
+    let target_vis_left = if a_esquerda { bounds.left - w - pad } else { bounds.right + pad };
+    let dx = target_vis_left - (from.left + src.left);
+    RECT { left: from.left + dx, top: from.top, right: from.right + dx, bottom: from.bottom }
+}
+#[test]
+fn offscreen_rect_hides_visible_frame_outside_bounds() {
+    let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+    let vscreen = RECT { left: -1920, top: 0, right: 3840, bottom: 1080 };
+    let from = RECT { left: 200, top: 100, right: 1016, bottom: 708 };
+    let src = RECT { left: 8, top: 0, right: 808, bottom: 600 }; // 800px visible, 8px invisible border
+    let left_off = offscreen_rect(from, src, mon, vscreen, true, false, 32);
+    assert_eq!(left_off.left + src.right, -32);
+    assert_eq!(left_off.top, 100);
+    let right_off = offscreen_rect(from, src, mon, vscreen, false, false, 32);
+    assert_eq!(right_off.left + src.left, 1920 + 32);
+    let both_left = offscreen_rect(from, src, mon, vscreen, true, true, 48);
+    assert_eq!(both_left.left + src.right, -1920 - 48);
+    let both_right = offscreen_rect(from, src, mon, vscreen, false, true, 48);
+    assert_eq!(both_right.left + src.left, 3840 + 48);
+}
 fn clear_thumbs() {
     let st = s();
     unsafe {
-        for t in st.desk_thumbs.drain(..).chain(st.win_thumbs.drain(..)).filter(|t| *t != 0) {
+        for t in st.win_thumbs.drain(..).filter(|t| *t != 0) {
             let _ = DwmUnregisterThumbnail(t);
         }
     }
@@ -231,11 +256,10 @@ fn place_thumbs(k: f32) {
     }
 }
 /// mostra a camada com a mesa e as janelas na posição k
-// ---- compositor: fotos da mesa (paradas) e das janelas (deslizam)
+// ---- compositor: só fotos das janelas que deslizam (a camada é transparente; mesa e widgets ficam ao vivo)
 struct Cp {
     ct: IDCompositionTarget,
     root: IDCompositionVisual,
-    desk: Vec<IDCompositionVisual>,
     /// alinhado com `moved`
     win: Vec<Option<IDCompositionVisual>>,
 }
@@ -244,7 +268,6 @@ static CP: Global<Option<Cp>> = Global::new(None);
 static COMP_ON: Global<bool> = Global::new(false);
 fn free_photos() {
     if let Some(cp) = CP.get().as_mut() {
-        cp.desk.clear();
         cp.win.clear();
         unsafe {
             let _ = cp.root.RemoveAllVisuals();
@@ -265,7 +288,7 @@ fn comp_init() -> bool {
             let root = cd.CreateVisual()?;
             root.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             ct.SetRoot(&root)?;
-            Ok(Cp { ct, root, desk: Vec::new(), win: Vec::new() })
+            Ok(Cp { ct, root, win: Vec::new() })
         })()
     };
     match r {
@@ -282,22 +305,14 @@ fn comp_init() -> bool {
 fn photo_x(m: &Moved, k: f32) -> f32 {
     lerp(m.from.left as f32, m.to.left as f32, k) + m.src.left as f32 - s().ov_rect.left as f32
 }
-/// fotos da mesa (de baixo para cima) e das janelas (de baixo para cima), as janelas na posição k
-fn comp_show(desk: &[HWND], k: f32) -> bool {
+/// fotos só das janelas movidas (de baixo para cima) na posição k; a mesa e os widgets ficam visíveis por baixo
+fn comp_show(k: f32) -> bool {
     free_photos();
     let (Some(cd), Some(cp)) = (ui::comp(), CP.get().as_mut()) else { return false };
     let st = s();
     let o = st.ov_rect;
-    let mut hs: Vec<HWND> = Vec::new();
-    let mut srcs: Vec<RECT> = Vec::new();
-    for &h in desk {
-        let mut wr = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(h, &mut wr);
-        }
-        hs.push(h);
-        srcs.push(RECT { left: 0, top: 0, right: wr.right - wr.left, bottom: wr.bottom - wr.top });
-    }
+    let mut hs: Vec<HWND> = Vec::with_capacity(st.moved.len());
+    let mut srcs: Vec<RECT> = Vec::with_capacity(st.moved.len());
     for m in &st.moved {
         hs.push(HWND(m.h as *mut _));
         srcs.push(m.src);
@@ -310,27 +325,18 @@ fn comp_show(desk: &[HWND], k: f32) -> bool {
     }
     unsafe {
         let mut prev: Option<IDCompositionVisual> = None; // cada uma acima da anterior
-        let mut add = |surf: &IDCompositionSurface, x: f32, y: f32| -> Option<IDCompositionVisual> {
-            let v = cd.CreateVisual().ok()?;
-            let _ = v.SetContent(surf);
-            let _ = v.SetOffsetX2(x);
-            let _ = v.SetOffsetY2(y);
-            let _ = cp.root.AddVisual(&v, true, prev.as_ref());
-            prev = Some(v.clone());
-            Some(v)
-        };
-        for (i, &h) in desk.iter().enumerate() {
-            let mut wr = RECT::default();
-            let _ = GetWindowRect(h, &mut wr);
-            if let Some(v) = add(got[i].surf.as_ref().unwrap(), (wr.left - o.left) as f32, (wr.top - o.top) as f32) {
-                cp.desk.push(v);
-            }
-        }
         cp.win = vec![None; st.moved.len()];
         for i in (0..st.moved.len()).rev() {
             // moved está de cima para baixo
             let m = &st.moved[i];
-            cp.win[i] = add(got[desk.len() + i].surf.as_ref().unwrap(), photo_x(m, k), (m.from.top + m.src.top - o.top) as f32);
+            if let Ok(v) = cd.CreateVisual() {
+                let _ = v.SetContent(got[i].surf.as_ref().unwrap());
+                let _ = v.SetOffsetX2(photo_x(m, k));
+                let _ = v.SetOffsetY2((m.from.top + m.src.top - o.top) as f32);
+                let _ = cp.root.AddVisual(&v, true, prev.as_ref());
+                prev = Some(v.clone());
+                cp.win[i] = Some(v);
+            }
         }
         let _ = cd.Commit();
     }
@@ -373,23 +379,9 @@ fn show_overlay(k: f32) {
     let o = st.ov_rect;
     unsafe {
         let _ = SetWindowPos(st.ov, HWND_TOPMOST, o.left, o.top, o.right - o.left, o.bottom - o.top, SWP_NOACTIVATE);
-        // papel de parede dinâmico na tela (papel_din.rs): a mesa entra na camada pela miniatura do DWM, que continua
-        // tocando, e só ele e a mesa transparente por cima. A foto parava o vídeo durante o deslize (engasgava e pulava
-        // ao sumir) e saía sem o vídeo (a janela dele é uma swap chain), deixando à mostra o papel de parede antigo do
-        // Explorador (Progman/WorkerW) que fica embaixo: o Win+D e o clique na mesa piscavam a imagem antiga
-        let vivo = crate::papel_din::mostrando();
-        // a mesa: as janelas da área de trabalho, de baixo para cima
-        let mut desk = Vec::new();
-        let mut h = GetTopWindow(None).unwrap_or_default();
-        while !h.0.is_null() {
-            let c = shell::class_name(h);
-            if mesa::is_desk_class(&c) && IsWindowVisible(h).as_bool() && (!vivo || c == "SequoiaMesa" || crate::papel_din::e_classe(&c)) {
-                desk.push(h);
-            }
-            h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
-        }
-        desk.reverse();
-        *COMP_ON.get() = !vivo && shell::setting("revelar_motor", "composicao") == "composicao" && comp_init() && comp_show(&desk, k);
+        // A camada é transparente (WS_EX_NOREDIRECTIONBITMAP): o papel de parede dinâmico e os widgets ficam ao vivo
+        // por baixo dela, sem captura nem redesenho — só as janelas movidas entram na camada.
+        *COMP_ON.get() = shell::setting("revelar_motor", "composicao") == "composicao" && comp_init() && comp_show(k);
         if *COMP_ON.get() {
             let _ = ShowWindow(st.ov, SW_SHOWNOACTIVATE);
             dock::raise();
@@ -401,15 +393,7 @@ fn show_overlay(k: f32) {
             shell::devolve_alheias(&alheias);
             return;
         }
-        for d in desk {
-            let Ok(th) = DwmRegisterThumbnail(st.ov, d) else { continue };
-            let mut wr = RECT::default();
-            let _ = GetWindowRect(d, &mut wr);
-            let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY, rcDestination: RECT { left: wr.left - o.left, top: wr.top - o.top, right: wr.right - o.left, bottom: wr.bottom - o.top }, fVisible: true.into(), opacity: 255, ..Default::default() };
-            let _ = DwmUpdateThumbnailProperties(th, &p);
-            st.desk_thumbs.push(th as isize);
-        }
-        // as janelas, de baixo para cima (moved está de cima para baixo)
+        // Fallback por miniaturas do DWM: também só as janelas movidas (mesa e widgets seguem ao vivo por baixo)
         st.win_thumbs = vec![0; st.moved.len()];
         for i in (0..st.moved.len()).rev() {
             if let Ok(th) = DwmRegisterThumbnail(st.ov, HWND(st.moved[i].h as *mut _)) {
@@ -433,10 +417,58 @@ fn hide_overlay() {
     }
     clear_thumbs();
     free_photos();
+    crate::widgets::ensure_above_desktop();
+}
+/// Estaciona as janelas reais fora da tela enquanto as cópias deslizam sobre a camada transparente.
+/// Se o Windows recusar mover uma janela (ex.: elevada/UIPI), descarta o visual dela para evitar duplicata.
+fn move_real_offscreen() {
+    let st = s();
+    let moved = &mut st.moved;
+    let win_thumbs = &mut st.win_thumbs;
+    let mut removed_comp = false;
+    for (i, m) in moved.iter_mut().enumerate() {
+        let h = HWND(m.h as *mut _);
+        unsafe {
+            if !IsWindow(h).as_bool() || IsIconic(h).as_bool() {
+                continue;
+            }
+            let ok = SetWindowPos(h, None, m.off.left, m.off.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS).is_ok();
+            if ok {
+                m.at_edge = true;
+            } else {
+                if !m.failed {
+                    m.failed = true;
+                    log!("revelar: o Windows não deixou mover \"{}\"", shell::window_text(h));
+                }
+                if let Some(cp) = CP.get().as_mut() {
+                    if let Some(Some(v)) = cp.win.get_mut(i).and_then(Option::take).map(Some) {
+                        let _ = cp.root.RemoveVisual(&v);
+                        removed_comp = true;
+                    }
+                }
+                if let Some(th) = win_thumbs.get_mut(i) {
+                    if *th != 0 {
+                        let _ = DwmUnregisterThumbnail(*th);
+                        *th = 0;
+                    }
+                }
+            }
+        }
+    }
+    if removed_comp {
+        if let Some(cd) = ui::comp() {
+            unsafe {
+                let _ = cd.Commit();
+            }
+        }
+    }
 }
 /// as janelas de verdade: uma por vez e sem esperar (uma travada não segura as outras)
 fn move_real(k: f32) {
     for m in s().moved.iter_mut() {
+        if m.failed {
+            continue;
+        }
         let h = HWND(m.h as *mut _);
         unsafe {
             if !IsWindow(h).as_bool() {
@@ -499,6 +531,8 @@ fn step() {
         if t >= st.dur {
             if st.phase == Phase::Out {
                 move_real(1.0); // atrás da camada: ninguém vê o pulo
+            } else {
+                move_real(0.0); // volta para o lugar real atrás da foto em k = 0
             }
             st.phase = if st.phase == Phase::Out { Phase::SettleOut } else { Phase::SettleBack };
             st.t0 = anim::now();
@@ -570,14 +604,22 @@ fn reveal(via_atalho: bool) {
                     (true, false) => false,
                     _ => cx < mid,
                 };
-                let nx = if !(viz_e && viz_d) {
+                let vscreen = RECT {
+                    left: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    top: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    right: GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    bottom: GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                };
+                let ambos = viz_e && viz_d;
+                let nx = if !ambos {
                     if a_esquerda { mi.rcWork.left - w_ + peek } else { mi.rcWork.right - peek }
                 } else {
-                    let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                    if a_esquerda { vx - w_ + peek } else { vx + GetSystemMetrics(SM_CXVIRTUALSCREEN) - peek }
+                    if a_esquerda { vscreen.left - w_ + peek } else { vscreen.right - peek }
                 };
                 let dx = nx - left - m.from.left;
                 m.to = RECT { left: m.from.left + dx, top: m.from.top, right: m.from.right + dx, bottom: m.from.bottom };
+                let pad = (32 * if dpi == 0 { 96 } else { dpi as i32 } / 96).max(32);
+                m.off = offscreen_rect(m.from, m.src, mi.rcMonitor, vscreen, a_esquerda, ambos, pad);
                 st.moved.push(m);
             }
             h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
@@ -593,6 +635,7 @@ fn reveal(via_atalho: bool) {
     st.from_k = 0.0;
     st.vel0 = 0.0;
     show_overlay(0.0);
+    move_real_offscreen();
     st.phase = Phase::Out;
     st.t0 = anim::now();
     if *COMP_ON.get() {
@@ -618,9 +661,11 @@ fn restore() {
     } else if st.phase == Phase::Out {
         k = lerp(st.from_k, 1.0, progress()); // ainda saindo: volta de onde está
     } else if st.phase == Phase::Idle {
-        show_overlay(1.0); // a camada aparece com elas na borda e as de verdade voltam escondidas
+        show_overlay(1.0); // a camada aparece com elas na borda e as de verdade vão para fora da tela
+        move_real_offscreen();
+    } else if st.phase == Phase::SettleOut {
+        move_real_offscreen();
     }
-    move_real(0.0);
     st.from_k = k;
     st.phase = Phase::Back;
     st.t0 = anim::now();
@@ -698,6 +743,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     move_real(1.0);
                     st.phase = Phase::SettleOut;
                 } else if st.phase == Phase::Back {
+                    move_real(0.0);
                     st.phase = Phase::SettleBack;
                 }
                 st.t0 = anim::now() - 1000.0;
@@ -741,7 +787,7 @@ pub fn start() {
         st.wnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("ShellRevelar"), w!(""), WS_POPUP, 0, 0, 0, 0, HWND_MESSAGE, None, hi, None).unwrap_or_default();
         WND.store(st.wnd.0 as isize, Ordering::Relaxed);
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(overlay_proc), hInstance: hi, lpszClassName: w!("ShellRevelarCamada"), ..Default::default() });
-        st.ov = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, w!("ShellRevelarCamada"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
+        st.ov = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT, w!("ShellRevelarCamada"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
         apps::ours().push(st.ov);
         st.dur = anim::spring_duration(RESPONSE, amortecimento()).min(0.6);
         st.uia = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();

@@ -1954,6 +1954,17 @@ pub(crate) fn is_ours(h: HWND) -> bool {
     let st = s();
     !h.0.is_null() && (h == st.ghost || st.w.iter().any(|w| w.wnd == h || w.back == h))
 }
+/// Restores widgets above the desktop layer if the desktop window rose above them.
+pub(crate) fn ensure_above_desktop() {
+    let st = s();
+    if st.drag.is_none() && (0..st.w.len()).any(|i| st.w[i].on && below_desktop(i)) {
+        for i in 0..st.w.len() {
+            if st.w[i].on {
+                place_at_desktop(i);
+            }
+        }
+    }
+}
 fn place_at_desktop(i: usize) {
     let st = s();
     unsafe {
