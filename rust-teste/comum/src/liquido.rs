@@ -1375,11 +1375,9 @@ pub fn instancia(g: &Vidro, s: f32, o: V2) -> Option<Inst> {
     let solid = (solid_ui * 0.9).max(frost * 0.72);
     let target = lerp(0.97, 0.13, d);
     if m.tint.is_none() {
-        // tinta do vidro abaixo do padrão (estilo Nítido): o vidro vai para a faixa do Material::CLEAR e deixa o fundo
-        // aparecer com a cor dele, como o Clear do macOS 26 (antes só baixava 5 % e o Dock ficava leitoso sobre o
-        // papel de parede escuro)
-        lo = lerp(lo, lerp(0.10, 0.04, d), 0.85 * clear);
-        hi = lerp(hi, 1.0, 0.25 * clear);
+        // No mínimo, materiais sem tinta com resposta completa preservam toda a faixa de luminância do fundo.
+        lo = lerp(lo, 0.0, clear);
+        hi = lerp(hi, 1.0, clear);
     }
     if m.tint.is_none() || m.tint_follow > 0.5 {
         lo = lerp(lo, target, solid);
