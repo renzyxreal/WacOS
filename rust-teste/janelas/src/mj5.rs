@@ -126,8 +126,21 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
         }
         let msg_settings = reg_static("ShellAjustesMudaram", &MSG_SETTINGS); // tema trocado (Leopard, Tahoe…): redesenha já
         if m == msg_settings && msg_settings != 0 {
+            let dir_antes = G_DIREITA.load(Ordering::SeqCst);
             semaforo::ler(true);
             tema_tahoe_f(true);
+            if !semaforos_ampliar() || dir_antes != G_DIREITA.load(Ordering::SeqCst) {
+                semaforo::pilula::esconder(h);
+            }
+            if i.custom && dir_antes != G_DIREITA.load(Ordering::SeqCst) {
+                i.direita = false;
+                i.chunk_w = 0;
+                i.gr_w = 0;
+                i.seta_w = 0;
+                i.layout_at = 0;
+                i.remedir = true;
+                let _ = SetTimer(i.overlay, 1, 16, None);
+            }
             apply_colors(i);
             if !i.custom {
                 let c2: u32 = if leopard::on() { 3 } else { 2 };
@@ -416,6 +429,7 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 r
             }
             WM_ENTERSIZEMOVE => {
+                semaforo::pilula::esconder(h);
                 i.moving = true;
                 i.move_start = win_rect(h);
                 if i.custom || !pinta_barra_na_faixa(h) {
@@ -480,6 +494,7 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             WM_SHOWWINDOW => {
                 let r = DefSubclassProc(h, m, w_, l);
                 if w_.0 == 0 {
+                    semaforo::pilula::esconder(h);
                     for x in [i.overlay, i.minis, i.shadow.wnd] {
                         if !x.0.is_null() {
                             let _ = ShowWindow(x, SW_HIDE);
@@ -531,6 +546,9 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                     return LRESULT(1);
                 }
                 i.active = ativo;
+                if !ativo {
+                    semaforo::pilula::esconder(h);
+                }
                 if i.custom {
                     // a cor lembrada do novo estado já neste quadro (antes ficava a do estado anterior até a leitura)
                     cores_do_estado(i, i.active);
@@ -654,6 +672,7 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 LRESULT(0)
             }
             WM_NCDESTROY => {
+                semaforo::pilula::destruir(h);
                 // a faixa filha já foi destruída junto; os objetos de desenho dela e as miniaturas, não
                 if i.filho {
                     dc_soltar(i);
@@ -1003,6 +1022,7 @@ unsafe fn menu_com_texto(m: HMENU) -> bool {
     true
 }
 pub unsafe fn detach(h: HWND, ip: *mut Info) {
+    semaforo::pilula::destruir(h);
     let i = &mut *ip;
     conta(h, "soltou");
     let _ = botoes_winui(h, false);
@@ -1050,7 +1070,7 @@ pub unsafe fn detach(h: HWND, ip: *mut Info) {
         // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
         crate::guarda(FALSE, || {
             let c = class_name(w_);
-            if owner_of(w_).0 as isize == owner.0 && (c == "MacJanelaCanto" || c == "MacJanelaBarra") {
+            if owner_of(w_).0 as isize == owner.0 && (c == "MacJanelaCanto" || c == "MacJanelaBarra" || c == "WacOSSemaforoPilula") {
                 let _ = DestroyWindow(w_);
             }
             TRUE
@@ -1467,7 +1487,8 @@ pub fn attach_leve(h: HWND) {
         if st & WS_CHILD.0 != 0 || st & WS_THICKFRAME.0 == 0 || st & WS_MAXIMIZEBOX.0 == 0 || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_LAYOUTRTL.0) != 0 {
             return;
         }
-        if class_name(h) != "Chrome_WidgetWin_1" || !processo_chromium() || chromium_native_frame(h) {
+        let e_propria = !GetPropW(h, w!("MacJanelaPropria")).0.is_null();
+        if !e_propria && (class_name(h) != "Chrome_WidgetWin_1" || !processo_chromium() || chromium_native_frame(h)) {
             return;
         }
         let r = win_rect(h);

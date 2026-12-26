@@ -4686,6 +4686,19 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 ampliacao::verde(h, hl && faixa_x(p, 58.0, 81.0));
                 if hl != a().hover_lights {
                     a().hover_lights = hl;
+                    let cw = client_dip().0;
+                    let y = if leo() { 11.0 } else { 25.0 };
+                    let (x0, passo) = if leo() { (14.5, 21.0) } else { (23.0, 23.0) };
+                    semaforo::pilula::acompanhar_app(
+                        h,
+                        pt(semaforo::luz_x(0, cw, x0, passo), y),
+                        pt(semaforo::luz_x(1, cw, x0, passo), y),
+                        pt(semaforo::luz_x(2, cw, x0, passo), y),
+                        [true, true, true],
+                        semaforo::direita(),
+                        a().tahoe,
+                        hl,
+                    );
                     invalidate();
                 }
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -4699,6 +4712,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if a().hover_lights || a().barra_hover {
                     a().hover_lights = false;
                     a().barra_hover = false;
+                    semaforo::pilula::sair_origem(h);
                     invalidate();
                 }
                 return LRESULT(0);

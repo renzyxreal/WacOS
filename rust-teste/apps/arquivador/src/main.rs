@@ -1707,10 +1707,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     .hits
                     .iter()
                     .position(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
-                let light = x < 72.0 && y < chrome::HEIGHT;
+                let mut rcc = RECT::default();
+                let _ = GetClientRect(h, &mut rcc);
+                let cw = rcc.right as f32 / ui::sc().max(0.5);
+                let light = y < chrome::HEIGHT && if semaforo::direita() { x > cw - 72.0 } else { x < 72.0 };
                 if s().hot != hot || s().lights_hot != light {
                     s().hot = hot;
-                    s().lights_hot = light;
+                    if light != s().lights_hot {
+                        s().lights_hot = light;
+                        semaforo::pilula::acompanhar_app(
+                            h,
+                            comum::pt(semaforo::luz_x(0, cw, 20.0, 20.0), 25.0),
+                            comum::pt(semaforo::luz_x(1, cw, 20.0, 20.0), 25.0),
+                            comum::pt(semaforo::luz_x(2, cw, 20.0, 20.0), 25.0),
+                            [true, true, true],
+                            semaforo::direita(),
+                            semaforo::liquid(),
+                            light,
+                        );
+                    }
                     ui::invalidate();
                 }
                 let mut tracking = TRACKMOUSEEVENT {
@@ -1724,6 +1739,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_MOUSELEAVE | WM_NCMOUSEMOVE => {
                 if s().hot.take().is_some() || s().lights_hot {
                     s().lights_hot = false;
+                    semaforo::pilula::sair_origem(h);
                     ui::invalidate();
                 }
             }

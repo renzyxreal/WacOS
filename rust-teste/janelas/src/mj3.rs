@@ -1,6 +1,64 @@
 // macjanela.cpp, parte 3: a janela da faixa (cliques, botões, menu verde), manter acima da janela, cores da barra
 // (lidas da tela ou do DC do app) e a medida da barra própria.
 
+const WM_PILULA_ACAO: u32 = WM_APP + 91;
+
+fn executar_luz(i: &mut Info, k: i32) {
+    let st = i.style as u32;
+    unsafe {
+        if k == 0 {
+            let _ = PostMessageW(i.owner, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+        } else if k == 1 && st & WS_MINIMIZEBOX.0 != 0 {
+            notify_minimize(i.owner);
+            let _ = ShowWindow(i.owner, SW_MINIMIZE);
+        } else if k == 2 && st & WS_MAXIMIZEBOX.0 != 0 && i.custom {
+            if !comum::ampliacao::alternar_cantos(i.owner, false) {
+                let _ = ShowWindow(i.owner, if zoomed(i.owner) { SW_RESTORE } else { SW_MAXIMIZE }); // (o Chromium ignora o SC_MAXIMIZE postado)
+            }
+        } else if k == 2 && st & WS_MAXIMIZEBOX.0 != 0 {
+            toggle_zoom(i);
+        }
+    }
+}
+
+fn mostrar_pilula(i: &mut Info) {
+    if !semaforos_ampliar() || semaforo::system1() || i.overlay.0.is_null() {
+        return;
+    }
+    let r = bar_rect(i);
+    let sc = scale(i.owner);
+    let ww = (r.right - r.left) as f32 / sc;
+    let hh = (r.bottom - r.top) as f32 / sc;
+    let (_, base_pitch, base_r) = lights_layout(i);
+    let cy = r.top + (lights_y(i, hh) * sc).round() as i32;
+    let xs = [0, 1, 2].map(|k| r.left + (light_x(i, k, ww) * sc).round() as i32);
+    let anchor_left = xs[0].min(xs[1]).min(xs[2]);
+    let anchor_right = xs[0].max(xs[1]).max(xs[2]);
+    let pad_x = (12.0 * sc).round() as i32;
+    let pad_y = (12.0 * sc).round() as i32;
+    let st = i.style as u32;
+    semaforo::pilula::mostrar(semaforo::pilula::Pedido {
+        owner: i.owner,
+        acao_alvo: i.overlay,
+        acao_msg: WM_PILULA_ACAO,
+        anchor_left,
+        anchor_right,
+        anchor_cy: cy,
+        anchor_rect: RECT {
+            left: anchor_left - pad_x,
+            top: cy - pad_y,
+            right: anchor_right + pad_x,
+            bottom: cy + pad_y,
+        },
+        base_r,
+        base_pitch,
+        can: [true, st & WS_MINIMIZEBOX.0 != 0, st & WS_MAXIMIZEBOX.0 != 0],
+        direita: lights_right(i),
+        tahoe: tema_tahoe() && !i.tool,
+        mod_inst: g_mod(),
+    });
+}
+
 static G_DUPLO: Global<(u32, POINT)> = Global::new((0, POINT { x: 0, y: 0 }));
 pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
@@ -39,6 +97,12 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                 LRESULT(HTTRANSPARENT as isize)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_PILULA_ACAO => {
+                if let Some(i) = inf {
+                    executar_luz(i, w_.0 as i32);
+                }
+                LRESULT(0)
+            }
             WM_TIMER => {
                 if w_.0 == 12 {
                     // Chromium com a janela na frente: clique esquerdo na faixa das abas (o ˅ do próprio app, Brave) → procura o
@@ -155,6 +219,7 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                         // recusada: confere de novo logo, mesmo sem foco (o Claude voltando ao tamanho grande ficava 18 s
                         // sem os botões do Mac porque a 2ª medida pegou o app no meio do redesenho)
                         let cada = match (i.recusa, i.cromo) {
+                            (true, _) if tick().wrapping_sub(i.attached_at) < 6000 => 500,
                             (true, true) => 3000,
                             (true, false) => 10000,
                             (false, true) => 8000,
@@ -264,6 +329,9 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                         }
                         i.hover_lights = luzes;
                         paint(i);
+                    }
+                    if luzes && semaforos_ampliar() && !semaforo::system1() {
+                        mostrar_pilula(i);
                     }
                     // em cima do verde: conta o tempo parado; saiu dele: cancela
                     if hit_light(i, p) == 2 {
@@ -375,20 +443,8 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     return LRESULT(0);
                 }
                 let k = hit_light(i, p);
-                let st = i.style as u32;
                 if k >= 0 && k == i.press {
-                    if k == 0 {
-                        let _ = PostMessageW(i.owner, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
-                    } else if k == 1 && st & WS_MINIMIZEBOX.0 != 0 {
-                        notify_minimize(i.owner);
-                        let _ = ShowWindow(i.owner, SW_MINIMIZE);
-                    } else if k == 2 && st & WS_MAXIMIZEBOX.0 != 0 && i.custom {
-                        if !comum::ampliacao::alternar_cantos(i.owner, false) {
-                            let _ = ShowWindow(i.owner, if zoomed(i.owner) { SW_RESTORE } else { SW_MAXIMIZE }); // (o Chromium ignora o SC_MAXIMIZE postado)
-                        }
-                    } else if k == 2 && st & WS_MAXIMIZEBOX.0 != 0 {
-                        toggle_zoom(i);
-                    }
+                    executar_luz(i, k);
                 }
                 i.press = -1;
                 LRESULT(0)
@@ -450,6 +506,7 @@ pub fn place_overlay(i: &mut Info) {
             return;
         }
         if !show {
+            semaforo::pilula::esconder(i.owner);
             let _ = ShowWindow(i.overlay, SW_HIDE);
             if !i.minis.0.is_null() {
                 let _ = ShowWindow(i.minis, SW_HIDE);

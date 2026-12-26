@@ -3281,7 +3281,19 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let hl = p.y < TB && (0..3).any(|k| (p.x - light_center(k).x).abs() <= 10.0);
                 if tg != a().hover || hl != a().hover_lights {
                     a().hover = tg;
-                    a().hover_lights = hl;
+                    if hl != a().hover_lights {
+                        a().hover_lights = hl;
+                        semaforo::pilula::acompanhar_app(
+                            h,
+                            light_center(0),
+                            light_center(1),
+                            light_center(2),
+                            [true, true, false],
+                            semaforo::direita(),
+                            comum::semaforo::liquid(),
+                            hl,
+                        );
+                    }
                     invalidate();
                 }
                 if m == WM_NCMOUSEMOVE {
@@ -3292,6 +3304,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if a().hover.kind != Tg::None || a().hover_lights {
                     a().hover = Target::default();
                     a().hover_lights = false;
+                    semaforo::pilula::sair_origem(h);
                     invalidate();
                 }
             }

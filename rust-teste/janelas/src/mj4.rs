@@ -77,6 +77,42 @@ fn dist3(a: u32, b: u32) -> i32 {
 /// logo depois de uma linha vazia (a borda do conteúdo). O Discord tem 26 pt, e a medida pela cor da tela não desce de 30:
 /// o ícone da lista de servidores entrava na conta e a janela recusava os botões do Mac. O limite de 16 pega a borda
 /// também na janela inativa, quando ela quase some
+fn medir_botoes_px(at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, ya: i32, yg: i32, sc: f32) -> (f32, Vec<(i32, i32)>, i32) {
+    let mut gr: Vec<(i32, i32)> = Vec::new();
+    let (mut ink, mut end) = (false, 0);
+    let lim = x0.max(x1 - (240.0 * sc) as i32);
+    let mut x = x1 - 2;
+    while x >= lim {
+        let any = (ya..yg).any(|y| dist3(at(x, y), bg) > 40);
+        if any && !ink {
+            ink = true;
+            end = x;
+        } else if !any && ink {
+            ink = false;
+            gr.push((x + 1, end));
+            if gr.len() == 4 {
+                break;
+            }
+        }
+        x -= 1;
+    }
+    if gr.len() >= 3 {
+        let c = |k: usize| (gr[k].0 + gr[k].1) as f32 / 2.0;
+        let (c0, c1, c2) = (c(0), c(1), c(2));
+        let (p1, p2) = (c0 - c1, c1 - c2);
+        if (p1 - p2).abs() <= 4.0 * sc && p1 >= 24.0 * sc && p1 <= 64.0 * sc {
+            let mut pr = ((x1 as f32 - c2) + p1 / 2.0) / sc + 2.0;
+            if gr.len() == 4 && gr[3].1 - gr[3].0 <= (2.0 * sc) as i32 && gr[2].0 - gr[3].1 <= (24.0 * sc) as i32 {
+                pr = pr.max((x1 - gr[3].0) as f32 / sc + 4.0);
+            }
+            return (pr, gr, c0.round() as i32);
+        }
+    }
+    (0.0, gr, y0)
+}
+fn deve_usar_direita_fallback(pref_direita: bool, pr: f32, sobra: bool, cobre: bool, force_refuse_left: bool) -> bool {
+    !pref_direita && pr > 0.0 && (sobra || (cobre && force_refuse_left))
+}
 fn pe_da_barra(at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, hh: i32, sc: f32) -> Option<i32> {
     let tinta = |y: i32| (x0..x1).filter(|&x| dist3(at(x, y), bg) > 16).count() as i32;
     let (de, ate) = (y0 + (20.0 * sc) as i32, hh.min(y0 + (30.0 * sc) as i32));
@@ -256,83 +292,60 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             }
         }
     }
+    let direita_antes = i.direita;
     let mut pr = 0.0f32;
     if i.sem_botoes_dir {
         i.patch_r = 0.0;
         i.bar_glyph = 0;
     } else {
-        // os três botões do app: os três grupos de colunas com desenho mais à direita (×, □ e —), com o mesmo passo; a
-        // faixa vai até meio passo antes do centro do "—"
-        let mut gr: Vec<(i32, i32)> = Vec::new(); // [começo, fim] de cada grupo, da direita para a esquerda
-        let (mut ink, mut end) = (false, 0);
-        let lim = x0.max(x1 - (240.0 * sc) as i32);
-        // só nos 30 pt de cima: com a barra medida alta demais entrava o traço que separa a barra do conteúdo
-        let yg = yb.min(y0 + (30.0 * sc) as i32);
-        let mut x = x1 - 2;
-        while x >= lim {
-            let any = (ya..yg).any(|y| dist3(at(x, y), bg) > 40);
-            if any && !ink {
-                ink = true;
-                end = x;
-            } else if !any && ink {
-                ink = false;
-                gr.push((x + 1, end));
-                if gr.len() == 4 {
-                    break;
+        // Os três botões do app: tenta primeiro os 30 pt de cima; se não achar (ex.: Spotify 48–64 pt), amplia até 56 pt.
+        let yg_30 = yb.min(y0 + (30.0 * sc) as i32);
+        let (mut p_found, mut gr, mut xc) = medir_botoes_px(at, bg, x0, x1, y0, ya, yg_30, sc);
+        let mut yg = yg_30;
+        if p_found == 0.0 && yb > yg_30 {
+            let yg_56 = yb.min(y0 + (56.0 * sc) as i32);
+            let retry = medir_botoes_px(at, bg, x0, x1, y0, ya, yg_56, sc);
+            if retry.0 > 0.0 {
+                p_found = retry.0;
+                gr = retry.1;
+                xc = retry.2;
+                yg = yg_56;
+            }
+        }
+        pr = p_found;
+        if pr > 0.0 && gr.len() >= 3 {
+            // a altura pelos botões do app (o centro do desenho deles), quando a medida pela cor não acertou
+            let (mut ymin, mut ymax) = (i32::MAX, -1);
+            for xx in gr[2].0..=gr[0].1 {
+                for y in ya..yg {
+                    if dist3(at(xx, y), bg) > 40 {
+                        ymin = ymin.min(y);
+                        ymax = ymax.max(y);
+                    }
                 }
             }
-            x -= 1;
-        }
-        if gr.len() >= 3 {
-            let c = |k: usize| (gr[k].0 + gr[k].1) as f32 / 2.0;
-            let (c0, c1, c2) = (c(0), c(1), c(2));
-            let (p1, p2) = (c0 - c1, c1 - c2);
-            if (p1 - p2).abs() <= 4.0 * sc && p1 >= 24.0 * sc && p1 <= 64.0 * sc {
-                pr = ((x1 as f32 - c2) + p1 / 2.0) / sc + 2.0;
-                // um traço fino logo antes dos botões (o separador do Discord antes do —): a faixa cobre ele também
-                if gr.len() == 4 && gr[3].1 - gr[3].0 <= (2.0 * sc) as i32 && gr[2].0 - gr[3].1 <= (24.0 * sc) as i32 {
-                    pr = pr.max((x1 - gr[3].0) as f32 / sc + 4.0);
+            if ymax >= 0 {
+                let cc = (ymin + ymax) / 2 - y0;
+                let mut want = ((20.0 * sc) as i32).max(2 * cc + 1);
+                let ate = want + (3.0 * sc).round() as i32;
+                while want < ate && y0 + want < hh && at(xc, y0 + want) == bg {
+                    want += 1;
                 }
-                // a altura pelos botões do app (o centro do desenho deles), quando a medida pela cor não acertou
-                let (mut ymin, mut ymax) = (i32::MAX, -1);
-                for xx in gr[2].0..=gr[0].1 {
-                    for y in ya..yg {
-                        if dist3(at(xx, y), bg) > 40 {
-                            ymin = ymin.min(y);
-                            ymax = ymax.max(y);
-                        }
+                let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
+                let nb = if let Some(p) = pe {
+                    p
+                } else if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 {
+                    want
+                } else {
+                    0
+                };
+                if nb != i.bar_glyph {
+                    i.bar_glyph = nb;
+                    if nb != 0 {
+                        i.bar_h = nb;
+                        i.remedir |= nb != bh;
                     }
-                }
-                if ymax >= 0 {
-                    let cc = (ymin + ymax) / 2 - y0;
-                    let mut want = ((20.0 * sc) as i32).max(2 * cc + 1);
-                    // até o pé da barra: pelo centro do desenho a conta dá um a menos quando a barra tem altura par (o Discord,
-                    // 32 px, media 31) e a linha de baixo do Fechar aceso, desenhado pelo app (HTML no Electron), ficava
-                    // vermelha embaixo da faixa (07/12/2026). Desce na coluna do × enquanto é a cor da barra, até 3 pt
-                    let xc = c0.round() as i32;
-                    let ate = want + (3.0 * sc).round() as i32;
-                    while want < ate && y0 + want < hh && at(xc, y0 + want) == bg {
-                        want += 1;
-                    }
-                    let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
-                    // o pé da barra medido pela borda do conteúdo (Discord de 26 pt, VS Code novo; PR #20) vale mais que o centro dos botões
-                    let nb = if let Some(p) = pe {
-                        p
-                    } else if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 {
-                        want
-                    } else {
-                        0
-                    };
-                    if nb != i.bar_glyph {
-                        i.bar_glyph = nb;
-                        if nb != 0 {
-                            i.bar_h = nb;
-                            // esta medida usou outra altura: repete já com a certa. O Spotify parado no outro monitor ficava
-                            // recusado até ser ativado (PR #20)
-                            i.remedir |= nb != bh;
-                        }
-                        place_overlay(i);
-                    }
+                    place_overlay(i);
                 }
             }
         }
@@ -344,6 +357,10 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             if cr.right > cr.left && cr.left > f.left {
                 pr = (f.right - cr.left) as f32 / sc + 2.0;
             }
+        }
+        // Fallback por WM_NCHITTEST quando a leitura de pixels não acha botões escuros/pretos (ex.: Spotify, Electron).
+        if pr <= 0.0 {
+            pr = medir_patch_r_hittest(h, frame_rect(h), i.botoes_h, sc);
         }
         if pr > 0.0 && (pr - i.patch_r).abs() >= 1.0 {
             i.patch_r = pr;
@@ -620,8 +637,19 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             y += 1;
         }
         // (5) o grupo do app logo antes dos botões do Windows vai para a borda direita (só com a faixa filha)
-        // (com semaforos_direita os botões do Mac ocupam essa borda: o grupo fica onde está, coberto)
-        if i.filho && i.cromo && i.patch_r > 0.0 && !semaforos_direita() {
+        // (com os botões do Mac ocupando essa borda, o grupo fica onde está, coberto)
+        let force_refuse_left = (class_name(h) == "OpusApp" && exe_name() == "winword.exe") || exe_name() == "spotify.exe";
+        if deve_usar_direita_fallback(semaforos_direita(), pr, sobra, cobre, force_refuse_left) {
+            i.direita = true;
+            i.chunk_w = 0;
+            i.gr_w = 0;
+            i.seta_w = 0;
+            recusa = false;
+            porque = 0;
+        } else if !semaforos_direita() && !sobra && !(cobre && force_refuse_left) {
+            i.direita = false;
+        }
+        if i.filho && i.cromo && i.patch_r > 0.0 && !lights_right(i) {
             let pr0 = x1 - (i.patch_r * sc) as i32;
             let need = (24.0 * sc) as i32;
             let mut e1 = -1;
@@ -667,11 +695,11 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
         }
-        if sobra && !recusa {
+        if sobra && !recusa && !i.direita {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
         }
-        if cobre && !recusa {
+        if cobre && !recusa && !i.direita {
             // No Word, o resto pode ser um comando do Acesso Rápido (como Salvar Automaticamente).
             // No Spotify, o desenho pequeno que sobrou pode ser o botão do menu.
             if (class_name(h) == "OpusApp" && exe_name() == "winword.exe") || exe_name() == "spotify.exe" {
@@ -823,7 +851,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     if [i.vazio_x0, i.vazio_x1] != old_vazio {
         conta(h, &format!("vazio das abas {}-{}", i.vazio_x0, i.vazio_x1));
     }
-    if i.chunk_w != old_w || i.chunk_dst != old_dst || i.chunk_src != old_src || [i.seta_x, i.seta_y, i.seta_w, i.seta_h] != old_seta || mudou_coluna || mudou_recusa || img_mudou || [i.gr_w, i.gr_src] != old_gr || [i.vazio_x0, i.vazio_x1] != old_vazio {
+    if i.chunk_w != old_w || i.chunk_dst != old_dst || i.chunk_src != old_src || [i.seta_x, i.seta_y, i.seta_w, i.seta_h] != old_seta || mudou_coluna || mudou_recusa || i.direita != direita_antes || img_mudou || [i.gr_w, i.gr_src] != old_gr || [i.vazio_x0, i.vazio_x1] != old_vazio {
         place_overlay(i);
     }
 }
@@ -1181,6 +1209,30 @@ mod testes {
         assert_eq!(atualizar_coluna(56, false, Some(0)), (56, true));
         assert_eq!(atualizar_coluna(56, true, Some(56)), (56, false));
         assert_eq!(atualizar_coluna(56, true, Some(0)), (0, false));
+    }
+
+    #[test]
+    fn detecta_botoes_em_barra_alta_spotify() {
+        let at = |x: i32, y: i32| {
+            // 3 caption buttons centered vertically around y = 36 (below 30 pt cap).
+            if (33..=39).contains(&y) && ((1120..=1132).contains(&x) || (1166..=1178).contains(&x) || (1212..=1224).contains(&x)) {
+                0xE0E0E0
+            } else {
+                0x121212
+            }
+        };
+        assert_eq!(super::medir_botoes_px(&at, 0x121212, 0, 1240, 0, 3, 30, 1.0).0, 0.0);
+        let found = super::medir_botoes_px(&at, 0x121212, 0, 1240, 0, 3, 56, 1.0).0;
+        assert!(found >= 130.0 && found <= 160.0, "unexpected patch_r={found}");
+    }
+
+    #[test]
+    fn fallback_direita_quando_esquerda_ocupada() {
+        assert!(super::deve_usar_direita_fallback(false, 138.0, true, false, false));
+        assert!(super::deve_usar_direita_fallback(false, 138.0, false, true, true));
+        assert!(!super::deve_usar_direita_fallback(false, 138.0, false, true, false));
+        assert!(!super::deve_usar_direita_fallback(false, 0.0, true, false, false));
+        assert!(!super::deve_usar_direita_fallback(true, 138.0, true, true, true));
     }
 
     #[test]

@@ -515,7 +515,7 @@ unsafe extern "system" fn vigia_uma(w_: HWND, _: LPARAM) -> BOOL {
         let c = class_name(w_);
         let dono = if c == "MacJanelaSombra" {
             HWND(GetPropW(w_, w!("MacSombraDono")).0)
-        } else if c == "MacJanelaCanto" || c == "MacJanelaBarra" {
+        } else if c == "MacJanelaCanto" || c == "MacJanelaBarra" || c == "WacOSSemaforoPilula" {
             owner_of(w_)
         } else {
             HWND::default()
@@ -682,6 +682,67 @@ fn chrome_da_google() -> bool {
     G.load(Ordering::Relaxed) == 1
 }
 
+pub fn classe_custom_excluida(cls: &str) -> bool {
+    matches!(cls, "ApplicationFrameWindow" | "CASCADIA_HOSTING_WINDOW_CLASS" | "Notepad")
+}
+/// Probes the top-right corner with `WM_NCHITTEST` to detect non-Chromium custom-titlebar apps.
+pub fn tem_botoes_custom(h: HWND) -> bool {
+    let f = frame_rect(h);
+    if f.right - f.left < 200 || f.bottom - f.top < 100 {
+        return false;
+    }
+    let sc = scale(h);
+    let x = f.right - (12.0 * sc) as i32;
+    for dy in [12.0f32, 24.0, 36.0] {
+        let y = f.top + (dy * sc) as i32;
+        let l = LPARAM(((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as isize);
+        let mut res = 0usize;
+        let ok = unsafe { SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), l, SMTO_ABORTIFHUNG, 50, Some(&mut res)) }.0 != 0;
+        if ok && res as u32 == HTCLOSE {
+            return true;
+        }
+    }
+    false
+}
+/// Measures the right caption button group width (pt) via horizontal `WM_NCHITTEST` fallback.
+pub fn medir_patch_r_hittest(h: HWND, f: RECT, botoes_h: i32, sc: f32) -> f32 {
+    if f.right - f.left < 200 {
+        return 0.0;
+    }
+    let y = f.top + (botoes_h / 2).clamp((8.0 * sc) as i32, (36.0 * sc) as i32);
+    let x_start = f.right - (8.0 * sc) as i32;
+    let x_min = f.left.max(f.right - (240.0 * sc) as i32);
+    let mut leftmost = -1;
+    let mut saw_any = false;
+    let mut miss_run = 0;
+    MEDINDO_BOTOES.store(true, Ordering::SeqCst);
+    let mut x = x_start;
+    while x >= x_min {
+        let l = LPARAM(((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as isize);
+        let mut res = 0usize;
+        let ok = unsafe { SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), l, SMTO_ABORTIFHUNG, 30, Some(&mut res)) }.0 != 0;
+        if !ok {
+            break;
+        }
+        if matches!(res as u32, HTCLOSE | HTMAXBUTTON | HTMINBUTTON) {
+            leftmost = x;
+            saw_any = true;
+            miss_run = 0;
+        } else if saw_any {
+            miss_run += 4;
+            if miss_run >= (16.0 * sc) as i32 {
+                break;
+            }
+        }
+        x -= 4;
+    }
+    MEDINDO_BOTOES.store(false, Ordering::SeqCst);
+    if saw_any && leftmost >= 0 {
+        ((f.right - leftmost) as f32 / sc + 4.0).clamp(60.0, 240.0)
+    } else {
+        0.0
+    }
+}
 /// 0: não mexe; 1: barra padrão do Windows; 2: barra desenhada pelo próprio app (Chromium/Electron e afins).
 /// showing: chamada no WM_SHOWWINDOW, antes de ficar visível
 pub fn mode(h: HWND, showing: bool) -> i32 {
@@ -740,7 +801,7 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
         // Zen Browser: diálogos com barra própria sem redimensionar (ex. Zen Settings = MozillaDialogClass, resizable=no) também ganham os semáforos do Mac
         let zen_dialog = matches!(cls.as_str(), "MozillaWindowClass" | "MozillaDialogClass") && exe_name() == "zen.exe" && ex & WS_EX_TOPMOST.0 == 0 && wr.right - wr.left >= 400 && wr.bottom - wr.top >= 300;
         let redim = st & WS_THICKFRAME.0 != 0 && st & WS_MAXIMIZEBOX.0 != 0;
-        if ((redim && ((cls == "Chrome_WidgetWin_1" && processo_chromium()) || jogos::classe_barra_propria(&cls) || jogos::discord_phoenix(&cls, &exe_name()))) || zen_dialog) && wr.right - wr.left >= 300 && wr.bottom - wr.top >= 200 {
+        if ((redim && ((cls == "Chrome_WidgetWin_1" && processo_chromium()) || jogos::classe_barra_propria(&cls) || jogos::discord_phoenix(&cls, &exe_name()) || (!classe_custom_excluida(&cls) && tem_botoes_custom(h)))) || zen_dialog) && wr.right - wr.left >= 300 && wr.bottom - wr.top >= 200 {
             return 2;
         }
     }
@@ -1046,6 +1107,9 @@ pub fn patch_r(i: &Info) -> f32 {
         return if lights_right(i) { patch_l(i) } else { 0.0 };
     }
     let mut b = if i.patch_r > 0.0 { i.patch_r } else { PATCH_R };
+    if lights_right(i) {
+        b = b.max(patch_l(i));
+    }
     if i.gr_w > 0 {
         let f = frame_rect(i.owner);
         b = b.max((f.right - f.left - i.gr_src) as f32 / scale(i.owner) + 2.0);
@@ -1101,9 +1165,8 @@ pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
     // o ajuste vale na barra padrão, na unificada do macOS 27 (os apps do WacOS) e nos apps com barra própria
     // (barra_mac_propria=1: Chrome, Discord, Zen...): os três botões vão para o canto direito, na ordem do Windows.
-    // Com ele, a faixa pintada passa a ser a da direita (patch_left devolve 0) e o mj4 não leva mais grupos do app
-    // para o lado dos botões: o que o app desenha à esquerda fica onde está
-    G_DIREITA.load(Ordering::SeqCst)
+    // Quando a esquerda está ocupada em barra própria (ex.: Spotify), i.direita ativa o mesmo modo como fallback.
+    G_DIREITA.load(Ordering::SeqCst) || (i.custom && i.direita)
 }
 /// semaforos_direita=1 (Ajustes > Experimental): o mj4 não move o que o app desenha na barra, os botões do Mac
 /// ocupam a faixa da direita
@@ -2258,6 +2321,22 @@ static G_PROPRIA: AtomicBool = AtomicBool::new(false);
 static G_TAHOE: AtomicBool = AtomicBool::new(false);
 /// semaforos_direita=1 (lights_right)
 static G_DIREITA: AtomicBool = AtomicBool::new(false);
+/// semaforos_ampliar=1: exibe a cápsula ampliada (>200%) ao passar o mouse nos três botões
+static G_AMPLIAR: AtomicBool = AtomicBool::new(false);
+pub fn semaforos_ampliar() -> bool {
+    tema_tahoe();
+    G_AMPLIAR.load(Ordering::SeqCst)
+}
+fn opcao_ampliar(texto: &str) -> bool {
+    comum::ajustes::interpretar(texto).get("semaforos_ampliar").is_some_and(|v| v == "1")
+}
+#[test]
+fn ampliar_exige_opcao_explicita() {
+    for texto in ["", "semaforos_ampliar=0", "semaforos_ampliar=10", "outra=semaforos_ampliar=1"] {
+        assert!(!opcao_ampliar(texto));
+    }
+    assert!(opcao_ampliar("semaforos_ampliar=1"));
+}
 /// cantos_dwm=1: o ajudante elevado troca o raio do DWM pelo do tema (comum::cantos_dwm)
 static G_CANTOS_DWM: AtomicBool = AtomicBool::new(false);
 static LENDO_TEMA: AtomicBool = AtomicBool::new(false);
@@ -2319,6 +2398,7 @@ fn ler_tema() {
     G_GOLDEN.store(s.contains("golden_gate=1"), Ordering::SeqCst);
     G_PROPRIA.store(s.contains("barra_mac_propria=1"), Ordering::SeqCst);
     G_DIREITA.store(direita, Ordering::SeqCst);
+    G_AMPLIAR.store(opcao_ampliar(&String::from_utf8_lossy(&buf)), Ordering::SeqCst);
     G_CANTOS_DWM.store(s.contains("cantos_dwm=1"), Ordering::SeqCst);
     // O pool de leitura e os ganchos da DLL só compartilham a decisão para este processo.
     G_MENU_NATIVO.store(usa_menu_nativo(&String::from_utf8_lossy(&buf), &exe_name()), Ordering::SeqCst);

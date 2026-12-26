@@ -2819,7 +2819,16 @@ pub fn experimental() -> Page {
     propria.detail = "Edge, Chrome, Figma, Discord, VS Code e outros apps que desenham a própria barra ganham os botões do Mac no lugar dos do Windows. Vale para as janelas abertas depois de mudar.".into();
     // pedido no Discord (Tymari): os três botões no canto direito, na ordem do Windows. A DLL relê o ajustes.txt sozinha
     let mut direita = flag1("Botões da janela à direita", "semaforos_direita", "0");
-    direita.detail = "Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.".into();
+    direita.detail = "Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Também vale nos apps com barra própria.".into();
+    let ampliar = flag(
+        &tr_pick("Ampliar botões da janela ao passar o mouse", "Enlarge window buttons on hover"),
+        "semaforos_ampliar",
+        "0",
+        &tr_pick(
+            "Ao passar o mouse nos três botões, abre uma cápsula flutuante com os botões acima de 200% para facilitar o clique.",
+            "Hovering the three window buttons opens a floating pill enlarging them past 200% for easier clicking.",
+        ),
+    );
     // pedido no Discord (IggY): escolher os apps que ficam sem os botões do Mac (janelas-excluidas.txt)
     // os cantos pelo próprio DWM (comum::cantos_dwm): liga pedindo o UAC para instalar o ajudante; recusado, volta
     let cantos = toggle("Cantos do Mac em todos os apps", || setting("cantos_dwm", "0") == "1", |v| {
@@ -2846,7 +2855,7 @@ pub fn experimental() -> Page {
     let controles = toggle("Controles do Mac dentro dos apps", || setting("controles_mac", "1") != "0", |v| {
         set_setting("controles_mac", if v { "1" } else { "0" });
     }, "Botões, caixas de seleção, abas, menus suspensos, campos, listas e barras dos programas do Windows ficam como no Mac, no tema e na cor de destaque escolhidos. Ao desligar, os apps voltam ao desenho do Windows na hora.");
-    let mut linhas = vec![tit, propria, direita, integrada, controles, cantos];
+    let mut linhas = vec![tit, propria, direita, ampliar, integrada, controles, cantos];
     if setting("cantos_dwm", "0") == "1" {
         linhas.push(maxi);
     }

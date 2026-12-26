@@ -1571,6 +1571,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 s().hover_side = -1;
                 s().hover_tool = -1;
                 s().hover_lights = false;
+                comum::semaforo::pilula::sair_origem(h);
                 invalidate();
             }
             return LRESULT(0);
@@ -1994,7 +1995,19 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
             comum::dica::quer(s().hwnd, &dica_ferramenta(ht));
         }
         s().hover_tool = ht;
-        s().hover_lights = hl;
+        if hl != s().hover_lights {
+            s().hover_lights = hl;
+            comum::semaforo::pilula::acompanhar_app(
+                s().hwnd,
+                light_center(0),
+                light_center(1),
+                light_center(2),
+                [true, true, true],
+                comum::semaforo::direita(),
+                s().tahoe_lay,
+                hl,
+            );
+        }
         invalidate();
     }
     if s().ql && inr(&quicklook::ql_panel(), p) {

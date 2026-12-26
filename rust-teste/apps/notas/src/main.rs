@@ -2980,7 +2980,19 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 ampliacao::verde(h, hl && (p.x - light_center(2).x).abs() <= 12.0);
                 if hb != a().hover_btn || hl != a().hover_lights {
                     a().hover_btn = hb;
-                    a().hover_lights = hl;
+                    if hl != a().hover_lights {
+                        a().hover_lights = hl;
+                        semaforo::pilula::acompanhar_app(
+                            h,
+                            light_center(0),
+                            light_center(1),
+                            light_center(2),
+                            [true, true, true],
+                            semaforo::direita(),
+                            comum::semaforo::liquid(),
+                            hl,
+                        );
+                    }
                     invalidate();
                 }
                 if editor_shown() && p.x >= ed_l() {
@@ -3003,6 +3015,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if a().hover_btn >= 0 || a().hover_lights {
                     a().hover_btn = -1;
                     a().hover_lights = false;
+                    semaforo::pilula::sair_origem(h);
                     invalidate();
                 }
             }

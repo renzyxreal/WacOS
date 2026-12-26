@@ -567,7 +567,30 @@ fn allowed(h: HWND, pid: u32, is32: &mut bool) -> Permissao {
         r
     }
 }
-/// 1: barra de título do Windows; 2: barra própria (só vale para Chromium/Electron); 0: não
+fn classe_custom_excluida(cls: &str) -> bool {
+    matches!(cls, "ApplicationFrameWindow" | "CASCADIA_HOSTING_WINDOW_CLASS" | "Notepad")
+}
+fn tem_botoes_custom(h: HWND) -> bool {
+    unsafe {
+        let mut wr = RECT::default();
+        if GetWindowRect(h, &mut wr).is_err() || wr.right - wr.left < 200 || wr.bottom - wr.top < 100 {
+            return false;
+        }
+        let dpi = comum::windows::Win32::UI::HiDpi::GetDpiForWindow(h);
+        let sc = (if dpi == 0 { 96 } else { dpi } as f32 / 96.0).max(0.5);
+        let x = wr.right - (20.0 * sc) as i32;
+        for dy in [12.0f32, 24.0, 36.0] {
+            let y = wr.top + (dy * sc) as i32;
+            let l = LPARAM(((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as isize);
+            let mut res = 0usize;
+            if SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), l, SMTO_ABORTIFHUNG, 50, Some(&mut res)).0 != 0 && res as u32 == HTCLOSE {
+                return true;
+            }
+        }
+        false
+    }
+}
+/// 1: barra de título do Windows; 2: barra própria (Chromium/Electron, famílias conhecidas ou apps com HTCLOSE); 0: não
 fn candidate(h: HWND) -> i32 {
     unsafe {
         if !IsWindow(h).as_bool() || GetAncestor(h, GA_ROOT) != h || !IsWindowVisible(h).as_bool() {
@@ -596,7 +619,12 @@ fn candidate(h: HWND) -> i32 {
         if cls == "MozillaDialogClass" && !ex.contains(WS_EX_NOACTIVATE) && !ex.contains(WS_EX_TOPMOST) && wr.right - wr.left >= 400 && wr.bottom - wr.top >= 300 {
             return 2; // Zen Settings (dialogo com barra própria, resizable=no)
         }
+        let propria_on = shell::setting("barra_mac_propria", "0") == "1";
+        let redim = st.contains(WS_THICKFRAME) && st.contains(WS_MAXIMIZEBOX) && !ex.contains(WS_EX_NOACTIVATE) && !ex.contains(WS_EX_LAYOUTRTL) && wr.right - wr.left >= 300 && wr.bottom - wr.top >= 200;
         if cls != "Chrome_WidgetWin_1" && cls != jogos::CLASSE_GPUI && !jogos::classe_barra_propria(&cls) {
+            if propria_on && redim && !classe_custom_excluida(&cls) && tem_botoes_custom(h) {
+                return 2;
+            }
             return 0;
         }
         if st.contains(WS_THICKFRAME) && st.contains(WS_MAXIMIZEBOX) && !ex.contains(WS_EX_NOACTIVATE) && wr.right - wr.left >= 300 && wr.bottom - wr.top >= 200 {
@@ -738,7 +766,13 @@ fn propria_ok(h: HWND, tipo: i32, pm: &Permissao) -> bool {
     }
     let precisa = shell::setting("barra_mac_propria", "0") == "1"
         || shell::setting(comum::ampliacao::CANTOS_AO_MAXIMIZAR, "0") == "1";
-    if !jogos::classe_barra_propria(&cls) || !precisa {
+    if !jogos::classe_barra_propria(&cls) {
+        if shell::setting("barra_mac_propria", "0") == "1" && !classe_custom_excluida(&cls) && tem_botoes_custom(h) {
+            return pm.ok;
+        }
+        return false;
+    }
+    if !precisa {
         return false;
     }
     // UWP (Configurações do Windows, 07/12/2026): os botões do Windows são desenhados pelo ApplicationFrameHost na

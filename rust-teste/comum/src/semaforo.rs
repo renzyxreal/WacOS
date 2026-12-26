@@ -8,6 +8,9 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 
 use crate::{col, ell, linear, radial, rf, Cor, Global, Ponto};
 
+#[path = "semaforo_pilula.rs"]
+pub mod pilula;
+
 static MAC27_2X: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mac27_2x.bin"));
 static MAC27_1X: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mac27_1x.bin"));
 
@@ -118,6 +121,21 @@ pub fn direita() -> bool {
     let v = crate::ajustes::caminho_padrao()
         .and_then(|p| crate::ajustes::ler(&p).ok())
         .and_then(|m| m.get("semaforos_direita").map(|s| s.starts_with('1')))
+        .unwrap_or(false);
+    *c = (agora | 1, v);
+    v
+}
+/// semaforos_ampliar=1 no ajustes.txt do Shell: exibe a cápsula ampliada (>200%) ao passar o mouse nos três botões.
+static AMPLIAR: Global<(u32, bool)> = Global::new((0, false));
+pub fn ampliar_hover() -> bool {
+    let c = AMPLIAR.get();
+    let agora = unsafe { GetTickCount() };
+    if c.0 != 0 && agora.wrapping_sub(c.0) < 500 {
+        return c.1;
+    }
+    let v = crate::ajustes::caminho_padrao()
+        .and_then(|p| crate::ajustes::ler(&p).ok())
+        .and_then(|m| m.get("semaforos_ampliar").map(|s| s == "1"))
         .unwrap_or(false);
     *c = (agora | 1, v);
     v
