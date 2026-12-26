@@ -588,7 +588,7 @@ pub fn id_of_window(h: HWND) -> String {
     }
     let a = aumid_of_window(h);
     if !a.is_empty() {
-        return format!("aumid:{}", lower(&a));
+        return format!("aumid:{}", lower(sem_perfil_de_sistema(&a)));
     }
     exe
 }
@@ -745,6 +745,12 @@ pub fn load(finder_exe: &str) {
         log!("dock: {} apps fixos", l.len() - 1);
         let mut healed = false;
         for a in l.iter_mut() {
+            let (id, launch) = (sem_perfil_de_sistema(&a.id).to_string(), sem_perfil_de_sistema(&a.launch).to_string());
+            if id != a.id || launch != a.launch {
+                log!("dock: {} estava fixado pela janela de escolha de perfil; corrigido", a.name);
+                (a.id, a.launch) = (id, launch);
+                healed = true;
+            }
             healed |= heal(a);
         }
         if mapas_no_dock() {
@@ -1086,7 +1092,7 @@ pub fn refresh() -> bool {
         let mut x = App { id: id.clone(), exe: exe_of.get(id).cloned().unwrap_or_default(), wins: found[id].clone(), ..Default::default() };
         chrome_icone(&mut x, &mut dirty_icons, &mut salvar_perfis);
         let pacote = id.starts_with("aumid:");
-        x.launch = if pacote { format!("shell:AppsFolder\\{}", aumid_of_window(x.wins[0].hwnd)) } else { exe_of_window(x.wins[0].hwnd) };
+        x.launch = if pacote { format!("shell:AppsFolder\\{}", sem_perfil_de_sistema(&aumid_of_window(x.wins[0].hwnd))) } else { exe_of_window(x.wins[0].hwnd) };
         let mut arq = our_name(if pacote { &x.exe } else { &x.launch });
         if arq.is_empty() {
             arq = base_name(if pacote { &x.exe } else { &x.launch }).to_string();
@@ -2024,6 +2030,16 @@ pub(crate) fn activate_packaged_retry(target: &str) -> bool {
 
 // O item instalado pelo navegador guarda o perfil e o identificador do site.
 // Deixe o Windows executar esse item com os parâmetros originais (#673).
+/// a janela "Quem está usando o Chrome?" (e a do Edge, Brave…) se identifica como "Chrome.UserData.SystemProfile", que
+/// não é um app instalado: guardado no Dock, o ícone não abria mais (ShellExecuteW: 2). Vale o ID do navegador
+fn sem_perfil_de_sistema(id: &str) -> &str {
+    const PERFIL: &str = ".userdata.systemprofile";
+    match id.len().checked_sub(PERFIL.len()) {
+        Some(n) if id.as_bytes()[n..].eq_ignore_ascii_case(PERFIL.as_bytes()) => &id[..n],
+        _ => id,
+    }
+}
+
 fn browser_app_target(id: &str, exe: &str) -> bool {
     let id = lower(id);
     id.contains("._crx_") || id.contains("._app_") || (matches!(lower(base_name(exe)).as_str(), "msedge.exe" | "msedge_proxy.exe") && id.contains('!') && !id.contains("microsoftedge"))
@@ -3318,6 +3334,15 @@ mod dock_match_tests {
         for dir in [&profile, &root, exe.parent().unwrap(), root.parent().unwrap(), &local.join("Google"), &local] {
             fs::remove_dir(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn janela_de_escolha_de_perfil_vale_como_o_navegador() {
+        assert_eq!(sem_perfil_de_sistema("aumid:chrome.userdata.systemprofile"), "aumid:chrome");
+        assert_eq!(sem_perfil_de_sistema(r"shell:AppsFolder\Chrome.UserData.SystemProfile"), r"shell:AppsFolder\Chrome");
+        assert_eq!(sem_perfil_de_sistema("MSEdge.UserData.SystemProfile"), "MSEdge");
+        assert_eq!(sem_perfil_de_sistema("Chrome.UserData.Profile1"), "Chrome.UserData.Profile1");
+        assert_eq!(sem_perfil_de_sistema("Chrome"), "Chrome");
     }
 
     #[test]
