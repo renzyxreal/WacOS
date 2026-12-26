@@ -1812,7 +1812,29 @@ pub fn aparencia_golden() -> Page {
     p.groups.push(g0(vec![icons, folder]));
 
     // ---- Janelas (barras de rolagem), Transparência e Efeitos e o tema do WacOS
-    p.groups.push(g(vec![barras_rolagem_row()], "Janelas", ""));
+    let mut janelas = vec![barras_rolagem_row()];
+    janelas.push(toggle(
+        "Estilo Safari no Zen Browser",
+        || setting("zen_safari_golden", "0") == "1",
+        |v| {
+            set_setting("zen_safari_golden", if v { "1" } else { "0" });
+            crate::zen_safari::aplicar(v, setting("zen_safari_abas_horizontais", "0") == "1");
+            rebuild();
+        },
+        "Aplica a barra superior e a Página Inicial do Safari (Golden Gate) ao perfil ativo do Zen Browser, deixando espaço para os semáforos do WacOS. Reinicie o Zen para ver a mudança. Desligado, restaura os arquivos originais.",
+    ));
+    if setting("zen_safari_golden", "0") == "1" {
+        janelas.push(toggle(
+            "Abas horizontais no Zen Browser",
+            || setting("zen_safari_abas_horizontais", "0") == "1",
+            |v| {
+                set_setting("zen_safari_abas_horizontais", if v { "1" } else { "0" });
+                crate::zen_safari::definir_abas_horizontais(v);
+            },
+            "Alterna entre as abas verticais originais do Zen e abas horizontais em pílula no topo. Reinicie o Zen para aplicar.",
+        ));
+    }
+    p.groups.push(g(janelas, "Janelas", ""));
     p.groups.push(g0(vec![link_subpagina("Transparência e Efeitos", "Transparência e Efeitos", crate::paginas2::transparencia_efeitos, 0xE790, C_BLUE)]));
     let mut tema = tema_row();
     tema.label = "Estilo do WacOS".into();

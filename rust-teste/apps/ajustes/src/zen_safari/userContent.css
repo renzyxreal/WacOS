@@ -1,0 +1,222 @@
+/* WacOS:zen-safari-golden-gate */
+/*
+ * macOS 27 Golden Gate Safari Start Page for Zen Browser (about:newtab / about:home)
+ * Matched to WacOS rust-teste/apps/safari/src/ui.rs (Tema::Golden) and user screenshot.
+ */
+
+@-moz-document url("about:newtab"), url("about:home") {
+  :root {
+    --sf-page-bg: #e3e3e3;
+    --sf-card-bg: rgba(255, 255, 255, 0.86);
+    --sf-card-border: rgba(0, 0, 0, 0.06);
+    --sf-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+    --sf-text: #1d1d1f;
+    --sf-text-muted: rgba(29, 29, 31, 0.62);
+    --sf-edit-bg: rgba(158, 158, 160, 0.90);
+    --sf-edit-hover: rgba(140, 140, 142, 0.95);
+    --sf-edit-fg: #ffffff;
+
+    --newtab-background-color: var(--sf-page-bg) !important;
+    --newtab-text-primary-color: var(--sf-text) !important;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --sf-page-bg: #1e1e1e;
+      --sf-card-bg: rgba(255, 255, 255, 0.08);
+      --sf-card-border: rgba(255, 255, 255, 0.09);
+      --sf-card-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+      --sf-text: #f5f5f7;
+      --sf-text-muted: rgba(245, 245, 247, 0.60);
+      --sf-edit-bg: rgba(255, 255, 255, 0.14);
+      --sf-edit-hover: rgba(255, 255, 255, 0.22);
+      --sf-edit-fg: #f5f5f7;
+    }
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Segoe UI", sans-serif !important;
+    color: var(--sf-text) !important;
+  }
+
+  body:not([style*="background-image"]) {
+    background-color: var(--sf-page-bg) !important;
+  }
+
+  /* Hide redundant Zen logo and center search box so Ctrl+T stays on top URL bar */
+  .logo-and-wordmark,
+  .search-wrapper,
+  .search-inner-wrapper {
+    display: none !important;
+  }
+
+  /* Safari-like centered Start Page column */
+  .outer-wrapper {
+    padding-top: 0 !important;
+  }
+
+  .outer-wrapper main {
+    max-width: 820px !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+    padding: 56px 28px 64px !important;
+  }
+
+  /* Section headers (Favorites / Recent Activity) */
+  .section-title,
+  .section-title span {
+    font-size: 20px !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.02em !important;
+    color: var(--sf-text) !important;
+  }
+
+  .section-title .icon {
+    opacity: 0.75 !important;
+  }
+
+  /* Favorites / Shortcuts tiles: 68x68 rounded 16px Safari app icons */
+  .top-sites-list {
+    gap: 18px 16px !important;
+  }
+
+  .top-site-outer {
+    width: 92px !important;
+    padding: 4px !important;
+    margin: 0 !important;
+    background: transparent !important;
+  }
+
+  .top-site-outer:hover,
+  .top-site-outer.active {
+    background: transparent !important;
+  }
+
+  .top-site-outer .tile {
+    width: 68px !important;
+    height: 68px !important;
+    border-radius: 16px !important;
+    corner-shape: round !important;
+    background: var(--sf-card-bg) !important;
+    border: 1px solid var(--sf-card-border) !important;
+    box-shadow: var(--sf-card-shadow) !important;
+    backdrop-filter: blur(18px) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    overflow: hidden !important;
+    transition: transform 160ms ease, box-shadow 160ms ease !important;
+  }
+
+  .top-site-outer:hover .tile {
+    transform: translateY(-2px) !important;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.22) !important;
+  }
+
+  .top-site-outer .icon-wrapper {
+    width: 46px !important;
+    height: 46px !important;
+    border-radius: 10px !important;
+    corner-shape: round !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    overflow: hidden !important;
+    background-color: transparent !important;
+  }
+
+  .top-site-outer .top-site-icon {
+    width: 100% !important;
+    height: 100% !important;
+    border-radius: 10px !important;
+    corner-shape: round !important;
+    background-color: transparent !important;
+    background-position: center !important;
+    background-repeat: no-repeat !important;
+    background-size: contain !important;
+  }
+
+  .top-site-outer .top-site-icon.rich-icon {
+    background-size: cover !important;
+  }
+
+  .top-site-outer.add-button .tile,
+  .top-site-outer .add-button .tile {
+    background: var(--sf-card-bg) !important;
+    border: 1px solid var(--sf-card-border) !important;
+    box-shadow: var(--sf-card-shadow) !important;
+    border-radius: 16px !important;
+    corner-shape: round !important;
+  }
+
+  .top-site-outer .add-icon,
+  .top-site-outer.add-button .top-site-icon {
+    background-color: transparent !important;
+    fill: var(--sf-text) !important;
+    color: var(--sf-text) !important;
+  }
+
+  .top-site-outer .title {
+    margin-top: 8px !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    color: var(--sf-text) !important;
+    text-align: center !important;
+  }
+
+  .top-site-outer .context-menu-button {
+    opacity: 0 !important;
+    transition: opacity 140ms ease !important;
+  }
+
+  .top-site-outer:hover .context-menu-button,
+  .top-site-outer:focus-within .context-menu-button {
+    opacity: 0.9 !important;
+  }
+
+  /* Recent Activity / Highlights cards */
+  .card-outer,
+  .card-outer .card {
+    border-radius: 18px !important;
+    corner-shape: round !important;
+    background: var(--sf-card-bg) !important;
+    border: 1px solid var(--sf-card-border) !important;
+    box-shadow: var(--sf-card-shadow) !important;
+    backdrop-filter: blur(18px) !important;
+    transition: transform 160ms ease, box-shadow 160ms ease !important;
+  }
+
+  .card-outer:hover {
+    transform: translateY(-2px) !important;
+  }
+
+  .card-outer .card-host-name,
+  .card-outer .card-context {
+    color: var(--sf-text-muted) !important;
+  }
+
+  /* Bottom-right Customize / Edit button: neutral Golden Gate pill */
+  .personalize-button,
+  button.personalize-button {
+    background-color: var(--sf-edit-bg) !important;
+    color: var(--sf-edit-fg) !important;
+    fill: var(--sf-edit-fg) !important;
+    border: 1px solid var(--sf-card-border) !important;
+    border-radius: 999px !important;
+    corner-shape: round !important;
+    box-shadow: var(--sf-card-shadow) !important;
+    backdrop-filter: blur(16px) !important;
+    transition: background-color 140ms ease, transform 140ms ease !important;
+  }
+
+  .personalize-button:hover,
+  button.personalize-button:hover {
+    background-color: var(--sf-edit-hover) !important;
+    transform: translateY(-1px) !important;
+  }
+
+  .personalize-button .icon-settings,
+  button.personalize-button .icon-settings {
+    fill: var(--sf-edit-fg) !important;
+  }
+}

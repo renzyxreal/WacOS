@@ -1623,4 +1623,8 @@
 { L"Arraste arquivos para cá ou cole com Ctrl+V|Drop files here or paste with Ctrl+V", L"Kéo tệp vào đây hoặc dán bằng Ctrl+V" },
 { L"Ctrl+V cola · Enter abre · Del tira · arraste para fora|Ctrl+V pastes · Enter opens · Del removes · drag out", L"Ctrl+V để dán · Enter để mở · Del để gỡ · kéo ra ngoài" },
 { L"processos|processes", L"tiến trình" },
+{ L"Estilo Safari no Zen Browser", L"Giao diện Safari cho Zen Browser" },
+{ L"Aplica a barra superior e a Página Inicial do Safari (Golden Gate) ao perfil ativo do Zen Browser, deixando espaço para os semáforos do WacOS. Reinicie o Zen para ver a mudança. Desligado, restaura os arquivos originais.", L"Áp dụng thanh trên cùng và trang New Tab kiểu Safari (Golden Gate) cho profile Zen Browser đang dùng, chừa chỗ cho 3 nút đèn giao thông của WacOS. Khởi động lại Zen để áp dụng. Khi tắt sẽ khôi phục file gốc." },
+{ L"Abas horizontais no Zen Browser", L"Tab ngang trên Zen Browser" },
+{ L"Alterna entre as abas verticais originais do Zen e abas horizontais em pílula no topo. Reinicie o Zen para aplicar.", L"Chuyển đổi giữa tab dọc gốc của Zen và tab ngang dạng pill kiểu Safari. Khởi động lại Zen để áp dụng." },
 { L"Enter de novo para encerrar todos|Press Enter again to kill all", L"Nhấn Enter lần nữa để buộc thoát tất cả" },

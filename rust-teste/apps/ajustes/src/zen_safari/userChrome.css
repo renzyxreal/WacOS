@@ -1,0 +1,433 @@
+/* WacOS:zen-safari-golden-gate */
+/*
+ * macOS 27 Golden Gate Safari Top Bar for Zen Browser (1.28b+)
+ * Tuned directly from user's macOS 27 Safari reference screenshot & WacOS Tema::Golden.
+ *
+ * Default (uc.safari.horizontal-tabs = false):
+ *   - Styles ONLY the top navigation bar & URL pill.
+ *   - Leaves Zen's vertical tabs, sidebar, workspaces, and essentials untouched.
+ *   - Tip: drag Zen's Workspaces button onto the top bar via Customize Toolbar to
+ *     get the Safari "Personal v" capsule automatically.
+ *
+ * Toggle Vertical <-> Horizontal tabs:
+ *   - Open about:config -> search `uc.safari.horizontal-tabs` -> toggle true/false
+ *   - OR run toggle-tabs.ps1 in this folder.
+ */
+
+:root {
+  --sf-bar-h: 50px;
+  --sf-pill-h: 36px;
+  --sf-radius: 999px;
+
+  /* Light (macOS 27 Safari screenshot) */
+  --sf-bar-bg: #ededf0;
+  --sf-bar-line: rgba(0, 0, 0, 0.08);
+  --sf-pill-bg: rgba(255, 255, 255, 0.72);
+  --sf-pill-bg-focus: #ffffff;
+  --sf-pill-open-bg: #ffffff;
+  --sf-pill-border: rgba(0, 0, 0, 0.09);
+  --sf-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), inset 0 0.5px 0 rgba(255, 255, 255, 0.8);
+  --sf-pill-hover: rgba(0, 0, 0, 0.06);
+  --sf-divider: rgba(0, 0, 0, 0.14);
+  --sf-focus-border: #3b82f6;
+  --sf-focus-ring: 0 0 0 3px rgba(0, 122, 255, 0.26);
+  --sf-text: #1d1d1f;
+  --sf-shadow-open: 0 18px 48px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --sf-tab-active-bg: rgba(255, 255, 255, 0.88);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sf-bar-bg: #282828;
+    --sf-bar-line: rgba(0, 0, 0, 0.45);
+    --sf-pill-bg: rgba(255, 255, 255, 0.08);
+    --sf-pill-bg-focus: rgba(255, 255, 255, 0.14);
+    --sf-pill-open-bg: #1e1e20;
+    --sf-pill-border: rgba(255, 255, 255, 0.11);
+    --sf-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+    --sf-pill-hover: rgba(255, 255, 255, 0.10);
+    --sf-divider: rgba(255, 255, 255, 0.15);
+    --sf-focus-border: #4a9eff;
+    --sf-focus-ring: 0 0 0 3px rgba(74, 158, 255, 0.28);
+    --sf-text: #f5f5f7;
+    --sf-shadow-open: 0 20px 56px rgba(0, 0, 0, 0.48), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+    --sf-tab-active-bg: rgba(255, 255, 255, 0.14);
+  }
+}
+
+/* ==========================================================================
+   Section 1: macOS 27 Safari Top Bar (vertical tabs untouched by default)
+   ========================================================================== */
+
+#zen-appcontent-navbar-wrapper,
+#zen-appcontent-navbar-container {
+  background: var(--sf-bar-bg) !important;
+  border-bottom: 1px solid var(--sf-bar-line) !important;
+  box-shadow: none !important;
+  min-height: var(--sf-bar-h) !important;
+}
+
+#nav-bar {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  min-height: var(--sf-bar-h) !important;
+  padding: 0 10px !important;
+  display: flex !important;
+  align-items: center !important;
+  transition: padding-left 160ms ease !important;
+}
+
+/* Reserve room for WacOS 3 traffic lights when vertical sidebar is collapsed */
+:root[zen-compact-mode="true"] #nav-bar {
+  padding-left: 92px !important;
+}
+
+/* Hide native Windows caption buttons (- [] x) that appear on top-right hover */
+#nav-bar .titlebar-buttonbox-container,
+#zen-appcontent-navbar-wrapper .titlebar-buttonbox-container,
+#zen-appcontent-navbar-container .titlebar-buttonbox-container,
+#nav-bar .titlebar-spacer[type="post-tabs"] {
+  display: none !important;
+  width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+#nav-bar-customization-target {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  width: 100% !important;
+}
+
+/* Paired Back / Forward pill (< | >) with inset vertical divider */
+#back-button,
+#forward-button {
+  position: relative !important;
+  background: var(--sf-pill-bg) !important;
+  border-top: 1px solid var(--sf-pill-border) !important;
+  border-bottom: 1px solid var(--sf-pill-border) !important;
+  box-shadow: var(--sf-pill-shadow) !important;
+  corner-shape: round !important;
+  height: var(--sf-pill-h) !important;
+  min-height: var(--sf-pill-h) !important;
+  width: 36px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+#back-button {
+  border-left: 1px solid var(--sf-pill-border) !important;
+  border-right: none !important;
+  border-radius: var(--sf-radius) 0 0 var(--sf-radius) !important;
+  padding-left: 2px !important;
+}
+
+#back-button::after {
+  content: "" !important;
+  position: absolute !important;
+  right: 0 !important;
+  top: 9px !important;
+  bottom: 9px !important;
+  width: 1px !important;
+  background: var(--sf-divider) !important;
+  pointer-events: none !important;
+}
+
+#forward-button {
+  border-right: 1px solid var(--sf-pill-border) !important;
+  border-left: none !important;
+  border-radius: 0 var(--sf-radius) var(--sf-radius) 0 !important;
+  padding-right: 2px !important;
+  margin-left: -8px !important;
+}
+
+/* Standalone circular capsules matching macOS 27 Safari screenshot */
+#stop-reload-button,
+#nav-bar #zen-toggle-compact-mode,
+#nav-bar #zen-workspaces-button,
+#nav-bar #unified-extensions-button,
+#nav-bar #downloads-button,
+#nav-bar #PanelUI-menu-button,
+#PanelUI-button #PanelUI-menu-button {
+  background: var(--sf-pill-bg) !important;
+  border: 1px solid var(--sf-pill-border) !important;
+  box-shadow: var(--sf-pill-shadow) !important;
+  border-radius: var(--sf-radius) !important;
+  corner-shape: round !important;
+  height: var(--sf-pill-h) !important;
+  min-height: var(--sf-pill-h) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+#stop-reload-button,
+#nav-bar #zen-toggle-compact-mode,
+#nav-bar #unified-extensions-button,
+#nav-bar #downloads-button,
+#nav-bar #PanelUI-menu-button,
+#PanelUI-button #PanelUI-menu-button {
+  width: var(--sf-pill-h) !important;
+  min-width: var(--sf-pill-h) !important;
+}
+
+#nav-bar #zen-toggle-compact-mode {
+  margin-inline: 0 2px !important;
+}
+
+#nav-bar #unified-extensions-button {
+  margin-inline: 0 !important;
+}
+
+#PanelUI-button {
+  margin-inline: 8px 2px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+}
+
+/* Leave comfortable vertical room in sidebar header for WacOS traffic lights */
+#zen-sidebar-top-buttons {
+  min-height: 40px !important;
+}
+
+/* If user drags Workspaces button onto top bar, style it as "Personal v" pill */
+#nav-bar #zen-workspaces-button {
+  width: auto !important;
+  padding: 0 12px !important;
+}
+
+#back-button > .toolbarbutton-icon,
+#forward-button > .toolbarbutton-icon,
+#reload-button > .toolbarbutton-icon,
+#stop-button > .toolbarbutton-icon,
+#nav-bar .toolbarbutton-1 > .toolbarbutton-icon,
+#nav-bar .toolbarbutton-1 > .toolbarbutton-badge-stack {
+  background-color: transparent !important;
+  border-radius: var(--sf-radius) !important;
+  corner-shape: round !important;
+  transition: background-color 140ms ease !important;
+}
+
+#back-button:not([disabled]):hover > .toolbarbutton-icon,
+#forward-button:not([disabled]):hover > .toolbarbutton-icon,
+#reload-button:hover > .toolbarbutton-icon,
+#stop-button:hover > .toolbarbutton-icon,
+#nav-bar .toolbarbutton-1:not([disabled]):hover > .toolbarbutton-icon,
+#nav-bar .toolbarbutton-1:not([disabled]):hover > .toolbarbutton-badge-stack {
+  background: var(--sf-pill-hover) !important;
+}
+
+#nav-bar .toolbarbutton-1 {
+  color: var(--sf-text) !important;
+}
+
+/* Centered wide Safari URL Pill with macOS 27 blue focus ring */
+#urlbar-container {
+  --urlbar-container-height: var(--sf-bar-h) !important;
+  --urlbar-height: var(--sf-pill-h) !important;
+  flex: 1 1 auto !important;
+  max-width: 620px !important;
+  width: 100% !important;
+  margin: 0 auto !important;
+  height: var(--sf-bar-h) !important;
+  min-height: var(--sf-bar-h) !important;
+  padding: 0 4px !important;
+  display: flex !important;
+  align-items: center !important;
+}
+
+#urlbar,
+#urlbar[breakout] {
+  --urlbar-height: var(--sf-pill-h) !important;
+  --urlbar-min-height: var(--sf-pill-h) !important;
+  min-height: var(--sf-pill-h) !important;
+  top: 0 !important;
+  margin-block: 0 !important;
+  border-radius: var(--sf-radius) !important;
+  corner-shape: round !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+#urlbar[breakout][breakout-extend] {
+  top: 7px !important;
+  --urlbar-margin-inline: 0px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+:root #urlbar > #urlbar-background,
+:root #urlbar .urlbar-background,
+:root #urlbar[breakout-extend]:not([open]) > #urlbar-background,
+:root #urlbar[focused]:not([open]) > #urlbar-background {
+  background: var(--sf-pill-bg) !important;
+  border: 1px solid var(--sf-pill-border) !important;
+  border-radius: var(--sf-radius) !important;
+  corner-shape: round !important;
+  box-shadow: var(--sf-pill-shadow) !important;
+  backdrop-filter: blur(20px) !important;
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease !important;
+}
+
+:root #urlbar[focused]:not([open]) > #urlbar-background,
+:root #urlbar[focused]:not([open]) .urlbar-background,
+:root #urlbar[breakout-extend]:not([open]) > #urlbar-background {
+  background: var(--sf-pill-bg-focus) !important;
+  border: 1.5px solid var(--sf-focus-border) !important;
+  box-shadow: var(--sf-focus-ring) !important;
+}
+
+:root #urlbar[open] > #urlbar-background,
+:root #urlbar[open] .urlbar-background {
+  background: var(--sf-pill-open-bg) !important;
+  border: 1px solid var(--sf-pill-border) !important;
+  border-radius: 18px !important;
+  corner-shape: round !important;
+  box-shadow: var(--sf-shadow-open) !important;
+}
+
+#urlbar:not([focused]):not([open]) #urlbar-input {
+  text-align: center !important;
+}
+
+#urlbar[focused] #urlbar-input,
+#urlbar[open] #urlbar-input {
+  text-align: start !important;
+}
+
+#urlbar-input-container,
+#urlbar[breakout][breakout-extend] > #urlbar-input-container {
+  display: flex !important;
+  align-items: center !important;
+  height: var(--sf-pill-h) !important;
+  padding: 0 12px !important;
+  border: none !important;
+}
+
+/* ==========================================================================
+   Section 2: Opt-in Horizontal Tabs (uc.safari.horizontal-tabs = true)
+   ========================================================================== */
+
+@media -moz-pref("uc.safari.horizontal-tabs") {
+  #nav-bar {
+    padding-left: 92px !important;
+  }
+
+  #browser,
+  #main-window {
+    flex-direction: column !important;
+  }
+
+  #navigator-toolbox {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 40px !important;
+    max-height: 40px !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    padding: 0 10px !important;
+    gap: 6px !important;
+    background: var(--sf-bar-bg) !important;
+    border-right: none !important;
+    border-bottom: 1px solid var(--sf-bar-line) !important;
+    overflow: hidden !important;
+  }
+
+  #titlebar,
+  #TabsToolbar,
+  #zen-tabs-wrapper,
+  .zen-workspace-tabs-section,
+  #tabbrowser-tabs,
+  #tabbrowser-arrowscrollbox {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    width: auto !important;
+    height: 36px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #tabbrowser-arrowscrollbox > scrollbox {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 4px !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab {
+    flex: 1 1 160px !important;
+    min-width: 110px !important;
+    max-width: 220px !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab > .tab-stack > .tab-background {
+    border-radius: var(--sf-radius) !important;
+    corner-shape: round !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    box-shadow: none !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab[selected="true"] > .tab-stack > .tab-background {
+    background: var(--sf-tab-active-bg) !important;
+    border-color: var(--sf-pill-border) !important;
+    box-shadow: var(--sf-pill-shadow) !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab:not([selected="true"]):hover > .tab-stack > .tab-background {
+    background: var(--sf-pill-hover) !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab .tab-content {
+    padding: 0 10px !important;
+    gap: 6px !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab .tab-close-button {
+    opacity: 0 !important;
+    transition: opacity 120ms ease !important;
+  }
+
+  #tabbrowser-tabs .tabbrowser-tab:hover .tab-close-button,
+  #tabbrowser-tabs .tabbrowser-tab[selected="true"] .tab-close-button {
+    opacity: 0.75 !important;
+  }
+
+  #zen-sidebar-foot-buttons {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 4px !important;
+  }
+
+  #zen-essentials-wrapper {
+    display: none !important;
+  }
+
+  #zen-appcontent-wrapper {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+}

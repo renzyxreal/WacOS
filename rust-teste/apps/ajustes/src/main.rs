@@ -44,6 +44,7 @@ mod w_tela;
 mod w_tempo;
 mod w_teste;
 mod w_update;
+mod zen_safari;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
