@@ -5174,6 +5174,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             if !cs.open {
                 return LRESULT(0);
             }
+                        // issue #1417: a roda só mexe no volume com o ponteiro em cima do painel; fora dele o painel fecha
+            let ponto = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+            let mut caixa = RECT::default();
+            if GetWindowRect(h, &mut caixa).is_ok() && !PtInRect(&caixa, ponto).as_bool() {
+                close();
+                return LRESULT(0);
+            }
             let v = with_st(|s| s.volume);
             let dz = ((w.0 >> 16) as u16 as i16) as f32 / 120.0;
             set_volume(v + dz * 0.04);
