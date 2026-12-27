@@ -1971,7 +1971,7 @@ fn brush(rt: &ID2D1RenderTarget, c: Cor) -> Option<ID2D1SolidColorBrush> {
 /// o conteúdo do menu (fundo, borda do vidro, itens) num alvo qualquer: a janela, a superfície da composição ou a foto
 unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, clear: bool) {
     let sc = l.scale;
-    let mut bg = if dk { col(0.17, 0.17, 0.18, 0.80) } else { col(0.965, 0.965, 0.965, 0.80) };
+    let mut bg = if dk && sequoia() { col(0.25, 0.25, 0.255, 0.47) } else if dk { col(0.17, 0.17, 0.18, 0.80) } else { col(0.965, 0.965, 0.965, 0.80) };
     // Tahoe: o vidro "regular" da Apple (menus, avisos): tingido e bem menos transparente que o Dock (guia, 52 e 60)
     if tahoe() {
         bg = if dk { col(0.165, 0.165, 0.172, 0.85) } else { col(0.96, 0.96, 0.965, 0.77) };
