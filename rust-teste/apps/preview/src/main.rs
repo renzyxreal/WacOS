@@ -195,6 +195,8 @@ struct App {
     cur: Ann,
     img_px: Vec<u8>,
     img_w: u32,
+    /// a janela já foi ajustada ao tamanho da primeira imagem (só uma vez, como no Pré-Visualização do Mac)
+    ajustada: bool,
     img_h: u32,
     sign: Vec<Vec<Ponto>>,
     sign_capture: bool,
@@ -572,6 +574,10 @@ fn open(path: &str) {
             _ => a.error = tr("Não foi possível abrir este arquivo."),
         }
     }
+    if !a.pdf && a.foto.is_none() && !a.ajustada && !a.pages.is_empty() {
+        a.ajustada = true;
+        janela_do_tamanho_da_imagem();
+    }
     if a.foto.is_none() {
         let p = wz(path);
         unsafe { SHAddToRecentDocs(SHARD_PATHW.0 as u32, Some(p.as_ptr() as *const c_void)) };
@@ -632,6 +638,42 @@ fn neighbor(dir: i32) {
     }
 }
 
+/// a janela do tamanho da imagem (a 100 %), com a barra e a margem; se não couber, encolhe na proporção até 90 % da
+/// área de trabalho do monitor dela. O centro da janela fica no lugar
+fn janela_do_tamanho_da_imagem() {
+    let a = a();
+    let h = a.hwnd;
+    if h.0.is_null() || a.pages.is_empty() {
+        return;
+    }
+    unsafe {
+        if IsZoomed(h).as_bool() {
+            return;
+        }
+        let s = sc();
+        let (iw, ih) = (a.pages[0].w / s, a.pages[0].h / s); // pixels da imagem em pontos
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let wk = mi.rcWork;
+        let mut wr = RECT::default();
+        let mut cr = RECT::default();
+        let _ = GetWindowRect(h, &mut wr);
+        let _ = GetClientRect(h, &mut cr);
+        // o que a moldura soma ao redor da área de desenho (barra do Mac ou do Windows)
+        let (fx, fy) = ((wr.right - wr.left) - cr.right, (wr.bottom - wr.top) - cr.bottom);
+        let (max_w, max_h) = (((wk.right - wk.left) as f32 * 0.9) as i32 - fx, ((wk.bottom - wk.top) as f32 * 0.9) as i32 - fy);
+        let extra_w = 2.0 * MARGIN;
+        let extra_h = 2.0 * MARGIN + a.tb;
+        let caber = (((max_w as f32 / s) - extra_w) / iw).min(((max_h as f32 / s) - extra_h) / ih).min(1.0);
+        let cw = (((iw * caber + extra_w) * s) as i32).max((480.0 * s) as i32);
+        let ch = (((ih * caber + extra_h) * s) as i32).max((360.0 * s) as i32);
+        let (nw, nh) = (cw + fx, ch + fy);
+        let (cx, cy) = ((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
+        let x = (cx - nw / 2).clamp(wk.left, (wk.right - nw).max(wk.left));
+        let y = (cy - nh / 2).clamp(wk.top, (wk.bottom - nh).max(wk.top));
+        let _ = SetWindowPos(h, None, x, y, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
 // ---- geometria
 fn side_w() -> f32 {
     if a().unified && a().side && a().pdf && a().pages.len() > 1 {
@@ -2008,7 +2050,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     invalidate();
                     return LRESULT(0);
                 }
-                if m == WM_MOUSEWHEEL && keys & 0x0008 != 0 {
+                // Ctrl+roda em tudo; numa imagem a roda sozinha também aproxima e afasta (Shift+roda rola para os lados)
+                if m == WM_MOUSEWHEEL && (keys & 0x0008 != 0 || (!a().pdf && keys & 0x0004 == 0 && !a().pages.is_empty())) {
                     set_zoom(zoom() * 1.15f32.powf(d), Some(p));
                 } else if (p.x as f32 / sc()) < side_w() {
                     // a coluna rola sozinha
@@ -2435,6 +2478,7 @@ fn main() {
         cur: Ann::default(),
         img_px: Vec::new(),
         img_w: 0,
+        ajustada: false,
         img_h: 0,
         sign: Vec::new(),
         sign_capture: false,
