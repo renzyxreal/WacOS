@@ -1292,8 +1292,7 @@ fn setup_comp(l: &mut Level) -> bool {
     let Some(c) = COMP.get().as_ref() else { return false };
     let r = (|| -> Result<()> {
         unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(l.hwnd, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const _, 4); // DWMWA_USE_HOSTBACKDROPBRUSH
+            crate::vidro::pede_fundo(l.hwnd);
             let nc = 1u32;
             let _ = DwmSetWindowAttribute(l.hwnd, DWMWINDOWATTRIBUTE(33), &nc as *const _ as *const _, 4); // não arredondar
         }
