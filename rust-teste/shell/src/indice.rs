@@ -809,7 +809,7 @@ fn matches_folded_sub(hay: &[u16], needle: &[u16], fold: &[u16]) -> Option<usize
 }
 
 fn is_word_sep_u16(c: u16) -> bool {
-    matches!(c as u8, b' ' | b'-' | b'_' | b'.') && c <= 127
+    matches!(c as u8, b' ' | b'-' | b'_' | b'.' | b'(' | b'[') && c <= 127
 }
 
 fn eq_folded_ascii(s: &[u16], ascii_lower: &str, fold: &[u16]) -> bool {
@@ -819,6 +819,31 @@ fn eq_folded_ascii(s: &[u16], ascii_lower: &str, fold: &[u16]) -> bool {
 fn ext_slice(name: &[u16]) -> Option<&[u16]> {
     let dot = name.iter().rposition(|&c| c == b'.' as u16)?;
     (dot + 1 < name.len()).then(|| &name[dot + 1..])
+}
+
+/// o que se abre como um programa: um atalho (feito para ser aberto) vale mais que um script ou executável
+fn bonus_abrir(ext: &[u16], fold: &[u16]) -> i32 {
+    let eh = |l: &[&str]| l.iter().any(|e| eq_folded_ascii(ext, e, fold));
+    if eh(&["lnk", "url"]) {
+        25
+    } else if eh(&["bat", "cmd", "exe", "ps1", "ahk"]) {
+        5
+    } else {
+        0
+    }
+}
+
+/// Ordem entre os resultados: com o nome sem a extensão igual ao que foi digitado, o arquivo vale tanto quanto uma
+/// pasta com esse nome, e o que se abre direto vem antes no empate. Sem isto, "10" enchia o limite com as pastas "10"
+/// dos jogos e o "10.bat" nunca aparecia
+fn ordem(name: &[u16], dir: bool, terms: &[Vec<u16>], score: i32, fold: &[u16]) -> i32 {
+    if dir {
+        return score;
+    }
+    let Some(ext) = ext_slice(name) else { return score };
+    let base = &name[..name.len() - ext.len() - 1];
+    let igual = terms.len() == 1 && base.len() == terms[0].len() && base.iter().zip(&terms[0]).all(|(&a, &b)| fold[a as usize] == b);
+    (if igual { score.max(120) } else { score }) + bonus_abrir(ext, fold)
 }
 
 fn matches_kind_u16(dir: bool, name: &[u16], kind: KindFilter, fold: &[u16]) -> bool {
@@ -860,8 +885,8 @@ pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut 
     }
     let ix = IDX.read().unwrap();
     let fold = fold_table();
-    // Min-heap of best `max` hits by (score, mtime, node_id) so we only keep O(max) candidates.
-    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(i32, u64, u32)>> = std::collections::BinaryHeap::with_capacity(max.saturating_add(1));
+    // Min-heap of best `max` hits by (ordem, mtime, node_id) so we only keep O(max) candidates.
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(i32, u64, u32, i32)>> = std::collections::BinaryHeap::with_capacity(max.saturating_add(1));
     for (i, n) in ix.nodes.iter().enumerate() {
         if n.parent == ROOT {
             continue;
@@ -918,7 +943,7 @@ pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut 
             }
             score += 10;
         }
-        let cand = (score, n.mtime, i as u32);
+        let cand = (ordem(s_, n.dir != 0, &pq.terms, score, fold), n.mtime, i as u32, score);
         if heap.len() < max {
             heap.push(std::cmp::Reverse(cand));
         } else if let Some(&std::cmp::Reverse(worst)) = heap.peek() {
@@ -928,9 +953,9 @@ pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut 
             }
         }
     }
-    let mut top: Vec<(i32, u64, u32)> = heap.into_iter().map(|r| r.0).collect();
+    let mut top: Vec<(i32, u64, u32, i32)> = heap.into_iter().map(|r| r.0).collect();
     top.sort_by(|a, b| b.cmp(a));
-    for (score, _, id) in top {
+    for (_, _, id, score) in top {
         let n = &ix.nodes[id as usize];
         out.push(Hit { path: path_of(&ix, id), name: name_of(&ix, n), dir: n.dir != 0, score });
     }
@@ -987,6 +1012,32 @@ mod search_tests {
             search("tax report", 1, || false, &mut out);
             assert_eq!(out.len(), 1);
             assert_eq!(out[0].name, "Tax_Report_2026.pdf");
+        });
+    }
+
+    #[test]
+    fn arquivo_com_o_nome_digitado_nao_some_entre_pastas_iguais() {
+        with_test_index(|| {
+            {
+                let mut ix = IDX.write().unwrap();
+                for i in 0..80 {
+                    add_node(&mut ix, 1, "10", true, 1000 + i);
+                }
+                add_node(&mut ix, 2, "10.bat", false, 5);
+                add_node(&mut ix, 2, "100.bat", false, 6);
+                for i in 0..80 {
+                    add_node(&mut ix, 1, "warper.py", false, 1000 + i);
+                }
+                add_node(&mut ix, 2, "Chrome (WARP).lnk", false, 7);
+            }
+            let mut out = Vec::new();
+            search("10", 60, || false, &mut out);
+            assert_eq!(out.len(), 60);
+            assert_eq!(out[0].name, "10.bat");
+            assert_eq!(out[0].score, 100); // a nota que disputa o melhor resultado com os apps não muda
+            out.clear();
+            search("warp", 60, || false, &mut out);
+            assert_eq!(out[0].name, "Chrome (WARP).lnk");
         });
     }
 }

@@ -1121,6 +1121,15 @@ fn kind_of(path: &str, dir: bool) -> Kind {
         Kind::Other
     }
 }
+/// o nome de um atalho sem o ".lnk"; None = não é atalho
+fn nome_do_atalho(name: &str) -> Option<&str> {
+    let i = name.len().checked_sub(4)?;
+    name.get(i..).filter(|e| e.eq_ignore_ascii_case(".lnk")).map(|_| &name[..i])
+}
+fn atalho_de_app(nome: &str) -> bool {
+    let n = fold(nome);
+    with_dados(|d| d.apps.iter().any(|a| a.lower == n))
+}
 /// Com o índice próprio pronto (indice.rs): tudo na memória, milissegundos. Sem ele (abrindo): o do Windows Search por
 /// ADO, como no C++ (só pelo nome, os mais usados recentemente primeiro). Sem nenhum dos dois (modo foto, serviço parado)
 /// a busca anda pelas pastas do usuário (Mesa, Documentos, Downloads, Imagens, Músicas, Vídeos) até 3 níveis, pelo nome
@@ -1130,9 +1139,12 @@ fn search_files(gen: i32, q: String) {
     if indice::ready() {
         let mut hits = Vec::new();
         indice::search(&fq, 60, || gen != GEN.load(Ordering::Relaxed), &mut hits);
-        for h in hits {
-            if h.name.to_lowercase().ends_with(".lnk") {
-                continue; // atalhos: os apps já aparecem
+        for mut h in hits {
+            if let Some(nome) = nome_do_atalho(&h.name) {
+                if atalho_de_app(nome) {
+                    continue; // o app com esse nome já aparece
+                }
+                h.name.truncate(nome.len()); // como no Windows, sem o ".lnk"
             }
             let detail = h.path.rsplit_once('\\').map(|x| x.0.to_string()).unwrap_or_default();
             out.push(Res { kind: kind_of(&h.path, h.dir), name: h.name, target: h.path, detail, score: h.score });
