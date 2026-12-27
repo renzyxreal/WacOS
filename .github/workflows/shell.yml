@@ -1,0 +1,17 @@
+name: shell
+on: [push, workflow_dispatch]
+jobs:
+  shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-teste
+      - run: cargo build --release -p wacos-shell
+        working-directory: rust-teste
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shell-exe
+          path: "rust-teste/**/release/WacOSShell.exe"
+          if-no-files-found: error
