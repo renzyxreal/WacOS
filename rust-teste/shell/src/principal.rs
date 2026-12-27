@@ -2522,6 +2522,12 @@ fn auto_appearance() {
         let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ImmersiveColorSet").0 as isize), SMTO_ABORTIFHUNG, 200, None);
     });
 }
+/// o Shell reabre (o novo sobe e só então este sai)
+pub(crate) fn pede_reinicio() {
+    unsafe {
+        let _ = PostMessageW(msg(), reg_msg("ShellReiniciar"), WPARAM(0), LPARAM(0));
+    }
+}
 fn reg_msg(n: &str) -> u32 {
     unsafe { RegisterWindowMessageW(pc(&wz(n))) }
 }
@@ -2891,6 +2897,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         refresh_after_session_change(); // #509
         if w_.0 as u32 == WTS_SESSION_UNLOCK {
+            crate::vidro_vigia::confere_logo();
             // as janelas voltam para dentro da área da barra de menus na hora (#569)
             hide_taskbars();
             crate::limites::reconferir_todas();
@@ -3312,6 +3319,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 }
                 1 => {
                     finish_reload(); // recover if posting the worker notification failed
+                    crate::vidro_vigia::tique();
                     {
                         // issue #335: a Economia de energia liga e desliga sem aviso nos ajustes: o vidro é refeito
                         static SEM_T: AtomicI32 = AtomicI32::new(-1);
@@ -3767,6 +3775,7 @@ pub fn rodar(args: &[String]) -> i32 {
         if !crate::clima_barra::create(hi) {
             log!("clima_barra: janela não criada");
         }
+        crate::vidro_vigia::create(hi);
         if !crate::foco_barra::create(hi) {
             log!("foco_barra: janela não criada");
         }
