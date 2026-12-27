@@ -76,3 +76,34 @@ fn pergunta() -> bool {
     }
     ok
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Energia {
+    Repousar,
+    Desligar,
+    Reiniciar,
+}
+
+/// Executa Repousar, Desligar ou Reiniciar a partir de um atalho de teclado, respeitando `confirmar_atalho_energia`.
+pub fn energia(acao: Energia) {
+    let confirmar = shell::setting("confirmar_atalho_energia", "1") != "0";
+    if confirmar {
+        match acao {
+            Energia::Repousar => alertas::confirm(
+                &tr_pick("Tem certeza de que deseja colocar o computador em repouso agora?", "Are you sure you want to put the computer to sleep now?"),
+                "",
+                &tr("Repousar"),
+                Box::new(crate::bloqueio::repousar),
+                menubar::icone_pc(),
+            ),
+            Energia::Desligar => menubar::acao_da_apple(106),
+            Energia::Reiniciar => menubar::acao_da_apple(105),
+        }
+    } else {
+        match acao {
+            Energia::Repousar => crate::bloqueio::repousar(),
+            Energia::Desligar => menubar::shutdown(EWX_POWEROFF),
+            Energia::Reiniciar => menubar::shutdown(EWX_REBOOT),
+        }
+    }
+}

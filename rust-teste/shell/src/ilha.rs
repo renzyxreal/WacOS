@@ -182,7 +182,11 @@ const TAB_SHELF: usize = 3;
 const TAB_STATS: usize = 4;
 const TAB_IA: usize = 5; // só com a IA ligada (ilha_ia)
 const TAB_CLAUDE: usize = 6; // só com ilha_claude ligado (ilha_claude_ui.rs)
-const TAB_N: usize = 7;
+const TAB_CALENDAR: usize = 7; // só com ilha_pag_calendario ligado
+const TAB_CONTROL: usize = 8; // só com ilha_pag_controle ligado
+const TAB_N: usize = 9;
+const IDLE_PILL_W: f32 = 152.0;
+const IDLE_PILL_H: f32 = 24.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hud {
     Vol,
@@ -423,6 +427,18 @@ enum HitId {
     MedioBtn,
     MedioBg,
     MedioTab,
+    IdleDate,
+    IdleWater,
+    CalPrevMonth,
+    CalNextMonth,
+    CalDay,
+    CalAddTask,
+    CcBrilhoV,
+    CcVolumeV,
+    CcAirplane,
+    CcLock,
+    CcShot,
+    CcPower,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -448,6 +464,8 @@ struct Fonts {
     small_r: IDWriteTextFormat,
     small_c: IDWriteTextFormat,
     wing_r: IDWriteTextFormat,
+    wing_c: IDWriteTextFormat,
+    tiny_c: IDWriteTextFormat,
     big: IDWriteTextFormat,
     val: IDWriteTextFormat,
     chip: IDWriteTextFormat,
@@ -577,6 +595,34 @@ struct S {
     /// o Claude na Ilha: o ajuste e o último estado lido (ilha_claude_ui.rs)
     claude_on: bool,
     cl: crate::ilha_claude::Estado,
+    idle_rodar: bool,
+    idle_hora: bool,
+    idle_bat: bool,
+    idle_data: bool,
+    bat_anel: bool,
+    idle_slot: usize,
+    idle_at: f64,
+    idle_min: u16,
+    chrome_encolher: bool,
+    chrome_ativo: bool,
+    chrome_expandido: bool,
+    idle_layout_on: bool,
+    idle_slots: [comum::ilha_idle::IdleMod; 3],
+    idle_cpu: i32,
+    idle_ram: i32,
+    idle_last_cpu: (u64, u64, u64),
+    agua_cnt: i32,
+    pag_cal: bool,
+    pag_cc: bool,
+    cal_year: i32,
+    cal_month: i32,
+    cal_day: i32,
+    cal_digitando: bool,
+    cal_texto: String,
+    cc_airplane: bool,
+    cc_prev_radios: [bool; 2],
+    cc_vert_box: [RectF; 2],
+    hora_tam: f32,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -685,6 +731,34 @@ fn s() -> &'static mut S {
         foto: None,
         claude_on: false,
         cl: Default::default(),
+        idle_rodar: false,
+        idle_hora: true,
+        idle_bat: true,
+        idle_data: false,
+        bat_anel: false,
+        idle_slot: 0,
+        idle_at: 0.0,
+        idle_min: u16::MAX,
+        chrome_encolher: false,
+        chrome_ativo: false,
+        chrome_expandido: false,
+        idle_layout_on: false,
+        idle_slots: comum::ilha_idle::PADRAO,
+        idle_cpu: 0,
+        idle_ram: 0,
+        idle_last_cpu: (0, 0, 0),
+        agua_cnt: 0,
+        pag_cal: false,
+        pag_cc: false,
+        cal_year: 0,
+        cal_month: 0,
+        cal_day: 0,
+        cal_digitando: false,
+        cal_texto: String::new(),
+        cc_airplane: false,
+        cc_prev_radios: [false, false],
+        cc_vert_box: [RectF::default(), RectF::default()],
+        hora_tam: 11.5,
     })
 }
 static WND: AtomicIsize = AtomicIsize::new(0);
@@ -802,6 +876,257 @@ fn priv_efetivo(reg: i32) -> i32 {
 const TM_PRIVSEM: usize = 148;
 /// a saída animada para um vídeo em tela cheia passou do tempo (o relógio de quadros parou): some de vez
 const TM_SOME: usize = 149;
+const TM_IDLE: usize = 151;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum IdleSlot {
+    Hora,
+    Bateria,
+    Data,
+}
+fn idle_items_for(rodar: bool, hora: bool, bat: bool, data: bool, has_battery: bool) -> Vec<IdleSlot> {
+    let mut v = Vec::with_capacity(3);
+    if rodar {
+        if hora {
+            v.push(IdleSlot::Hora);
+        }
+        if bat && has_battery {
+            v.push(IdleSlot::Bateria);
+        }
+        if data {
+            v.push(IdleSlot::Data);
+        }
+    } else if data {
+        v.push(IdleSlot::Data);
+    }
+    v
+}
+fn idle_items() -> Vec<IdleSlot> {
+    let st = s();
+    idle_items_for(st.idle_rodar, st.idle_hora, st.idle_bat, st.idle_data, st.has_battery)
+}
+fn idle_slot_now() -> Option<IdleSlot> {
+    let items = idle_items();
+    if items.is_empty() {
+        return None;
+    }
+    Some(items[s().idle_slot % items.len()])
+}
+fn idle_slot_ms(slot: IdleSlot) -> f64 {
+    match slot {
+        IdleSlot::Hora => 10_000.0,
+        IdleSlot::Bateria => 3_000.0,
+        IdleSlot::Data => 4_000.0,
+    }
+}
+fn chrome_encolhido() -> bool {
+    let st = s();
+    st.chrome_encolher && st.chrome_ativo && !st.chrome_expandido
+}
+fn is_chrome_exe(exe: &str) -> bool {
+    exe.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("chrome.exe"))
+}
+fn is_browser_exe(exe: &str) -> bool {
+    exe.rsplit(['\\', '/']).next().is_some_and(|n| {
+        n.eq_ignore_ascii_case("chrome.exe")
+            || n.eq_ignore_ascii_case("msedge.exe")
+            || n.eq_ignore_ascii_case("brave.exe")
+            || n.eq_ignore_ascii_case("firefox.exe")
+            || n.eq_ignore_ascii_case("opera.exe")
+            || n.eq_ignore_ascii_case("vivaldi.exe")
+            || n.eq_ignore_ascii_case("zen.exe")
+            || n.eq_ignore_ascii_case("arc.exe")
+    })
+}
+fn is_chrome_window(h: HWND) -> bool {
+    !h.0.is_null() && is_browser_exe(&crate::apps::exe_of_window(h))
+}
+fn cal_today_ymd() -> (i32, i32, i32) {
+    let now = unsafe { comum::windows::Win32::System::SystemInformation::GetLocalTime() };
+    (now.wYear as i32, now.wMonth as i32, now.wDay as i32)
+}
+fn cal_days_in_month(y: i32, m: i32) -> i32 {
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+fn cal_first_weekday_mon(y: i32, m: i32) -> i32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y2 = if m < 3 { y - 1 } else { y };
+    let m_idx = (m - 1).clamp(0, 11) as usize;
+    let sun0 = (y2 + y2 / 4 - y2 / 100 + y2 / 400 + T[m_idx] + 1).rem_euclid(7);
+    (sun0 + 6) % 7
+}
+fn cal_shift_month(y: i32, m: i32, delta: i32) -> (i32, i32) {
+    let tot = y * 12 + (m - 1) + delta;
+    (tot.div_euclid(12), tot.rem_euclid(12) + 1)
+}
+fn cal_month_name(m: i32) -> &'static str {
+    const NOMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    NOMES.get((m - 1).clamp(0, 11) as usize).copied().unwrap_or("January")
+}
+fn cal_header_date_text() -> String {
+    use comum::windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS};
+    unsafe {
+        let now = comum::windows::Win32::System::SystemInformation::GetLocalTime();
+        let mut b = [0u16; 64];
+        let loc = wz("en-US");
+        let fmt_w = wz("ddd d MMM yyyy");
+        let n = GetDateFormatEx(pc(&loc), ENUM_DATE_FORMATS_FLAGS(0), Some(&now), pc(&fmt_w), Some(&mut b), None);
+        if n > 0 {
+            return from_w(&b);
+        }
+        GetDateFormatEx(pc(&loc), DATE_SHORTDATE, Some(&now), PCWSTR::null(), Some(&mut b), None);
+        from_w(&b)
+    }
+}
+fn agua_sync_day() {
+    let (y, m, d) = cal_today_ymd();
+    let key = format!("{y:04}-{m:02}-{d:02}");
+    let st = s();
+    if shell::setting("ilha_agua_data", "") != key {
+        st.agua_cnt = 0;
+        shell::set_setting("ilha_agua_data", &key);
+        shell::set_setting("ilha_agua_cnt", "0");
+    } else {
+        st.agua_cnt = shell::setting("ilha_agua_cnt", "0").trim().parse::<i32>().unwrap_or(0).clamp(0, 99);
+    }
+}
+fn agua_inc() {
+    agua_sync_day();
+    let st = s();
+    st.agua_cnt = (st.agua_cnt + 1).clamp(0, 99);
+    shell::set_setting("ilha_agua_cnt", &st.agua_cnt.to_string());
+    if !st.running {
+        paint();
+    }
+}
+fn sample_idle_sys() {
+    let st = s();
+    unsafe {
+        let (mut fi, mut fk, mut fu) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if GetSystemTimes(Some(&mut fi), Some(&mut fk), Some(&mut fu)).is_ok() {
+            let q = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+            let (i, k, u) = (q(fi), q(fk), q(fu));
+            let (li, lk, lu) = st.idle_last_cpu;
+            if lk != 0 {
+                let di = i.saturating_sub(li);
+                let dt = k.saturating_sub(lk) + u.saturating_sub(lu);
+                if dt > 0 {
+                    st.idle_cpu = ((1.0 - di as f32 / dt as f32) * 100.0).round().clamp(0.0, 100.0) as i32;
+                }
+            }
+            st.idle_last_cpu = (i, k, u);
+        }
+        let mut ms = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        if GlobalMemoryStatusEx(&mut ms).is_ok() {
+            st.idle_ram = (ms.dwMemoryLoad as i32).clamp(0, 100);
+        }
+        let mut ps = SYSTEM_POWER_STATUS::default();
+        if GetSystemPowerStatus(&mut ps).is_ok() && ps.BatteryFlag & 128 == 0 && ps.BatteryLifePercent <= 100 {
+            st.bat_ac = ps.ACLineStatus == 1;
+            st.bat_pct = ps.BatteryLifePercent as i32;
+        }
+    }
+}
+fn strip_am_pm(s: &str) -> String {
+    let t = s.trim();
+    for suf in [" AM", " PM", " am", " pm", " a.m.", " p.m.", "AM", "PM"] {
+        if let Some(p) = t.strip_suffix(suf) {
+            return p.trim().to_string();
+        }
+    }
+    t.to_string()
+}
+fn idle_time_text() -> String {
+    use comum::windows::Win32::Globalization::{GetTimeFormatEx, TIME_FORMAT_FLAGS, TIME_NOTIMEMARKER, TIME_NOSECONDS};
+    unsafe {
+        let now = comum::windows::Win32::System::SystemInformation::GetLocalTime();
+        let mut b = [0u16; 64];
+        let loc = wz(idioma::locale());
+        GetTimeFormatEx(pc(&loc), TIME_FORMAT_FLAGS(TIME_NOSECONDS.0 | TIME_NOTIMEMARKER.0), Some(&now), PCWSTR::null(), Some(&mut b));
+        strip_am_pm(&from_w(&b))
+    }
+}
+fn idle_date_text() -> String {
+    use comum::windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS};
+    unsafe {
+        let now = comum::windows::Win32::System::SystemInformation::GetLocalTime();
+        let mut b = [0u16; 64];
+        let loc = wz(idioma::locale());
+        let fmt_w = wz("ddd, d MMM");
+        let n = GetDateFormatEx(pc(&loc), ENUM_DATE_FORMATS_FLAGS(0), Some(&now), pc(&fmt_w), Some(&mut b), None);
+        if n > 0 {
+            return from_w(&b);
+        }
+        GetDateFormatEx(pc(&loc), DATE_SHORTDATE, Some(&now), PCWSTR::null(), Some(&mut b), None);
+        from_w(&b)
+    }
+}
+fn idle_date_compact_text() -> String {
+    use comum::windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS};
+    unsafe {
+        let now = comum::windows::Win32::System::SystemInformation::GetLocalTime();
+        let mut b = [0u16; 64];
+        let loc = wz("en-US");
+        let fmt_w = wz("ddd d");
+        let n = GetDateFormatEx(pc(&loc), ENUM_DATE_FORMATS_FLAGS(0), Some(&now), pc(&fmt_w), Some(&mut b), None);
+        if n > 0 {
+            return from_w(&b);
+        }
+        GetDateFormatEx(pc(&loc), DATE_SHORTDATE, Some(&now), PCWSTR::null(), Some(&mut b), None);
+        from_w(&b)
+    }
+}
+fn idle_local_sec_f() -> (u16, f32) {
+    let now = unsafe { comum::windows::Win32::System::SystemInformation::GetLocalTime() };
+    (now.wMinute, now.wSecond as f32 + now.wMilliseconds as f32 / 1000.0)
+}
+/// Estado da animação sutil de olhos piscando no repouso (alpha, desvio horizontal, abertura vertical 0..1)
+fn idle_eye_state(sec_f: f32) -> Option<(f32, f32, f32)> {
+    let u = if (14.0..18.0).contains(&sec_f) {
+        sec_f - 14.0
+    } else if (38.0..42.0).contains(&sec_f) {
+        sec_f - 38.0
+    } else {
+        return None;
+    };
+    let a = (u / 0.25).min((4.0 - u) / 0.25).clamp(0.0, 1.0);
+    if anim::reduce_motion() {
+        return Some((a, 0.0, 1.0));
+    }
+    let look = ((u - 0.6) * 1.6).sin() * 1.5 * ((u - 0.2).max(0.0) / 0.4).min(1.0).min(((3.8 - u).max(0.0) / 0.4).min(1.0));
+    let blink = if (1.60..1.88).contains(&u) {
+        let p = ((u - 1.60) / 0.28 * std::f32::consts::PI).sin();
+        (1.0 - 0.85 * p).clamp(0.15, 1.0)
+    } else {
+        1.0
+    };
+    Some((a, look, blink))
+}
+/// Espiada da data + reloginho por ~5 s uma vez por minuto
+fn idle_date_peek_alpha(sec_f: f32) -> f32 {
+    if !(0.0..5.0).contains(&sec_f) {
+        return 0.0;
+    }
+    (sec_f / 0.25).min((5.0 - sec_f) / 0.25).clamp(0.0, 1.0)
+}
+fn idle_anim_ativo(sec_f: f32) -> bool {
+    (0.0..5.1).contains(&sec_f) || (13.8..18.2).contains(&sec_f) || (37.8..42.2).contains(&sec_f)
+}
+fn abrir_calendario() {
+    let app = format!("{}\\{}", shell::dir(), comum::nomes::EXE_CALENDAR);
+    if std::path::Path::new(&app).exists() {
+        shell::abrir(Some("open"), &app, "", &shell::dir(), SW_SHOWNORMAL);
+    } else {
+        shell::abrir(Some("open"), "outlookcal:", "", "", SW_SHOWNORMAL);
+    }
+}
 
 // ================= mídia (thread própria, por eventos)
 struct MediaShared {
@@ -2694,15 +3019,18 @@ fn head_h() -> f32 {
 }
 fn top_off() -> f32 {
     let sobe = s().sobe.x;
+    if chrome_encolhido() {
+        return -sobe * 12.0;
+    }
     if notch() {
         -sobe * (s().bar_pt + 6.0)
     } else {
         let st = s();
-        let base = ((st.bar_pt - PILL_H) / 2.0).max(0.0);
+        let base = ((st.bar_pt - IDLE_PILL_H) / 2.0).max(0.0);
         // o painel grande no estilo Ilha desce para baixo da barra de menus (01/12/2026: em cima dela, a barra roubava os
         // cliques do trilho de ícones); a descida anda com a mola do painel
         let alvo = if ia().grande && st.mode == Mode::Open { st.bar_pt + 6.0 } else { base };
-        mola_k(K_TOPO, alvo, 0.42, 0.75, 0.05, None) - sobe * (base + PILL_H + 6.0)
+        mola_k(K_TOPO, alvo, 0.42, 0.75, 0.05, None) - sobe * (base + IDLE_PILL_H + 6.0)
     }
 }
 const K_TOPO: u64 = 0xA100_0000_0000_0040;
@@ -2788,30 +3116,35 @@ fn size_of(m: Mode) -> Size {
         };
     }
     if notch() {
-        let h = st.bar_pt;
+        let compact = chrome_encolhido();
+        let h = if compact { 8.0 } else { st.bar_pt };
         if liquid::leopard() {
             // o HUD do 10.5 pendurado reto da barra, cantos de painel 6/10
             return match m {
-                Mode::Idle => sz(NOTCH_W + pv, h, 0.0, 6.0),
-                Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
-                Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 0.0, 6.0),
-                Mode::Peek => sz(320.0, h + 50.0, 0.0, 10.0),
-                Mode::Open => sz(OPEN_W, h + BODY_H + letra_h(), 0.0, 10.0),
-                Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 0.0, 4.0),
+                Mode::Idle => sz(if compact { 28.0 } else { NOTCH_W } + pv, h, 0.0, if compact { 4.0 } else { 6.0 }),
+                Mode::Media | Mode::Timer | Mode::Claude => sz(if compact { 48.0 } else { NOTCH_W + 2.0 * WING_ACT } + pv, if compact { 10.0 } else { h }, 0.0, if compact { 5.0 } else { 6.0 }),
+                Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, st.bar_pt, 0.0, 6.0),
+                Mode::Peek => sz(320.0, st.bar_pt + 50.0, 0.0, 10.0),
+                Mode::Open => sz(OPEN_W, st.bar_pt + BODY_H + letra_h(), 0.0, 10.0),
+                Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, st.bar_pt * 0.5, 0.0, 4.0),
             };
         }
         return match m {
-            Mode::Idle => sz(NOTCH_W + pv, h, 6.0, 9.0),
-            Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
-            Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 6.0, 9.0),
-            Mode::Peek => sz(320.0 + 24.0, h + 50.0, 12.0, 20.0),
-            Mode::Open => sz(OPEN_W + 38.0, h + BODY_H + letra_h(), 19.0, 24.0), // com as orelhas (19 em cima, 24 embaixo)
-            Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 4.0, 6.0),
+            Mode::Idle => sz(if compact { 34.0 } else { NOTCH_W } + pv, h, if compact { 2.5 } else { 6.0 }, if compact { 4.0 } else { 9.0 }),
+            Mode::Media | Mode::Timer | Mode::Claude => sz(if compact { 54.0 } else { NOTCH_W + 2.0 * WING_ACT } + pv, if compact { 10.0 } else { h }, if compact { 2.5 } else { 6.0 }, if compact { 5.0 } else { 9.0 }),
+            Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, st.bar_pt, 6.0, 9.0),
+            Mode::Peek => sz(320.0 + 24.0, st.bar_pt + 50.0, 12.0, 20.0),
+            Mode::Open => sz(OPEN_W + 38.0, st.bar_pt + BODY_H + letra_h(), 19.0, 24.0), // com as orelhas (19 em cima, 24 embaixo)
+            Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, st.bar_pt * 0.5, 4.0, 6.0),
         };
     }
+    let compact = chrome_encolhido();
+    let idle_w = if compact { 28.0 } else { IDLE_PILL_W };
+    let (idle_h, idle_r) = if compact { (8.0, 4.0) } else { (IDLE_PILL_H, IDLE_PILL_H / 2.0) };
+    let (act_h, act_r) = if compact { (10.0, 5.0) } else { (PILL_H, 11.0) };
     match m {
-        Mode::Idle => sz(112.0 + pv, PILL_H, 11.0, 11.0),
-        Mode::Media | Mode::Timer | Mode::Claude => sz(150.0 + pv, PILL_H, 11.0, 11.0),
+        Mode::Idle => sz(idle_w + pv, idle_h, idle_r, idle_r),
+        Mode::Media | Mode::Timer | Mode::Claude => sz(if compact { 48.0 } else { 150.0 } + pv, act_h, act_r, act_r),
         Mode::Hud => sz(176.0, PILL_H, 11.0, 11.0),
         Mode::Peek => sz(320.0, 54.0, 20.0, 20.0),
         Mode::Open => {
@@ -2829,6 +3162,7 @@ fn size_of(m: Mode) -> Size {
 }
 /// o TM_STATS está armado (GitLab #27: armar uma vez só)
 static STATS_ARMADO: AtomicBool = AtomicBool::new(false);
+static IDLE_RITMO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// o período armado do TM_IA (0 = desligado)
 static RITMO_IA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn update_timers() {
@@ -2861,6 +3195,23 @@ fn update_timers() {
             }
         } else if STATS_ARMADO.swap(false, Ordering::Relaxed) {
             let _ = KillTimer(st.wnd, TM_STATS);
+        }
+        if st.shown && st.mode == Mode::Idle && !chrome_encolhido() && !crate::leve::tela_apagada() {
+            let (_, sec_f) = idle_local_sec_f();
+            let animando = !st.idle_layout_on && idle_anim_ativo(sec_f);
+            let ms = if animando {
+                if crate::leve::economia() { 66 } else { 33 }
+            } else {
+                250
+            };
+            if IDLE_RITMO.swap(ms, Ordering::Relaxed) != ms {
+                if st.idle_layout_on {
+                    sample_idle_sys();
+                }
+                SetTimer(st.wnd, TM_IDLE, ms, None);
+            }
+        } else if IDLE_RITMO.swap(0, Ordering::Relaxed) != 0 {
+            let _ = KillTimer(st.wnd, TM_IDLE);
         }
         // a IA: barrinhas e pontinhos a 30 q/s só enquanto ouve, pensa ou fala
         let a = ia();
@@ -3057,6 +3408,9 @@ fn update() {
         }
         st.mode = m;
         st.mode_at = now;
+        if m == Mode::Idle {
+            st.idle_at = now;
+        }
         st.hits.clear();
         if m != Mode::Open {
             st.hover_hit = HitId::None;
@@ -3856,15 +4210,7 @@ fn ia_pc(c: &str, a: &str) -> String {
                 tr("Suspendendo")
             }
             "screenshot" => {
-                unsafe {
-                    let msg = RegisterWindowMessageW(w!("SequoiaCaptura"));
-                    match FindWindowW(w!("SequoiaCapturaMsg"), PCWSTR::null()) {
-                        Ok(hw) if !hw.0.is_null() => {
-                            let _ = PostMessageW(hw, msg, WPARAM(3), LPARAM(0));
-                        }
-                        _ => shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), comum::nomes::EXE_SCREENSHOT), "/3", "", SW_SHOWNORMAL),
-                    }
-                }
+                crate::principal::screenshot(3, false);
                 tr("Captura de tela")
             }
             "dark" | "light" => {
@@ -4124,7 +4470,7 @@ fn add_hit(id: HitId, r: RectF, arg: i32) {
 }
 fn hover(id: HitId, arg: i32) -> bool {
     let st = s();
-    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo))
+    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::CalDay))
 }
 fn layer_op(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>, opb: Option<ID2D1Brush>, bounds: RectF) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: bounds, geometricMask: std::mem::ManuallyDrop::new(mask), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(opb), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -4259,7 +4605,18 @@ unsafe fn draw_progress(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, tr: 
         dc.FillRoundedRectangle(&comum::rr(rf(fill.left, fill.top, fill.right, (fill.top + fill.bottom) / 2.0), r / 2.0, r / 2.0), br);
     }
 }
-const TAB_GLYPH: [u16; TAB_N] = [0xE80F, 0xE916, 0xE77F, 0xE7B8, 0xE9D9, 0xE99A, 0xE945];
+const TAB_GLYPH: [u16; TAB_N] = [0xE80F, 0xE916, 0xE77F, 0xE7B8, 0xE9D9, 0xE99A, 0xE945, 0xE787, 0xE713];
+const TAB_SYM_ALL: [&str; TAB_N] = ["music.note", "timer", "paperclip", "folder.fill", "chart.bar.fill", "sparkles", "claude.spark", "calendar", "switch.2"];
+fn tab_visivel(i: usize) -> bool {
+    let st = s();
+    match i {
+        TAB_IA => ia().on,
+        TAB_CLAUDE => claude_on(),
+        TAB_CALENDAR => st.pag_cal,
+        TAB_CONTROL => st.pag_cc,
+        _ => i < TAB_N,
+    }
+}
 /// b = o corpo (no notch, sem as orelhas); o cabeçalho fica na faixa da barra de menus
 unsafe fn draw_header(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) {
     draw_header_com(dc, br, b, true);
@@ -4268,44 +4625,13 @@ unsafe fn draw_header_com(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b:
     let st = s();
     let f = fonts();
     let cy = b.top + head_h() / 2.0 + if notch() { 0.0 } else { 2.0 };
-    let mut x = b.left + 12.0;
-    for (i, g) in TAB_GLYPH.iter().enumerate() {
-        if !abas {
-            break;
-        }
-        if (i == TAB_IA && !ia().on) || (i == TAB_CLAUDE && !claude_on()) {
-            continue;
-        }
-        let r = rf(x, cy - 9.0, x + 24.0, cy + 9.0);
-        let on = st.tab == i;
-        if on && st.theme == Theme::Leopard {
-            // o segmento escolhido em gel azul Aqua
-            br.SetColor(&tinta(&col(0.16, 0.42, 0.92, 1.0)));
-            dc.FillRoundedRectangle(&comum::rr(r, 5.0, 5.0), br);
-            br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.30)));
-            dc.FillRoundedRectangle(&comum::rr(rf(r.left + 1.0, r.top + 1.0, r.right - 1.0, (r.top + r.bottom) / 2.0), 4.0, 4.0), br);
-            br.SetColor(&tinta(&col(0.0, 0.0, 0.0, 0.5)));
-            dc.DrawRoundedRectangle(&comum::rr(r, 5.0, 5.0), br, 0.75, None);
-        } else if on || hover(HitId::Tab, i as i32) {
-            chip(dc, br, r, chip_r(18.0), if on { 1.0 } else { 0.0 });
-        }
-        // os símbolos SF das abas (01/12/2026: no lugar dos glifos da fonte do Windows); o glifo fica de reserva
-        const TAB_SYM: [&str; TAB_N] = ["music.note", "timer", "paperclip", "folder.fill", "chart.bar.fill", "sparkles", "claude.spark"];
-        br.SetColor(&tinta(&if on { WHITE } else { GRAY }));
-        if i == TAB_CLAUDE {
-            sym(dc, br, TAB_SYM[i], around((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, 12.0, 12.0), if on { CLAUDE_COR } else { GRAY });
-        } else if !simbolo::draw(&dc.cast().unwrap(), TAB_SYM[i], around((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, 12.0, 11.0), &br.cast().unwrap()) {
-            glyph(dc, br, *g, &f.icon_s, r, if on { WHITE } else { GRAY });
-        }
-        add_hit(HitId::Tab, r, i as i32);
-        x += 27.0;
-    }
     let gr = rf(b.right - 34.0, cy - 9.0, b.right - 12.0, cy + 9.0);
     if hover(HitId::Gear, 0) {
         chip(dc, br, gr, chip_r(18.0), 1.0);
     }
     sym(dc, br, "gearshape.fill", around((gr.left + gr.right) / 2.0, (gr.top + gr.bottom) / 2.0, 12.0, 12.0), GRAY);
     add_hit(HitId::Gear, gr, 0);
+    let mut right_edge = gr.left;
     if ia().on {
         // a IA: o microfone ao lado da engrenagem
         let mr = rf(gr.left - 26.0, gr.top, gr.left - 4.0, gr.bottom);
@@ -4314,6 +4640,39 @@ unsafe fn draw_header_com(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b:
         }
         sym(dc, br, "microphone.fill", rf(mr.left + 7.0, mr.top + 4.0, mr.right - 7.0, mr.bottom - 4.0), GRAY);
         add_hit(HitId::IaMic, mr, 0);
+        right_edge = mr.left;
+    }
+    if abas {
+        let vis: Vec<usize> = (0..TAB_N).filter(|&i| tab_visivel(i)).collect();
+        let avail = (right_edge - 4.0 - (b.left + 10.0)).max(60.0);
+        let step = if !vis.is_empty() { (avail / vis.len() as f32).min(27.0) } else { 27.0 };
+        let bw = (step - 2.0).clamp(18.0, 24.0);
+        let ic_sz = if bw < 22.0 { 10.5 } else { 11.5 };
+        let mut x = b.left + 10.0;
+        for i in vis {
+            let g = TAB_GLYPH[i];
+            let r = rf(x, cy - 9.0, x + bw, cy + 9.0);
+            let on = st.tab == i;
+            if on && st.theme == Theme::Leopard {
+                // o segmento escolhido em gel azul Aqua
+                br.SetColor(&tinta(&col(0.16, 0.42, 0.92, 1.0)));
+                dc.FillRoundedRectangle(&comum::rr(r, 5.0, 5.0), br);
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.30)));
+                dc.FillRoundedRectangle(&comum::rr(rf(r.left + 1.0, r.top + 1.0, r.right - 1.0, (r.top + r.bottom) / 2.0), 4.0, 4.0), br);
+                br.SetColor(&tinta(&col(0.0, 0.0, 0.0, 0.5)));
+                dc.DrawRoundedRectangle(&comum::rr(r, 5.0, 5.0), br, 0.75, None);
+            } else if on || hover(HitId::Tab, i as i32) {
+                chip(dc, br, r, chip_r(18.0), if on { 1.0 } else { 0.0 });
+            }
+            br.SetColor(&tinta(&if on { WHITE } else { GRAY }));
+            if i == TAB_CLAUDE {
+                sym(dc, br, TAB_SYM_ALL[i], around((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, ic_sz, ic_sz), if on { CLAUDE_COR } else { GRAY });
+            } else if !simbolo::draw(&dc.cast().unwrap(), TAB_SYM_ALL[i], around((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, ic_sz, ic_sz), &br.cast().unwrap()) {
+                glyph(dc, br, g, &f.icon_s, r, if on { WHITE } else { GRAY });
+            }
+            add_hit(HitId::Tab, r, i as i32);
+            x += step;
+        }
     }
 }
 
@@ -4518,8 +4877,8 @@ unsafe fn modo_simbolo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, id: H
     let _ = sk.Close();
     dc.FillGeometry(&gs, br, None);
 }
-unsafe fn ring(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, rad: f32, f: f32, stroke: f32) {
-    br.SetColor(&tinta(&col(1.0, 0.62, 0.04, 0.22)));
+unsafe fn draw_ring_colored(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, rad: f32, f: f32, stroke: f32, cor: Cor) {
+    br.SetColor(&tinta(&col(cor.r, cor.g, cor.b, 0.22)));
     dc.DrawEllipse(&ell(c, rad, rad), br, stroke, None);
     if f <= 0.001 {
         return;
@@ -4533,8 +4892,26 @@ unsafe fn ring(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, rad
     sk.EndFigure(D2D1_FIGURE_END_OPEN);
     let _ = sk.Close();
     let ss = ui::d2d().CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() }, None).ok();
-    br.SetColor(&tinta(&ORANGE));
+    br.SetColor(&tinta(&cor));
     dc.DrawGeometry(&g, br, stroke, ss.as_ref());
+}
+unsafe fn ring(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, rad: f32, f: f32, stroke: f32) {
+    draw_ring_colored(dc, br, c, rad, f, stroke, ORANGE);
+}
+unsafe fn draw_bat_ring(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, rad: f32, pct: i32, ac: bool, stroke: f32) {
+    let cor = if ac {
+        GREEN
+    } else if pct <= 20 {
+        RED
+    } else if pct <= 35 {
+        ORANGE
+    } else {
+        GREEN
+    };
+    draw_ring_colored(dc, br, c, rad, pct.clamp(0, 100) as f32 / 100.0, stroke, cor);
+    if ac {
+        sym(dc, br, "bolt.fill", around(c.x, c.y, rad * 0.85, rad * 0.95), cor);
+    }
 }
 unsafe fn draw_timer(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF, y0: f32) {
     let st = s();
@@ -6542,6 +6919,7 @@ const SECAO_COR: [(u32, u32); SECOES.len()] = [
     (0x5aa9ff, 0x2f6bff),
     (0x8e8e9a, 0x5b5b66),
     (0x5ac8fa, 0x2f8fff),
+    (0xff5a5f, 0xd83238), // Calendário
     (0xb18cff, 0x7a4dff),
     (0x5ac8fa, 0x2f8fff),
     (0xb18cff, 0x7a4dff),
@@ -6968,7 +7346,7 @@ unsafe fn draw_musica_grande(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush,
 // ---- o painel (ilha_tamanho=grande, pedido de 01/12/2026: "a ilha se expanda igual à do vídeo"): a ilha aberta vira o
 // app do assistente, com a barra lateral (mascote, nome, estado, nível e as seções) e a seção escolhida à direita. Cada
 // seção é uma aba ou lista que já existe, desenhada maior (hitxf leva os cliques junto com a escala).
-const SECOES: [(&str, &str, usize, usize); 19] = [
+const SECOES: [(&str, &str, usize, usize); 20] = [
     ("Início", "sparkles", TAB_IA, SUB_INICIO),
     ("Conversa", "captions.bubble.fill", TAB_IA, 0),
     ("Memória", "pin.fill", TAB_IA, SUB_MEMORIA),
@@ -6982,6 +7360,7 @@ const SECOES: [(&str, &str, usize, usize); 19] = [
     ("Estante", "folder.fill", TAB_SHELF, 0),
     ("Meu PC", "desktopcomputer", TAB_STATS, 0),
     ("Claude", "claude.spark", TAB_CLAUDE, 0),
+    ("Calendário", "calendar", TAB_CALENDAR, 0),
     ("Controles", "switch.2", TAB_IA, SUB_CONTROLE),
     ("Personalizar", "slider.horizontal.3", TAB_IA, SUB_PERSONALIZAR),
     ("Vozes", "waveform", TAB_IA, SUB_VOZES),
@@ -6996,6 +7375,9 @@ fn secao_visivel(i: usize) -> bool {
     }
     if tab == TAB_CLAUDE {
         return claude_on();
+    }
+    if tab == TAB_CALENDAR {
+        return s().pag_cal;
     }
     if tab != TAB_IA {
         return true;
@@ -7611,6 +7993,8 @@ unsafe fn draw_painel_corpo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, 
         TAB_SHELF => aba(draw_shelf, BODY_H),
         TAB_STATS => px_pc(dc, br, ca),
         TAB_CLAUDE => aba(draw_claude, BODY_H),
+        TAB_CALENDAR => aba(draw_calendar_page, BODY_H),
+        TAB_CONTROL => px_controle(dc, br, ca),
         TAB_IA => match a.sub {
             SUB_INICIO => px_inicio(dc, br, ca),
             SUB_MEMORIA => px_memoria(dc, br, ca),
@@ -8018,6 +8402,14 @@ unsafe fn draw_medio_body(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b:
             let k = ((b.right - b.left - 24.0) / OPEN_W).min((MEDIO_H - 36.0) / BODY_H).clamp(1.0, 1.28);
             escalado(dc, k, b.left + ((b.right - b.left) - OPEN_W * k) / 2.0, b.top + 28.0, || draw_claude(dc, br, rf(0.0, -head_h(), OPEN_W, BODY_H), 0.0));
         }
+        TAB_CALENDAR => {
+            let k = ((b.right - b.left - 16.0) / OPEN_W).min((MEDIO_H - 32.0) / BODY_H).clamp(1.0, 1.32);
+            escalado(dc, k, b.left + ((b.right - b.left) - OPEN_W * k) / 2.0, b.top + 24.0, || draw_calendar_page(dc, br, rf(0.0, 0.0, OPEN_W, head_h() + BODY_H), head_h() + 2.0));
+        }
+        TAB_CONTROL => {
+            let k = ((b.right - b.left - 16.0) / OPEN_W).min((MEDIO_H - 32.0) / BODY_H).clamp(1.0, 1.32);
+            escalado(dc, k, b.left + ((b.right - b.left) - OPEN_W * k) / 2.0, b.top + 24.0, || draw_control_page(dc, br, rf(0.0, 0.0, OPEN_W, head_h() + BODY_H), head_h() + 2.0));
+        }
         _ => draw_medio_stats(dc, br, b),
     }
 }
@@ -8094,19 +8486,19 @@ unsafe fn draw_medio(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Rect
         add_hit(HitId::MedioBg, b, 0);
     }
     // botão circular no canto superior direito + faixa de abas que se abre para a esquerda
-    const TAB_SYM: [&str; TAB_N] = ["music.note", "timer", "paperclip", "folder.fill", "chart.bar.fill", "sparkles", "claude.spark"];
     let (ax, ay, rad) = (b.right - 30.0, b.top + 32.0, 15.5f32);
     if m > 0.02 {
         // ordem das demais abas (da direita para a esquerda a partir da aba ativa) + engrenagem de Ajustes no fim
         let mut outros: Vec<Option<usize>> = Vec::with_capacity(TAB_N + 1);
-        for i in [TAB_SHELF, TAB_STATS, TAB_CLIP, TAB_TIMER, TAB_HOME, TAB_IA, TAB_CLAUDE] {
-            if i == st.tab || (i == TAB_IA && !ia().on) || (i == TAB_CLAUDE && !claude_on()) {
+        for i in [TAB_CONTROL, TAB_CALENDAR, TAB_SHELF, TAB_STATS, TAB_CLIP, TAB_TIMER, TAB_HOME, TAB_IA, TAB_CLAUDE] {
+            if i == st.tab || !tab_visivel(i) {
                 continue;
             }
             outros.push(Some(i));
         }
         outros.push(None); // engrenagem de Ajustes
-        let step = 38.0 * m;
+        let max_span = (ax - b.left - 24.0).max(40.0);
+        let step = (max_span / outros.len().max(1) as f32).min(38.0) * m;
         for (idx, item) in outros.iter().enumerate() {
             let cx = ax - (idx as f32 + 1.0) * step;
             let rr_ = around(cx, ay, rad * 2.0, rad * 2.0);
@@ -8122,7 +8514,7 @@ unsafe fn draw_medio(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Rect
             match item {
                 Some(i) => {
                     br.SetColor(&tinta(&ic_col));
-                    if !simbolo::draw(&dc.cast().unwrap(), TAB_SYM[*i], around(cx, ay, 14.0, 14.0), &br.cast().unwrap()) {
+                    if !simbolo::draw(&dc.cast().unwrap(), TAB_SYM_ALL[*i], around(cx, ay, 14.0, 14.0), &br.cast().unwrap()) {
                         glyph(dc, br, TAB_GLYPH[*i], &fonts().icon_s, rr_, ic_col);
                     }
                     if menu_on {
@@ -8151,10 +8543,402 @@ unsafe fn draw_medio(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Rect
     let ic_col = col(ic_v, ic_v, ic_v, 1.0);
     br.SetColor(&tinta(&ic_col));
     let tab_i = st.tab.min(TAB_N - 1);
-    if !simbolo::draw(&dc.cast().unwrap(), TAB_SYM[tab_i], around(ax, ay, 14.5, 14.5), &br.cast().unwrap()) {
+    if !simbolo::draw(&dc.cast().unwrap(), TAB_SYM_ALL[tab_i], around(ax, ay, 14.5, 14.5), &br.cast().unwrap()) {
         glyph(dc, br, TAB_GLYPH[tab_i], &fonts().icon_s, anchor_r, ic_col);
     }
     add_hit(HitId::MedioBtn, anchor_r, 0);
+}
+fn cal_escrita_fim(salva_txt: bool) {
+    let st = s();
+    if !st.cal_digitando {
+        return;
+    }
+    let txt = st.cal_texto.trim().to_string();
+    st.cal_digitando = false;
+    st.cal_texto.clear();
+    if salva_txt && !txt.is_empty() {
+        let hoje_s = crate::assistente::hoje();
+        let prazo = if st.cal_year > 0 && st.cal_month > 0 && st.cal_day > 0 {
+            format!("{:04}-{:02}-{:02}", st.cal_year, st.cal_month, st.cal_day)
+        } else {
+            hoje_s.clone()
+        };
+        let d = crate::assistente::dados();
+        d.tarefas.push(crate::assistente::Tarefa { texto: txt, feita: false, criada: hoje_s, prazo });
+        crate::assistente::salva();
+    }
+}
+fn cc_vert_ponto(id: HitId, p: Ponto) {
+    let k = if id == HitId::CcBrilhoV { 0 } else { 1 };
+    let r = s().cc_vert_box[k];
+    if r.bottom <= r.top {
+        return;
+    }
+    let f = ((r.bottom - p.y) / (r.bottom - r.top)).clamp(0.0, 1.0);
+    px_cc_valor_set(k, f);
+    if k == 0 {
+        crate::central::ilha_brilho(f);
+    } else {
+        crate::central::ilha_volume(f);
+    }
+}
+fn px_cc_valor_set(k: usize, f: f32) {
+    let p = px();
+    (p.cc_v[k], p.cc_at[k]) = (f, anim::now());
+}
+unsafe fn draw_idle_mod(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: comum::ilha_idle::IdleMod, r: RectF, cy: f32, align: DWRITE_TEXT_ALIGNMENT) {
+    use comum::ilha_idle::IdleMod;
+    let st = s();
+    let f = fonts();
+    let rgb = m.rgb();
+    let dot_c = col(((rgb >> 16) & 0xFF) as f32 / 255.0, ((rgb >> 8) & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0, 1.0);
+    let tf = match align {
+        DWRITE_TEXT_ALIGNMENT_LEADING => &f.small,
+        DWRITE_TEXT_ALIGNMENT_TRAILING => &f.small_r,
+        _ => &f.small_c,
+    };
+    let w = (r.right - r.left).max(0.0);
+    if w < 10.0 {
+        return;
+    }
+    match m {
+        IdleMod::Empty => {}
+        IdleMod::Battery => {
+            let (pct, ac) = if st.has_battery { (st.bat_pct, st.bat_ac) } else { (100, true) };
+            let c = if ac { GREEN } else if pct <= 20 { RED } else { dot_c };
+            if w < 38.0 {
+                let cx = match align {
+                    DWRITE_TEXT_ALIGNMENT_LEADING => r.left + 8.0,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING => r.right - 8.0,
+                    _ => (r.left + r.right) / 2.0,
+                };
+                draw_bat_ring(dc, br, pt(cx, cy), 6.0, pct, ac, 1.8);
+            } else if align == DWRITE_TEXT_ALIGNMENT_LEADING {
+                draw_bat_ring(dc, br, pt(r.left + 7.5, cy), 5.6, pct, ac, 1.7);
+                text(dc, br, &format!("{pct}%"), tf, rf(r.left + 16.0, r.top, r.right, r.bottom), c);
+            } else {
+                text(dc, br, &format!("{pct}%"), tf, r, c);
+            }
+        }
+        IdleMod::Clock => text(dc, br, &idle_time_text(), if align == DWRITE_TEXT_ALIGNMENT_CENTER { &f.wing_c } else { tf }, r, dot_c),
+        IdleMod::Date => {
+            let txt = if w < 52.0 { idle_date_compact_text() } else { idle_date_text() };
+            text(dc, br, &txt, tf, r, dot_c);
+            add_hit(HitId::IdleDate, r, 0);
+        }
+        IdleMod::Cpu => {
+            let txt = if w < 44.0 { format!("{}%", st.idle_cpu) } else { format!("C {}%", st.idle_cpu) };
+            text(dc, br, &txt, tf, r, dot_c);
+        }
+        IdleMod::Ram => {
+            let txt = if w < 44.0 { format!("{}%", st.idle_ram) } else { format!("R {}%", st.idle_ram) };
+            text(dc, br, &txt, tf, r, dot_c);
+        }
+        IdleMod::Tasks => {
+            let open = crate::assistente::dados().tarefas.iter().filter(|t| !t.feita).count();
+            let txt = if w >= 52.0 { format!("{open} tasks") } else { format!("{open}t") };
+            text(dc, br, &txt, tf, r, dot_c);
+        }
+        IdleMod::Water => {
+            let txt = format!("{}", st.agua_cnt);
+            let cx = match align {
+                DWRITE_TEXT_ALIGNMENT_LEADING => r.left + 5.0,
+                DWRITE_TEXT_ALIGNMENT_TRAILING => (r.right - 20.0).max(r.left + 5.0),
+                _ => ((r.left + r.right) / 2.0 - 9.0).max(r.left + 5.0),
+            };
+            br.SetColor(&tinta(&dot_c));
+            dc.FillEllipse(&ell(pt(cx, cy), 2.8, 2.8), br);
+            text(dc, br, &txt, &f.small, rf(cx + 5.0, r.top, r.right, r.bottom), dot_c);
+            add_hit(HitId::IdleWater, r, 0);
+        }
+    }
+}
+unsafe fn draw_idle_layout_slots(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, wing_l: f32, wing_r: f32, cx: f32, cy: f32) {
+    use comum::ilha_idle::IdleMod;
+    let [m0, m1, m2] = s().idle_slots;
+    let (y0, y1) = (cy - 8.5, cy + 8.5);
+    match (m0 != IdleMod::Empty, m1 != IdleMod::Empty, m2 != IdleMod::Empty) {
+        (false, false, false) => {}
+        (true, false, false) => draw_idle_mod(dc, br, m0, rf(wing_l + 2.0, y0, wing_r - 2.0, y1), cy, DWRITE_TEXT_ALIGNMENT_LEADING),
+        (false, true, false) => draw_idle_mod(dc, br, m1, rf(wing_l + 4.0, y0, wing_r - 4.0, y1), cy, DWRITE_TEXT_ALIGNMENT_CENTER),
+        (false, false, true) => draw_idle_mod(dc, br, m2, rf(wing_l + 2.0, y0, wing_r - 2.0, y1), cy, DWRITE_TEXT_ALIGNMENT_TRAILING),
+        (true, false, true) => {
+            draw_idle_mod(dc, br, m0, rf(wing_l + 2.0, y0, cx - 3.0, y1), cy, DWRITE_TEXT_ALIGNMENT_LEADING);
+            draw_idle_mod(dc, br, m2, rf(cx + 3.0, y0, wing_r - 2.0, y1), cy, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
+        (true, true, false) => {
+            let cw = 26.0;
+            draw_idle_mod(dc, br, m0, rf(wing_l + 2.0, y0, (cx - cw).max(wing_l + 18.0), y1), cy, DWRITE_TEXT_ALIGNMENT_LEADING);
+            draw_idle_mod(dc, br, m1, rf(cx - cw, y0, wing_r - 4.0, y1), cy, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        (false, true, true) => {
+            let cw = 26.0;
+            draw_idle_mod(dc, br, m1, rf(wing_l + 4.0, y0, cx + cw, y1), cy, DWRITE_TEXT_ALIGNMENT_CENTER);
+            draw_idle_mod(dc, br, m2, rf((cx + cw).min(wing_r - 18.0), y0, wing_r - 2.0, y1), cy, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
+        (true, true, true) => {
+            let cw = 23.0;
+            draw_idle_mod(dc, br, m0, rf(wing_l + 2.0, y0, (cx - cw).max(wing_l + 16.0), y1), cy, DWRITE_TEXT_ALIGNMENT_LEADING);
+            draw_idle_mod(dc, br, m1, rf(cx - cw, y0, cx + cw, y1), cy, DWRITE_TEXT_ALIGNMENT_CENTER);
+            draw_idle_mod(dc, br, m2, rf((cx + cw).min(wing_r - 16.0), y0, wing_r - 2.0, y1), cy, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
+    }
+}
+unsafe fn draw_calendar_page(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF, y0: f32) {
+    let st = s();
+    let f = fonts();
+    let (ty, tm, td) = cal_today_ymd();
+    if st.cal_year == 0 || st.cal_month == 0 {
+        st.cal_year = ty;
+        st.cal_month = tm;
+        st.cal_day = td;
+    }
+    let (cy, cm) = (st.cal_year, st.cal_month);
+    let cal_l = b.left + 12.0;
+    let div_x = b.left + 164.0;
+    let cal_r = div_x - 8.0;
+
+    // título do mês (vermelho) + botões < > do mês
+    let m_title = if cy == ty { cal_month_name(cm).to_string() } else { format!("{} {}", cal_month_name(cm), cy) };
+    text(dc, br, &m_title, &f.chip, rf(cal_l, y0, cal_r - 36.0, y0 + 15.0), col(1.0, 0.28, 0.24, 1.0));
+    for (id, cx, sname) in [(HitId::CalPrevMonth, cal_r - 24.0, "chevron.left"), (HitId::CalNextMonth, cal_r - 8.0, "chevron.right")] {
+        let rr = around(cx, y0 + 7.5, 14.0, 14.0);
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, if hover(id, 0) { 0.24 } else { 0.12 })));
+        dc.FillEllipse(&ell(pt(cx, y0 + 7.5), 6.8, 6.8), br);
+        sym(dc, br, sname, around(cx, y0 + 7.5, 6.5, 6.5), WHITE);
+        add_hit(id, rr, 0);
+    }
+
+    // cabeçalho dos dias da semana (Seg..Dom; Dom em vermelho)
+    const WD: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+    let col_w = (cal_r - cal_l) / 7.0;
+    for (i, wname) in WD.iter().enumerate() {
+        let cx = cal_l + i as f32 * col_w;
+        let c = if i == 6 { col(0.88, 0.35, 0.33, 0.90) } else { GRAY };
+        text(dc, br, wname, &f.tiny_c, rf(cx, y0 + 15.0, cx + col_w, y0 + 26.0), c);
+    }
+
+    // grade mensal compacta no tamanho padrão da ilha expandida
+    let first_wd = cal_first_weekday_mon(cy, cm);
+    let dim = cal_days_in_month(cy, cm);
+    let (py, pm) = cal_shift_month(cy, cm, -1);
+    let prev_dim = cal_days_in_month(py, pm);
+    let rows = if first_wd + dim > 35 { 6 } else { 5 };
+    let grid_top = y0 + 26.0;
+    let row_h = ((b.bottom - 5.0 - grid_top) / rows as f32).max(11.0);
+    let ring_r = (row_h * 0.44).min(6.4);
+    for idx in 0..(rows * 7) {
+        let r_i = idx / 7;
+        let c_i = idx % 7;
+        let cx = cal_l + c_i as f32 * col_w + col_w / 2.0;
+        let row_cy = grid_top + r_i as f32 * row_h + row_h / 2.0;
+        let cell = rf(cal_l + c_i as f32 * col_w, grid_top + r_i as f32 * row_h, cal_l + (c_i + 1) as f32 * col_w, grid_top + (r_i + 1) as f32 * row_h);
+        if idx < first_wd {
+            let d = prev_dim - (first_wd - idx - 1);
+            text(dc, br, &d.to_string(), &f.tiny_c, cell, col(1.0, 1.0, 1.0, 0.25));
+        } else if idx >= first_wd + dim {
+            let d = idx - (first_wd + dim) + 1;
+            text(dc, br, &d.to_string(), &f.tiny_c, cell, col(1.0, 1.0, 1.0, 0.25));
+        } else {
+            let d = idx - first_wd + 1;
+            let is_today = (cy, cm, d) == (ty, tm, td);
+            let is_sel = d == st.cal_day;
+            if is_today {
+                br.SetColor(&tinta(&RED));
+                dc.FillEllipse(&ell(pt(cx, row_cy), ring_r, ring_r), br);
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.65)));
+                dc.DrawEllipse(&ell(pt(cx, row_cy), ring_r + 1.2, ring_r + 1.2), br, 0.75, None);
+            } else if is_sel {
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.22)));
+                dc.FillEllipse(&ell(pt(cx, row_cy), ring_r, ring_r), br);
+            } else if hover(HitId::CalDay, d) {
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.12)));
+                dc.FillEllipse(&ell(pt(cx, row_cy), ring_r, ring_r), br);
+            }
+            let tc = if is_today { WHITE } else if c_i == 6 { col(0.95, 0.34, 0.32, 0.95) } else { WHITE };
+            text(dc, br, &d.to_string(), &f.tiny_c, cell, tc);
+            add_hit(HitId::CalDay, cell, d);
+        }
+    }
+
+    // separador vertical
+    br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.12)));
+    dc.DrawLine(pt(div_x, y0 + 2.0), pt(div_x, b.bottom - 8.0), br, 1.0, None);
+
+    // painel direito: Agenda de Hoje / dia selecionado + "+ Task"
+    let ag_l = div_x + 10.0;
+    let ag_r = b.right - 12.0;
+    let is_sel_today = (cy, cm, st.cal_day) == (ty, tm, td);
+    let ag_title = if is_sel_today { "Today".to_string() } else { format!("{} {}", cal_month_name(cm), st.cal_day) };
+    text(dc, br, &ag_title, &f.chip, rf(ag_l, y0, ag_r, y0 + 16.0), WHITE);
+
+    let sel_iso = format!("{cy:04}-{cm:02}-{:02}", st.cal_day.max(1));
+    let mut agenda_rows: Vec<(bool, String)> = Vec::new();
+    if is_sel_today {
+        for ev in crate::assistente::eventos(crate::assistente::meia_noite(0), crate::assistente::meia_noite(1)).into_iter().take(2) {
+            let prefix = if ev.dia { "All day".to_string() } else { crate::assistente::hm(ev.ini) };
+            agenda_rows.push((false, format!("{prefix} {}", ev.titulo)));
+        }
+    }
+    for t in &crate::assistente::dados().tarefas {
+        if t.feita {
+            continue;
+        }
+        let matches = if is_sel_today {
+            t.prazo.is_empty() || t.prazo.starts_with(&sel_iso)
+        } else {
+            t.prazo.starts_with(&sel_iso)
+        };
+        if matches {
+            agenda_rows.push((true, t.texto.clone()));
+            if agenda_rows.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    if agenda_rows.is_empty() {
+        text(dc, br, "No agenda", &f.title, rf(ag_l, y0 + 22.0, ag_r, y0 + 38.0), WHITE);
+        text(dc, br, "Add a task below", &f.small, rf(ag_l, y0 + 40.0, ag_r, y0 + 56.0), col(1.0, 1.0, 1.0, 0.45));
+    } else {
+        for (idx, (is_task, label)) in agenda_rows.iter().take(3).enumerate() {
+            let ry = y0 + 18.0 + idx as f32 * 16.5;
+            let dot = if *is_task { col(0.24, 0.62, 1.0, 1.0) } else { col(1.0, 0.35, 0.30, 1.0) };
+            br.SetColor(&tinta(&dot));
+            dc.FillEllipse(&ell(pt(ag_l + 3.5, ry + 7.5), 2.5, 2.5), br);
+            text(dc, br, label, &f.small, rf(ag_l + 10.0, ry, ag_r, ry + 15.0), WHITE);
+        }
+    }
+
+    let btn_y = b.bottom - 27.0;
+    if st.cal_digitando {
+        let inp = rf(ag_l, btn_y, ag_r - 36.0, btn_y + 20.0);
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.12)));
+        dc.FillRoundedRectangle(&comum::rr(inp, 10.0, 10.0), br);
+        br.SetColor(&tinta(&col(0.22, 0.56, 1.0, 0.85)));
+        dc.DrawRoundedRectangle(&comum::rr(inp, 10.0, 10.0), br, 0.9, None);
+        let disp = if st.cal_texto.is_empty() { "New task...".to_string() } else { format!("{}|", st.cal_texto) };
+        let tc = if st.cal_texto.is_empty() { GRAY } else { WHITE };
+        text(dc, br, &disp, &f.small, rf(inp.left + 7.0, inp.top + 1.0, inp.right - 5.0, inp.bottom - 1.0), tc);
+        let save_r = rf(ag_r - 32.0, btn_y, ag_r, btn_y + 20.0);
+        br.SetColor(&tinta(&col(0.08, 0.38, 0.78, if hover(HitId::CalAddTask, 0) { 1.0 } else { 0.88 })));
+        dc.FillRoundedRectangle(&comum::rr(save_r, 10.0, 10.0), br);
+        text(dc, br, "Add", &f.small_c, save_r, WHITE);
+        add_hit(HitId::CalAddTask, save_r, 0);
+    } else {
+        let btn_r = rf(ag_l, btn_y, ag_l + 68.0, btn_y + 20.0);
+        let c = if hover(HitId::CalAddTask, 0) { col(0.12, 0.44, 0.84, 1.0) } else { col(0.08, 0.35, 0.70, 1.0) };
+        br.SetColor(&tinta(&c));
+        dc.FillRoundedRectangle(&comum::rr(btn_r, 10.0, 10.0), br);
+        text(dc, br, "+ Task", &f.small_c, btn_r, WHITE);
+        add_hit(HitId::CalAddTask, btn_r, 0);
+    }
+}
+unsafe fn draw_control_page(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF, y0: f32) {
+    let st = s();
+    let f = fonts();
+    let e = crate::central::ilha_estado();
+    let top_y = y0 + 2.0;
+    let bot_y = b.bottom - 8.0;
+
+    // dois controles verticais compactos (Brilho e Volume) no tamanho padrão
+    let bri_v = px_cc_valor(0, e.bright.max(0.0));
+    let vol_v = px_cc_valor(1, if e.mute { 0.0 } else { e.volume });
+    let r_bri = rf(b.left + 12.0, top_y, b.left + 38.0, bot_y);
+    let r_vol = rf(b.left + 45.0, top_y, b.left + 71.0, bot_y);
+    st.cc_vert_box = [r_bri, r_vol];
+    for (idx, r, val, id, sname) in [
+        (0usize, r_bri, bri_v, HitId::CcBrilhoV, "sun.max.fill"),
+        (1usize, r_vol, vol_v, HitId::CcVolumeV, if vol_v < 0.01 { "speaker.slash.fill" } else { "speaker.wave.2.fill" }),
+    ] {
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.16)));
+        dc.FillRoundedRectangle(&comum::rr(r, 13.0, 13.0), br);
+        if let Ok(geom) = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(r, 13.0, 13.0)) {
+            let fy = r.bottom - val.clamp(0.0, 1.0) * (r.bottom - r.top);
+            let mask: ID2D1Geometry = geom.cast().unwrap();
+            layer_op(dc, 1.0, Some(mask), None, r);
+            br.SetColor(&tinta(&col(0.95, 0.96, 0.98, 0.96)));
+            dc.FillRectangle(&rf(r.left, fy, r.right, r.bottom), br);
+            dc.PopLayer();
+        }
+        let ic = if val > 0.22 { col(0.18, 0.18, 0.22, 0.90) } else { WHITE };
+        sym(dc, br, sname, around((r.left + r.right) / 2.0, r.bottom - 13.0, 12.0, 12.0), ic);
+        add_hit(id, r, idx as i32);
+    }
+
+    // grade compacta à direita (cápsulas rápidas + música + Lock / Snip / Power)
+    let gx0 = b.left + 79.0;
+    let gr = b.right - 12.0;
+    let gap = 6.0;
+    let row_h = ((bot_y - top_y - gap) / 2.0).max(36.0);
+    let r1_top = top_y;
+    let r2_top = top_y + row_h + gap;
+    let rad = row_h / 2.0;
+
+    let cw3 = (gr - gx0 - 2.0 * gap) / 3.0;
+    let wifi_on = e.radio[0] == 1 && !st.cc_airplane;
+    let bt_on = e.radio[1] == 1 && !st.cc_airplane;
+    for (col_i, id, sname, title, on, tint_card, tint_ic) in [
+        (0usize, HitId::CcAirplane, "airplane", "Air", st.cc_airplane, col(0.55, 0.34, 0.06, 0.92), ORANGE),
+        (1usize, HitId::CcWifi, if wifi_on { "wifi" } else { "wifi.slash" }, "Wi-Fi", wifi_on, col(0.08, 0.28, 0.48, 0.95), col(0.04, 0.52, 1.0, 1.0)),
+        (2usize, HitId::CcBt, "bluetooth", "BT", bt_on, col(0.08, 0.28, 0.48, 0.95), col(0.04, 0.52, 1.0, 1.0)),
+    ] {
+        let rx = gx0 + col_i as f32 * (cw3 + gap);
+        let rc = rf(rx, r1_top, rx + cw3, r1_top + row_h);
+        let bg = if on { tint_card } else if hover(id, 0) { col(1.0, 1.0, 1.0, 0.14) } else { col(1.0, 1.0, 1.0, 0.09) };
+        br.SetColor(&tinta(&bg));
+        dc.FillRoundedRectangle(&comum::rr(rc, rad, rad), br);
+        let icy = (rc.top + rc.bottom) / 2.0;
+        let icx = rc.left + 15.0;
+        br.SetColor(&tinta(&if on { tint_ic } else { col(1.0, 1.0, 1.0, 0.12) }));
+        dc.FillEllipse(&ell(pt(icx, icy), 10.0, 10.0), br);
+        sym(dc, br, sname, around(icx, icy, 9.5, 9.5), WHITE);
+        text(dc, br, title, &f.small, rf(icx + 12.0, icy - 11.0, rc.right - 4.0, icy + 2.0), WHITE);
+        text(dc, br, if on { "On" } else { "Off" }, &f.small, rf(icx + 12.0, icy, rc.right - 4.0, icy + 12.0), if on { col(0.60, 0.84, 1.0, 0.95) } else { GRAY });
+        add_hit(id, rc, 0);
+    }
+
+    let quiet_w = 62.0;
+    let r_quiet = rf(gx0, r2_top, gx0 + quiet_w, r2_top + row_h);
+    let q_on = e.focus;
+    br.SetColor(&tinta(&if q_on { col(0.24, 0.22, 0.56, 0.95) } else if hover(HitId::CcFoco, 0) { col(1.0, 1.0, 1.0, 0.14) } else { col(1.0, 1.0, 1.0, 0.09) }));
+    dc.FillRoundedRectangle(&comum::rr(r_quiet, rad, rad), br);
+    let qcy = (r_quiet.top + r_quiet.bottom) / 2.0;
+    br.SetColor(&tinta(&if q_on { col(0.37, 0.36, 0.90, 1.0) } else { col(1.0, 1.0, 1.0, 0.12) }));
+    dc.FillEllipse(&ell(pt(r_quiet.left + 15.0, qcy), 10.0, 10.0), br);
+    sym(dc, br, "moon.fill", around(r_quiet.left + 15.0, qcy, 9.5, 9.5), WHITE);
+    text(dc, br, "Quiet", &f.small, rf(r_quiet.left + 27.0, qcy - 9.0, r_quiet.right - 3.0, qcy + 9.0), WHITE);
+    add_hit(HitId::CcFoco, r_quiet, 0);
+
+    let act_w = 21.0;
+    let act_gap = 4.0;
+    let acts_total = 3.0 * act_w + 2.0 * act_gap;
+    let r_music = rf(r_quiet.right + gap, r2_top, gr - acts_total - gap, r2_top + row_h);
+    br.SetColor(&tinta(&if hover(HitId::Play, 0) { col(1.0, 1.0, 1.0, 0.13) } else { col(1.0, 1.0, 1.0, 0.09) }));
+    dc.FillRoundedRectangle(&comum::rr(r_music, rad, rad), br);
+    let mcy = (r_music.top + r_music.bottom) / 2.0;
+    let art_r = rf(r_music.left + 6.0, mcy - 11.0, r_music.left + 28.0, mcy + 11.0);
+    if st.m.has && st.art.is_some() {
+        draw_art(dc, br, art_r, 6.0);
+    } else {
+        br.SetColor(&tinta(&col(0.24, 0.16, 0.44, 0.95)));
+        dc.FillRoundedRectangle(&comum::rr(art_r, 6.0, 6.0), br);
+        sym(dc, br, "music.note", around((art_r.left + art_r.right) / 2.0, mcy, 11.0, 11.0), col(0.78, 0.72, 1.0, 1.0));
+    }
+    let play_sym = if st.m.has && st.m.playing { "pause.fill" } else { "play.fill" };
+    let play_r = around(r_music.right - 13.0, mcy, 18.0, 18.0);
+    sym(dc, br, play_sym, around(r_music.right - 13.0, mcy, 10.0, 10.0), if st.m.has { WHITE } else { GRAY });
+    add_hit(HitId::Play, play_r, 0);
+
+    let ax0 = gr - acts_total;
+    for (idx, (id, sname)) in [(HitId::CcLock, "lock.fill"), (HitId::CcShot, "crop"), (HitId::CcPower, "power")].iter().enumerate() {
+        let ax = ax0 + idx as f32 * (act_w + act_gap);
+        let ra = rf(ax, r2_top, ax + act_w, r2_top + row_h);
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, if hover(*id, 0) { 0.18 } else { 0.09 })));
+        dc.FillRoundedRectangle(&comum::rr(ra, act_w / 2.0, act_w / 2.0), br);
+        sym(dc, br, sname, around((ra.left + ra.right) / 2.0, mcy, 10.5, 10.5), WHITE);
+        add_hit(*id, ra, 0);
+    }
 }
 unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mode, t: f64) {
     let st = s();
@@ -8163,18 +8947,77 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
     let inset = if notch() { size_of(m).rt } else { 0.0 }; // no notch, as orelhas ficam fora do corpo
     b.left += inset;
     b.right -= inset;
-    let closed_h = if notch() { st.bar_pt } else { PILL_H };
+    let closed_h = if chrome_encolhido() {
+        8.0
+    } else if notch() {
+        st.bar_pt
+    } else {
+        IDLE_PILL_H
+    };
     let cy = b.top + closed_h / 2.0;
-    let wing_l = b.left + if notch() { 6.0 } else { 4.0 };
-    let wing_r = b.right - if notch() { 8.0 } else { 7.0 } - if st.priv_ != 0 { 18.0 } else { 0.0 };
+    let wing_l = b.left + 6.0;
+    let wing_r = b.right - 8.0 - if st.priv_ != 0 { 16.0 } else { 0.0 };
     let closed_box = rf(b.left, b.top, b.right - if notch() { 2.0 } else { 0.0 }, b.top + closed_h);
     match m {
         Mode::Idle => {
-            if ia().mascote {
-                // o mascote no canto esquerdo (cenas: TM_PISCA); depois de 10 min sem mexer no PC, dorme
-                let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-                let dorme = GetLastInputInfo(&mut li).as_bool() && GetTickCount().wrapping_sub(li.dwTime) > 10 * 60 * 1000;
-                draw_mascote(dc, br, pt(wing_l + 10.0, cy), 18.0f32.min(closed_h - 5.0), if dorme { Humor::Dormindo } else { Humor::Parado }, 0.0, Adereco::Nada, -1.0);
+            let compact = chrome_encolhido();
+            if compact {
+                let cx = (b.left + b.right) / 2.0;
+                if ia().mascote {
+                    draw_mascote(dc, br, pt(cx, cy), 6.2, Humor::Parado, 0.0, Adereco::Nada, -1.0);
+                } else {
+                    br.SetColor(&tinta(&col(0.35, 0.65, 1.0, 0.85)));
+                    dc.FillEllipse(&ell(pt(cx, cy), 1.6, 1.6), br);
+                }
+                draw_priv_dot(dc, br, closed_box);
+                return;
+            }
+            let cx = (b.left + b.right) / 2.0;
+            if st.idle_layout_on {
+                agua_sync_day();
+                draw_idle_layout_slots(dc, br, wing_l, wing_r, cx, cy);
+                draw_priv_dot(dc, br, closed_box);
+                return;
+            }
+            // Esquerda fixa: somente o anel circular de bateria/carregamento
+            let (pct, ac) = if st.has_battery { (st.bat_pct, st.bat_ac) } else { (100, true) };
+            draw_bat_ring(dc, br, pt(wing_l + 7.5, cy), 6.0, pct, ac, 1.8);
+
+            let (_, sec_f) = idle_local_sec_f();
+            let eye = idle_eye_state(sec_f);
+            let eye_a = eye.map(|x| x.0).unwrap_or(0.0);
+            let da = idle_date_peek_alpha(sec_f);
+            let center_box = rf(b.left + 20.0, b.top - 1.0, b.right - 20.0, b.top + closed_h + 1.0);
+
+            // Centro fixo: Hora exata no centro (sem AM/PM); escondida quando a espiada da data ou os olhos aparecem
+            let time_a = ((1.0 - eye_a) * (1.0 - da)).clamp(0.0, 1.0);
+            if time_a > 0.01 {
+                text(dc, br, &idle_time_text(), &f.wing_c, center_box, col(1.0, 1.0, 1.0, time_a));
+            }
+            if let Some((ea, look_x, blink)) = eye {
+                let ex = cx + look_x;
+                let eh = 8.4 * blink;
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, ea)));
+                for dx in [-4.5f32, 4.5] {
+                    let er = around(ex + dx, cy, 3.2, eh);
+                    dc.FillRoundedRectangle(&comum::rr(er, 1.6, 1.6), br);
+                }
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.38 * ea)));
+                dc.FillEllipse(&ell(pt(wing_r - 6.0, cy), 1.6, 1.6), br);
+            }
+
+            // Espiada periódica (1x/min por ~5 s): esconde a hora e mostra o reloginho rodando + data/dia no centro sem sobreposição
+            if da > 0.01 && eye_a < 0.5 {
+                let a = da * (1.0 - eye_a * 2.0).max(0.0);
+                let clk_cx = cx - 28.0;
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.55 * a)));
+                dc.DrawEllipse(&ell(pt(clk_cx, cy), 4.2, 4.2), br, 1.0, None);
+                let ang = (sec_f / 60.0) * std::f32::consts::TAU;
+                br.SetColor(&tinta(&col(1.0, 0.62, 0.04, a)));
+                dc.DrawLine(pt(clk_cx, cy), pt(clk_cx + ang.sin() * 2.8, cy - ang.cos() * 2.8), br, 1.0, redondo().as_ref());
+                let dr = rf(clk_cx + 8.0, b.top - 1.0, cx + 44.0, b.top + closed_h + 1.0);
+                text(dc, br, &idle_date_compact_text(), &f.wing_c, dr, col(1.0, 1.0, 1.0, 0.95 * a));
+                add_hit(HitId::IdleDate, center_box, 0);
             }
             draw_priv_dot(dc, br, closed_box)
         }
@@ -8268,7 +9111,11 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                     } else {
                         WHITE
                     };
-                    sym(dc, br, if st.bat_ac { "bolt.fill" } else { "battery.50percent" }, rf(wing_l + 2.0, cy - 6.5, wing_l + if st.bat_ac { 12.0 } else { 24.0 }, cy + 6.5), c);
+                    if st.bat_anel {
+                        draw_bat_ring(dc, br, pt(wing_l + 8.5, cy), 6.5, st.bat_pct, st.bat_ac, 1.8);
+                    } else {
+                        sym(dc, br, if st.bat_ac { "bolt.fill" } else { "battery.50percent" }, rf(wing_l + 2.0, cy - 6.5, wing_l + if st.bat_ac { 12.0 } else { 24.0 }, cy + 6.5), c);
+                    }
                     text(dc, br, &format!("{}%", st.bat_pct), &f.wing_r, rf(rr - 60.0, cy - 8.0, rr, cy + 8.0), c);
                 }
             }
@@ -8346,6 +9193,8 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 TAB_SHELF => draw_shelf(dc, br, b, y0),
                 TAB_IA => draw_assist(dc, br, b, y0),
                 TAB_CLAUDE => draw_claude(dc, br, b, y0),
+                TAB_CALENDAR => draw_calendar_page(dc, br, b, y0),
+                TAB_CONTROL => draw_control_page(dc, br, b, y0),
                 _ => draw_stats(dc, br, b, y0),
             }
             if e < 1.0 {
@@ -8905,9 +9754,11 @@ pub fn activate(aumid: &str) -> bool {
 static DE_PASSAGEM: AtomicBool = AtomicBool::new(false);
 fn close() {
     escrita_fim();
+    cal_escrita_fim(false);
     ia().medio_menu = false;
     let st = s();
     st.open_on = false;
+    st.chrome_expandido = false;
     DE_PASSAGEM.store(false, Ordering::Relaxed);
     unsafe {
         let _ = KillTimer(st.wnd, TM_LEAVE);
@@ -8915,6 +9766,7 @@ fn close() {
     update();
 }
 fn set_tab(t: usize) {
+    cal_escrita_fim(false);
     let st = s();
     if t == st.tab {
         return;
@@ -8922,6 +9774,9 @@ fn set_tab(t: usize) {
     st.tab_dir = if t > st.tab { 1.0 } else { -1.0 };
     st.tab = t;
     st.tab_at = anim::now();
+    if t == TAB_CONTROL {
+        crate::central::ilha_atualiza(st.wnd.0 as isize, WM_IL_CC);
+    }
     start_frames();
     update_timers();
 }
@@ -8956,6 +9811,89 @@ fn click_hit(h: Hit, p: Ponto) {
             ia().medio_menu = false;
             set_tab(h.arg as usize);
             start_frames();
+        }
+        HitId::IdleDate => {
+            if st.pag_cal {
+                let (ty, tm, td) = cal_today_ymd();
+                st.cal_year = ty;
+                st.cal_month = tm;
+                st.cal_day = td;
+                st.tab = TAB_CALENDAR;
+                st.open_on = true;
+                st.tab_at = anim::now();
+                update();
+            } else {
+                abrir_calendario();
+            }
+        }
+        HitId::IdleWater => agua_inc(),
+        HitId::CalPrevMonth | HitId::CalNextMonth => {
+            let delta = if h.id == HitId::CalPrevMonth { -1 } else { 1 };
+            let (ty, tm, td) = cal_today_ymd();
+            if st.cal_year == 0 || st.cal_month == 0 {
+                st.cal_year = ty;
+                st.cal_month = tm;
+                st.cal_day = td;
+            }
+            let (ny, nm) = cal_shift_month(st.cal_year, st.cal_month, delta);
+            st.cal_year = ny;
+            st.cal_month = nm;
+            st.cal_day = st.cal_day.clamp(1, cal_days_in_month(ny, nm));
+            if !st.running {
+                paint();
+            }
+        }
+        HitId::CalDay => {
+            st.cal_day = h.arg.max(1);
+            if !st.running {
+                paint();
+            }
+        }
+        HitId::CalAddTask => {
+            if st.cal_digitando {
+                cal_escrita_fim(true);
+            } else {
+                st.cal_digitando = true;
+                st.cal_texto.clear();
+                unsafe {
+                    let _ = SetForegroundWindow(st.wnd);
+                }
+            }
+            if !st.running {
+                paint();
+            }
+        }
+        HitId::CcBrilhoV | HitId::CcVolumeV => cc_vert_ponto(h.id, p),
+        HitId::CcAirplane => {
+            let e = crate::central::ilha_estado();
+            st.cc_airplane = !st.cc_airplane;
+            if st.cc_airplane {
+                st.cc_prev_radios = [e.radio[0] == 1, e.radio[1] == 1];
+                crate::central::ilha_radio(0, false);
+                crate::central::ilha_radio(1, false);
+            } else {
+                if st.cc_prev_radios[0] {
+                    crate::central::ilha_radio(0, true);
+                }
+                if st.cc_prev_radios[1] {
+                    crate::central::ilha_radio(1, true);
+                }
+            }
+            if !st.running {
+                paint();
+            }
+        }
+        HitId::CcLock => {
+            close();
+            crate::bloqueio::lock();
+        }
+        HitId::CcShot => {
+            close();
+            crate::principal::screenshot(4, false);
+        }
+        HitId::CcPower => {
+            close();
+            crate::desligar::energia(crate::desligar::Energia::Desligar);
         }
         HitId::Gear => {
             ia().medio_menu = false;
@@ -9537,6 +10475,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                         st.bat_ac = ac;
                         st.bat_pct = pct;
                         show_hud(Hud::Bat, 2500);
+                    } else if pct != st.bat_pct && st.mode == Mode::Idle && idle_slot_now() == Some(IdleSlot::Bateria) && !st.running {
+                        st.bat_pct = pct;
+                        paint();
                     }
                     st.bat_pct = pct;
                 }
@@ -9555,6 +10496,37 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     let _ = KillTimer(h, TM_SOME);
                     if st.full && st.shown {
                         hide_now();
+                    }
+                }
+                TM_IDLE => {
+                    if st.shown && st.mode == Mode::Idle && !chrome_encolhido() {
+                        if st.idle_layout_on {
+                            let prev = (st.idle_min, st.idle_cpu, st.idle_ram, st.bat_pct, st.bat_ac);
+                            sample_idle_sys();
+                            let min = comum::windows::Win32::System::SystemInformation::GetLocalTime().wMinute;
+                            if min != prev.0 || st.idle_cpu != prev.1 || st.idle_ram != prev.2 || st.bat_pct != prev.3 || st.bat_ac != prev.4 {
+                                st.idle_min = min;
+                                if !st.running {
+                                    paint();
+                                }
+                            }
+                        } else {
+                            let prev_bat = (st.bat_pct, st.bat_ac);
+                            let mut ps = SYSTEM_POWER_STATUS::default();
+                            if GetSystemPowerStatus(&mut ps).is_ok() && ps.BatteryFlag & 128 == 0 && ps.BatteryLifePercent <= 100 {
+                                st.bat_ac = ps.ACLineStatus == 1;
+                                st.bat_pct = ps.BatteryLifePercent as i32;
+                            }
+                            let (min, sec_f) = idle_local_sec_f();
+                            let anim = idle_anim_ativo(sec_f);
+                            update_timers();
+                            if anim || min != st.idle_min || prev_bat != (st.bat_pct, st.bat_ac) {
+                                st.idle_min = min;
+                                if !st.running {
+                                    paint();
+                                }
+                            }
+                        }
                     }
                 }
                 TM_CLIP => {
@@ -9855,6 +10827,28 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             return LRESULT(0);
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if st.cal_digitando {
+                let vk = wp.0 as u16;
+                if vk == VK_RETURN.0 {
+                    cal_escrita_fim(true);
+                    if !st.running {
+                        paint();
+                    }
+                    return LRESULT(0);
+                } else if vk == VK_ESCAPE.0 {
+                    cal_escrita_fim(false);
+                    if !st.running {
+                        paint();
+                    }
+                    return LRESULT(0);
+                } else if vk == VK_BACK.0 {
+                    st.cal_texto.pop();
+                    if !st.running {
+                        paint();
+                    }
+                    return LRESULT(0);
+                }
+            }
             // o campo de escrever do painel: Ctrl/Alt+A/C/X/V, setas, Home/End, Delete (ilha_painel.rs)
             if px_tecla(h, wp.0 as u32) {
                 if !st.running {
@@ -9863,8 +10857,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 return LRESULT(0);
             }
         }
-        WM_SYSCHAR if ia().digitando => return LRESULT(0), // Alt+letra: sem o bipe
+        WM_SYSCHAR if ia().digitando || st.cal_digitando => return LRESULT(0), // Alt+letra: sem o bipe
         WM_CHAR => {
+            if st.cal_digitando {
+                if let Some(ch) = char::from_u32(wp.0 as u32) {
+                    if !ch.is_control() && st.cal_texto.chars().count() < 80 {
+                        st.cal_texto.push(ch);
+                        if !st.running {
+                            paint();
+                        }
+                    }
+                }
+                return LRESULT(0);
+            }
             // o campo de escrever do painel: o cursor, a seleção e os atalhos ficam no ilha_painel.rs
             if ia().digitando {
                 px_char(wp.0 as u32);
@@ -9875,10 +10880,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
         }
         WM_ACTIVATE => {
-            if wp.0 & 0xFFFF == 0 && ia().digitando {
-                // WA_INACTIVE: clicou fora
-                escrita_fim();
-                if !st.running {
+            if wp.0 & 0xFFFF == 0 {
+                let mut mudou = false;
+                if ia().digitando || st.cal_digitando {
+                    escrita_fim();
+                    cal_escrita_fim(false);
+                    mudou = true;
+                }
+                if st.chrome_encolher && st.chrome_ativo && st.chrome_expandido && st.mode == Mode::Open {
+                    close();
+                } else if mudou && !st.running {
                     paint();
                 }
             }
@@ -9918,7 +10929,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 let _ = KillTimer(h, TM_SAIDA); // voltou: não fecha
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut t);
-                if st.hover_open && !matches!(st.mode, Mode::Open | Mode::Peek | Mode::Hud | Mode::Ia) {
+                if st.hover_open && !chrome_encolhido() && !matches!(st.mode, Mode::Open | Mode::Peek | Mode::Hud | Mode::Ia) {
                     SetTimer(h, TM_HOVER, 200, None); // passar o ponteiro abre
                 }
             }
@@ -9938,6 +10949,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             if matches!(st.press_hit, HitId::CcBrilho | HitId::CcVolume) && wp.0 & 1 != 0 {
                 // arrastando um controle deslizante da Central de Controle
                 px_cc_ponto(st.press_hit, p);
+                if !st.running {
+                    paint();
+                }
+                return LRESULT(0);
+            }
+            if matches!(st.press_hit, HitId::CcBrilhoV | HitId::CcVolumeV) && wp.0 & 1 != 0 {
+                cc_vert_ponto(st.press_hit, p);
                 if !st.running {
                     paint();
                 }
@@ -10007,7 +11025,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
         }
         WM_LBUTTONDOWN => {
             DE_PASSAGEM.store(false, Ordering::Relaxed); // clicou dentro: agora fica aberta como aberta de propósito
-            let ht = if matches!(st.mode, Mode::Open | Mode::Ia) { hit_at(lp(l)) } else { None };
+            let ht = if matches!(st.mode, Mode::Open | Mode::Ia | Mode::Idle) { hit_at(lp(l)) } else { None };
             st.press_hit = ht.map(|x| x.id).unwrap_or(HitId::None);
             st.press_arg = ht.map(|x| x.arg).unwrap_or(-1);
             st.press_pt = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
@@ -10016,6 +11034,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
             if matches!(st.press_hit, HitId::CcBrilho | HitId::CcVolume) {
                 px_cc_ponto(st.press_hit, lp(l));
+            }
+            if matches!(st.press_hit, HitId::CcBrilhoV | HitId::CcVolumeV) {
+                cc_vert_ponto(st.press_hit, lp(l));
             }
             if st.press_hit == HitId::Roda {
                 let p = lp(l);
@@ -10069,8 +11090,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 if st.mode == Mode::Claude {
                     st.tab = TAB_CLAUDE;
                 }
-                st.open_on = true;
-                update();
+                if chrome_encolhido() {
+                    let _ = GetAsyncKeyState(VK_LBUTTON.0 as i32);
+                    st.chrome_expandido = true;
+                    st.open_on = true;
+                    fora_vigia();
+                    update();
+                } else {
+                    st.open_on = true;
+                    update();
+                }
             }
             return LRESULT(0);
         }
@@ -10153,6 +11182,8 @@ fn make_fonts() {
         small_r: fmt(10.5, N, T, false),
         small_c: fmt(10.5, N, C, false),
         wing_r: fmt(11.0, SB, T, false),
+        wing_c: fmt(s().hora_tam.clamp(8.0, 16.0), SB, C, false),
+        tiny_c: fmt(9.5, N, C, false),
         big: fmt(28.0, SB, L, false),
         val: fmt(17.0, SB, L, false),
         chip: fmt(12.0, SB, C, false),
@@ -10489,8 +11520,38 @@ pub fn reload() {
     PRIV_SEM_WACOS.store(shell::setting("privacidade_sem_wacos", "0") == "1", Ordering::Relaxed);
     st.claude_on = shell::setting("ilha_claude", "0") == "1";
     claude_liga();
+    st.idle_rodar = shell::setting("ilha_idle_rodar", "0") == "1";
+    st.idle_hora = shell::setting("ilha_idle_hora", "1") != "0";
+    st.idle_bat = shell::setting("ilha_idle_bateria", "1") != "0";
+    st.idle_data = shell::setting("ilha_idle_data", "0") == "1";
+    st.bat_anel = shell::setting("ilha_bat_anel", "0") == "1";
+    st.idle_at = anim::now();
+    st.idle_layout_on = shell::setting(comum::ilha_idle::CHAVE_LAYOUT, "0") == "1";
+    st.idle_slots = comum::ilha_idle::ler(&shell::setting(comum::ilha_idle::CHAVE_SLOTS, ""));
+    st.pag_cal = shell::setting("ilha_pag_calendario", "0") == "1";
+    st.pag_cc = shell::setting("ilha_pag_controle", "0") == "1";
+    if st.cal_year == 0 {
+        let (ty, tm, td) = cal_today_ymd();
+        st.cal_year = ty;
+        st.cal_month = tm;
+        st.cal_day = td;
+    }
+    agua_sync_day();
+    if st.idle_layout_on {
+        sample_idle_sys();
+    }
+    st.chrome_encolher = shell::setting("ilha_chrome_encolher", "0") == "1";
+    if !st.chrome_encolher {
+        st.chrome_ativo = false;
+        st.chrome_expandido = false;
+    } else if st.foto.is_none() {
+        st.chrome_ativo = unsafe { is_chrome_window(GetForegroundWindow()) };
+    }
+    let ht = shell::setting("ilha_hora_tam", "11.5").trim().parse::<f32>().unwrap_or(11.5).clamp(8.0, 16.0);
+    let mud_hora = (ht - st.hora_tam).abs() > 0.05;
+    st.hora_tam = ht;
     let th = theme_now();
-    if th != st.theme || st.fonts.is_none() {
+    if th != st.theme || st.fonts.is_none() || mud_hora {
         st.theme = th;
         make_fonts();
     }
@@ -10696,6 +11757,23 @@ pub fn set_overview(open: bool) {
     if open {
         hide_now();
     } else {
+        update();
+    }
+}
+pub fn foreground_mudou(fg: HWND) {
+    let st = s();
+    if st.wnd.0.is_null() || !st.on || !st.chrome_encolher || st.foto.is_some() {
+        return;
+    }
+    if unsafe { GetAncestor(fg, GA_ROOT) } == st.wnd {
+        return;
+    }
+    let ativo = is_chrome_window(fg);
+    if ativo && st.chrome_expandido && st.mode == Mode::Open {
+        close();
+    } else if ativo != st.chrome_ativo {
+        st.chrome_ativo = ativo;
+        st.chrome_expandido = false;
         update();
     }
 }
@@ -11074,5 +12152,49 @@ mod lyrics_seek_tests {
             extract_mvod_m3u8(r#"x:"https://mvod.itunes.apple.com/itunes-assets/HLSVideo221/v4/test/P1_default.m3u8",y:1"#).as_deref(),
             Some("https://mvod.itunes.apple.com/itunes-assets/HLSVideo221/v4/test/P1_default.m3u8")
         );
+    }
+}
+
+#[cfg(test)]
+mod idle_chrome_tests {
+    use super::{cal_days_in_month, cal_first_weekday_mon, cal_shift_month, idle_anim_ativo, idle_date_peek_alpha, idle_eye_state, idle_items_for, is_browser_exe, is_chrome_exe, strip_am_pm, IdleSlot};
+
+    #[test]
+    fn idle_rotation_and_chrome_matching() {
+        assert_eq!(idle_items_for(false, true, true, false, true), vec![]);
+        assert_eq!(idle_items_for(false, true, true, true, true), vec![IdleSlot::Data]);
+        assert_eq!(idle_items_for(true, true, true, false, true), vec![IdleSlot::Hora, IdleSlot::Bateria]);
+        assert_eq!(idle_items_for(true, true, true, false, false), vec![IdleSlot::Hora]);
+        assert_eq!(idle_items_for(true, true, true, true, true), vec![IdleSlot::Hora, IdleSlot::Bateria, IdleSlot::Data]);
+        assert!(is_chrome_exe(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+        assert!(!is_chrome_exe(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
+        assert!(is_browser_exe(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
+        assert!(is_browser_exe(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"));
+        assert!(!is_browser_exe(r"C:\Windows\notepad.exe"));
+    }
+
+    #[test]
+    fn calendar_grid_math_matches_december_2026() {
+        assert_eq!(cal_days_in_month(2026, 2), 28);
+        assert_eq!(cal_days_in_month(2024, 2), 29);
+        assert_eq!(cal_days_in_month(2026, 12), 31);
+        assert_eq!(cal_first_weekday_mon(2026, 12), 1);
+        assert_eq!(cal_shift_month(2026, 1, -1), (2025, 12));
+        assert_eq!(cal_shift_month(2026, 12, 1), (2027, 1));
+    }
+
+    #[test]
+    fn idle_eyes_and_minute_date_peek_windows() {
+        assert!(idle_date_peek_alpha(2.0) > 0.99);
+        assert_eq!(idle_date_peek_alpha(6.0), 0.0);
+        assert!(idle_eye_state(2.0).is_none());
+        assert!(idle_eye_state(16.0).is_some());
+        assert!(idle_eye_state(40.0).is_some());
+        assert!(idle_anim_ativo(1.5));
+        assert!(idle_anim_ativo(15.0));
+        assert!(!idle_anim_ativo(25.0));
+        assert_eq!(strip_am_pm("5:39 PM"), "5:39");
+        assert_eq!(strip_am_pm("12:05 am"), "12:05");
+        assert_eq!(strip_am_pm("17:39"), "17:39");
     }
 }

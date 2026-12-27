@@ -8,7 +8,9 @@ use std::sync::RwLock;
 use crate::shell;
 
 /// as ações, na mesma ordem dos Ajustes (o índice + 1 é o código guardado no gancho; 0 = nada)
-pub const ACOES: [&str; 14] = ["launchpad", "spotlight", "mission", "siri", "ilha_ia", "central", "notificacoes", "ajustes", "finder", "mesa", "captura", "monitor", "bloquear", "estante"];
+pub const ACOES: [&str; 17] = [
+    "launchpad", "spotlight", "mission", "siri", "ilha_ia", "central", "notificacoes", "ajustes", "finder", "mesa", "captura", "monitor", "bloquear", "estante", "repousar", "desligar", "reiniciar",
+];
 
 pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
@@ -154,6 +156,9 @@ pub fn executa_proprio(i: usize) {
         Tipo::Tocar => crate::atalhos::media_command("", "", 0),
         Tipo::Proxima => crate::atalhos::media_command("", "", 1),
         Tipo::Anterior => crate::atalhos::media_command("", "", 2),
+        Tipo::Repousar => crate::desligar::energia(crate::desligar::Energia::Repousar),
+        Tipo::Desligar => crate::desligar::energia(crate::desligar::Energia::Desligar),
+        Tipo::Reiniciar => crate::desligar::energia(crate::desligar::Energia::Reiniciar),
     }
 }
 

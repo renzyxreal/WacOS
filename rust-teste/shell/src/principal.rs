@@ -56,6 +56,7 @@ const WM_APP_SIRI: u32 = WM_APP + 45;
 const WM_APP_ESTANTE: u32 = WM_APP + 49; // a Estante da borda (prateleira.rs), pelo atalho "estante"
 const WM_APP_CICLA: u32 = WM_APP + 47; // GitLab #12: Alt+` (wParam 1 = para trás)
 const WM_APP_PROPRIO: u32 = WM_APP + 48; // atalho próprio de Ajustes > Teclado (wParam: o índice)
+const WM_APP_ENERGIA: u32 = WM_APP + 50; // atalho de energia (0 = repousar, 1 = desligar, 2 = reiniciar)
 /// do processo vigia do teclado (--teclado-vigia) para a janela ShellVigiaTeclado: uma tecla vista pelo Raw Input
 const WM_APP_TECLA_CRUA: u32 = WM_APP + 101;
 /// alternar_janelas_app (padrão ligado), lido com os ajustes
@@ -597,8 +598,24 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         return LRESULT(1);
     }
-    // issue #568: os atalhos escolhidos pelo usuário valem antes dos fixos
     let tecla_mod = [VK_LWIN, VK_RWIN, VK_LCONTROL, VK_RCONTROL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT].iter().any(|v| v.0 as u32 == vk);
+    // enquanto um menu do WacOS está aberto (ex.: Win+X), letras seguem direto para ele sem disparar atalhos do Shell
+    if !tecla_mod && comum::ctxmenu::is_open() {
+        let alnum = (b'0' as u32..=b'9' as u32).contains(&vk) || (b'A' as u32..=b'Z' as u32).contains(&vk);
+        if st.win_down && !ctrl && !alt && alnum && vk != 'X' as u32 {
+            st.win_combo = true;
+            st.win_eaten = true;
+            if down {
+                let fg = GetForegroundWindow();
+                if !fg.0.is_null() {
+                    let _ = PostMessageW(fg, WM_KEYDOWN, WPARAM(vk as usize), LPARAM(1));
+                }
+            }
+            return LRESULT(1);
+        }
+        return next();
+    }
+    // issue #568: os atalhos escolhidos pelo usuário valem antes dos fixos
     if !tecla_mod {
         if !down && TECLA_PROPRIA.load(Ordering::Relaxed) == vk {
             TECLA_PROPRIA.store(0, Ordering::Relaxed);
@@ -1050,6 +1067,9 @@ fn dispara_acao(a: u8) {
             12 => post(WM_APP_MONITOR, 0, 0),
             13 => post(WM_APP_LOCK, 0, 0),
             14 => post(WM_APP_ESTANTE, 0, 0),
+            15 => post(WM_APP_ENERGIA, 0, 0),
+            16 => post(WM_APP_ENERGIA, 1, 0),
+            17 => post(WM_APP_ENERGIA, 2, 0),
             _ => {}
         }
     }
@@ -2118,7 +2138,7 @@ fn ensure_screenshot() {
     });
 }
 /// 3 tela inteira, 4 região/janela, 5 barra de ferramentas; clip = Ctrl seguro
-fn screenshot(kind: i32, clip: bool) {
+pub(crate) fn screenshot(kind: i32, clip: bool) {
     unsafe {
         let m = RegisterWindowMessageW(w!("SequoiaCaptura"));
         if let Ok(w_) = FindWindowW(w!("SequoiaCapturaMsg"), None) {
@@ -2129,9 +2149,16 @@ fn screenshot(kind: i32, clip: bool) {
             return;
         }
     }
-    let args = format!("/{kind}{}", if clip { " /c" } else { "" });
-    shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_SCREENSHOT), &args, "", SW_SHOWNORMAL);
-    log!("Captura de Tela aberta agora ({args})");
+    let exe = format!("{}\\{}", shell::dir(), nomes::EXE_SCREENSHOT);
+    if std::path::Path::new(&exe).exists() {
+        let args = format!("/{kind}{}", if clip { " /c" } else { "" });
+        shell::abrir(Some("open"), &exe, &args, "", SW_SHOWNORMAL);
+        log!("Captura de Tela aberta agora ({args})");
+    } else {
+        // Sem WacOSScreenshot.exe na pasta bin: evita erro do Windows e usa o recorte nativo
+        shell::abrir(Some("open"), "ms-screenclip:", "", "", SW_SHOWNORMAL);
+        log!("Captura de Tela via ms-screenclip ({} ausente)", nomes::EXE_SCREENSHOT);
+    }
 }
 /// o Finder reserva: um Finder já inicializado e escondido (abrir uma pasta aparece na hora)
 fn ensure_reserve() {
@@ -2357,6 +2384,7 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: 
         seletor::foreground(h);
         revelar::foreground(h);
         jogo::foreground(h);
+        ilha::foreground_mudou(h);
     }
     check_fullscreen();
 }
@@ -3457,6 +3485,16 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_APP_PROPRIO => {
             crate::teclas::executa_proprio(w_.0);
+            return LRESULT(0);
+        }
+        WM_APP_ENERGIA => {
+            use crate::desligar::Energia;
+            let acao = match w_.0 {
+                1 => Energia::Desligar,
+                2 => Energia::Reiniciar,
+                _ => Energia::Repousar,
+            };
+            crate::desligar::energia(acao);
             return LRESULT(0);
         }
         WM_APP_SWITCH => {

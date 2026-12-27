@@ -5,7 +5,7 @@
 //! desfoque do que está atrás e a sombra própria; sem ela, uma janela com o acrílico do DWM e cantos de 8.
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 
 use windows::core::*;
@@ -71,9 +71,10 @@ pub struct Item {
     /// imagem na coluna do ícone: img x img pixels BGRA pré-multiplicados, desenhada em 16 pt
     pub img_px: Vec<u8>,
     pub img: u32,
-    /// id devolvido quando o item é solto com o botão direito (ou Ctrl+clique, como no Mac); 0 = o mesmo de `id`.
-    /// Usado na lista da bandeja: clique esquerdo e direito no ícone do Windows fazem coisas diferentes
+    /// != 0: id devolvido no botão direito ou Ctrl+clique (Item::alt_id)
     pub alt_id: i32,
+    /// tecla de acesso rápido quando o menu está aberto (ex.: 'u', 's', 'r'); '\0' = nenhuma
+    pub key: char,
 }
 
 impl Item {
@@ -105,6 +106,10 @@ impl Item {
     }
     pub fn alt(mut self, id: i32) -> Self {
         self.alt_id = id;
+        self
+    }
+    pub fn key(mut self, k: char) -> Self {
+        self.key = k.to_ascii_lowercase();
         self
     }
 }
@@ -608,6 +613,7 @@ struct MItem {
     src: isize,
     /// != 0: cmd devolvido no botão direito ou Ctrl+clique (Item::alt_id)
     alt: u32,
+    key: char,
 }
 /// tem submenu, mesmo que ainda não lido (extensão que preenche depois)
 fn has_sub(m: &MItem) -> bool {
@@ -1082,6 +1088,7 @@ struct Session {
     t_show: u32,
 }
 static SES: Global<Option<Session>> = Global::new(None);
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 fn ses() -> Option<&'static mut Session> {
     SES.get().as_mut()
 }
@@ -1905,6 +1912,42 @@ fn on_button_up(li: usize, p: POINT, right: bool) {
     s.result = it;
     s.done = true;
 }
+fn vk_access_char(vk: VIRTUAL_KEY) -> Option<char> {
+    let c = vk.0 as u32;
+    if (b'0' as u32..=b'9' as u32).contains(&c) || (b'A' as u32..=b'Z' as u32).contains(&c) {
+        Some((c as u8 as char).to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+enum KeyMatch {
+    None,
+    Single(usize),
+    Cycle(usize),
+}
+fn find_access_match(items: &[MItem], ch: char, hover: i32) -> KeyMatch {
+    let matches: Vec<usize> = items.iter().enumerate().filter(|(_, m)| selectable(m) && m.key != '\0' && m.key == ch).map(|(i, _)| i).collect();
+    match matches.len() {
+        0 => KeyMatch::None,
+        1 => KeyMatch::Single(matches[0]),
+        _ => KeyMatch::Cycle(matches.iter().copied().find(|&i| i as i32 > hover).unwrap_or(matches[0])),
+    }
+}
+fn activate_item(s: &mut Session, li: usize, hv: usize, open_only: bool) {
+    let it = &mut s.levels[li].items()[hv];
+    if has_sub(it) {
+        open_sub(li, hv);
+        let c = s.levels.last_mut().unwrap();
+        if let Some(k) = c.items().iter().position(selectable) {
+            c.hover = k as i32;
+        }
+        invalidate(c);
+    } else if !open_only && selectable(it) {
+        s.result = it;
+        s.done = true;
+    }
+}
 fn on_key(vk: VIRTUAL_KEY) {
     cancel_pending();
     let Some(s) = ses() else { return };
@@ -1949,21 +1992,28 @@ fn on_key(vk: VIRTUAL_KEY) {
         VK_RIGHT | VK_RETURN | VK_SPACE => {
             if l.hover >= 0 {
                 let hv = l.hover as usize;
-                let it = &mut l.items()[hv];
-                if has_sub(it) {
-                    open_sub(li, hv);
-                    let c = s.levels.last_mut().unwrap();
-                    if let Some(k) = c.items().iter().position(selectable) {
-                        c.hover = k as i32;
+                activate_item(s, li, hv, vk == VK_RIGHT);
+            }
+        }
+        _ => {
+            let mod_held = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 || GetKeyState(VK_MENU.0 as i32) < 0 };
+            if !mod_held {
+                if let Some(ch) = vk_access_char(vk) {
+                    match find_access_match(l.items(), ch, l.hover) {
+                        KeyMatch::None => {}
+                        KeyMatch::Cycle(idx) => {
+                            l.hover = idx as i32;
+                            mostra_hover(l);
+                            invalidate(l);
+                        }
+                        KeyMatch::Single(idx) => {
+                            l.hover = idx as i32;
+                            activate_item(s, li, idx, false);
+                        }
                     }
-                    invalidate(c);
-                } else if vk != VK_RIGHT && selectable(it) {
-                    s.result = it;
-                    s.done = true;
                 }
             }
         }
-        _ => {}
     }
 }
 fn brush(rt: &ID2D1RenderTarget, c: Cor) -> Option<ID2D1SolidColorBrush> {
@@ -2537,6 +2587,7 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32, field: O
         return None; // já há um menu aberto
     }
     *SES.get() = Some(Session { owner, dark: is_dark_mode() && !leopard(), pend_level: -1, pend_item: -1, result: std::ptr::null_mut(), t_show, ..Default::default() });
+    MENU_OPEN.store(true, Ordering::SeqCst);
     if let Some((rect, dark)) = field {
         let s = ses().unwrap();
         s.dark = dark;
@@ -2639,10 +2690,11 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32, field: O
     }
     close_levels_after(-1);
     *SES.get() = None;
+    MENU_OPEN.store(false, Ordering::SeqCst);
     res
 }
 pub fn is_open() -> bool {
-    ses().is_some()
+    MENU_OPEN.load(Ordering::Relaxed)
 }
 /// o próximo menu não pisca o item escolhido: a ação abre na hora (o alerta de Esvaziar Lixeira no Dock, que pelo
 /// Finder já abria sem esperar)
@@ -2675,7 +2727,7 @@ fn to_mitems(items: &[Item]) -> Vec<MItem> {
             if it.separator {
                 return msep();
             }
-            let mut m = MItem { label: it.label.clone(), cmd: it.id as u32, checked: it.checked, disabled: it.disabled, shortcut: it.shortcut.clone(), icon: it.icon, swatch: it.swatch, dots: it.dots.clone(), sub: to_mitems(&it.sub), alt: it.alt_id as u32, ..Default::default() };
+            let mut m = MItem { label: it.label.clone(), cmd: it.id as u32, checked: it.checked, disabled: it.disabled, shortcut: it.shortcut.clone(), icon: it.icon, swatch: it.swatch, dots: it.dots.clone(), sub: to_mitems(&it.sub), alt: it.alt_id as u32, key: it.key, ..Default::default() };
             if it.img != 0 && it.img_px.len() == (it.img * it.img * 4) as usize {
                 m.img = it.img;
                 m.img_px = it.img_px.clone();
@@ -3041,4 +3093,34 @@ pub unsafe fn draw_on(rt: &ID2D1RenderTarget, x: f32, y: f32, items: &[Item], da
     }
     rt.SetTransform(&old);
     (l.mw, l.mh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_key_matches_and_cycles() {
+        let items = to_mitems(&[
+            Item::new("Apps", 1).key('F'),
+            Item::sep(),
+            Item::new("Shut down or sign out", 16).key('u').sub(vec![
+                Item::new("Sleep", 104).key('s'),
+                Item::new("Restart", 105).key('r'),
+                Item::new("Shut down", 106).key('u'),
+            ]),
+            Item::new("Disabled", 2).disabled(true).key('x'),
+            Item::new("First D", 3).key('d'),
+            Item::new("Second D", 4).key('d'),
+        ]);
+        assert_eq!(find_access_match(&items, 'f', -1), KeyMatch::Single(0));
+        assert_eq!(find_access_match(&items, 'u', -1), KeyMatch::Single(2));
+        assert_eq!(find_access_match(&items, 'x', -1), KeyMatch::None);
+        assert_eq!(find_access_match(&items, 'd', -1), KeyMatch::Cycle(4));
+        assert_eq!(find_access_match(&items, 'd', 4), KeyMatch::Cycle(5));
+        assert_eq!(find_access_match(&items, 'd', 5), KeyMatch::Cycle(4));
+        assert_eq!(vk_access_char(VK_U), Some('u'));
+        assert_eq!(vk_access_char(VK_S), Some('s'));
+        assert_eq!(vk_access_char(VK_RETURN), None);
+    }
 }

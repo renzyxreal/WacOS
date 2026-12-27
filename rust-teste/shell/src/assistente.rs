@@ -581,20 +581,20 @@ fn fuso_min() -> i64 {
     }
 }
 /// minutos desde 1970 (UTC) da meia-noite local de hoje + dias
-fn meia_noite(dias_depois: i64) -> i64 {
+pub(crate) fn meia_noite(dias_depois: i64) -> i64 {
     let st = unsafe { GetLocalTime() };
     (dias_de(st.wYear as i64, st.wMonth as i64, st.wDay as i64) + dias_depois) * 1440 - fuso_min()
 }
-fn hm(minutos: i64) -> String {
+pub(crate) fn hm(minutos: i64) -> String {
     let m = (minutos + fuso_min()).rem_euclid(1440);
     format!("{:02}:{:02}", m / 60, m % 60)
 }
-struct Ev {
-    ini: i64,
-    dia: bool,
-    titulo: String,
+pub(crate) struct Ev {
+    pub(crate) ini: i64,
+    pub(crate) dia: bool,
+    pub(crate) titulo: String,
 }
-fn eventos(de: i64, ate: i64) -> Vec<Ev> {
+pub(crate) fn eventos(de: i64, ate: i64) -> Vec<Ev> {
     let mut v: Vec<Ev> = le_tsv("calendario.txt")
         .into_iter()
         .filter(|c| c.len() >= 6 && c[0] == "E")

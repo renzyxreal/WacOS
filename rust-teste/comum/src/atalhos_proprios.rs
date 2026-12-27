@@ -1,8 +1,8 @@
 //! Atalhos próprios (opcional, desligado até a pessoa criar um): teclas gravadas em Ajustes > Teclado que abrem um app,
 //! arquivo, pasta ou site, rodam um comando, trazem um app para a frente (ou o abrem, se fechado), encaixam a janela da
-//! frente, alternam o modo escuro ou mandam teclas de mídia. A lista fica no ajustes.txt (`atalhos_proprios`) como
-//! "ctrl+win+75;abrir;C:\x\y.exe|alt+win+37;esquerda;" (teclas;tipo;alvo, com % e | do alvo escapados); o Shell
-//! (shell/src/teclas.rs) e o Ajustes usam este formato.
+//! frente, alternam o modo escuro, mandam teclas de mídia ou controlam a energia (repousar, desligar, reiniciar). A
+//! lista fica no ajustes.txt (`atalhos_proprios`) como "ctrl+win+75;abrir;C:\x\y.exe;Nome|alt+win+37;esquerda;;"
+//! (teclas;tipo;alvo;nome, com %, |, ; e quebras escapados); o Shell (shell/src/teclas.rs) e o Ajustes usam este formato.
 use crate::tr_pick;
 
 pub const CHAVE: &str = "atalhos_proprios";
@@ -27,8 +27,11 @@ pub enum Tipo {
     Tocar,
     Proxima,
     Anterior,
+    Repousar,
+    Desligar,
+    Reiniciar,
 }
-pub const TIPOS: [Tipo; 16] = [
+pub const TIPOS: [Tipo; 19] = [
     Tipo::Abrir,
     Tipo::Comando,
     Tipo::Alternar,
@@ -45,6 +48,9 @@ pub const TIPOS: [Tipo; 16] = [
     Tipo::Tocar,
     Tipo::Proxima,
     Tipo::Anterior,
+    Tipo::Repousar,
+    Tipo::Desligar,
+    Tipo::Reiniciar,
 ];
 
 impl Tipo {
@@ -66,6 +72,9 @@ impl Tipo {
             Tipo::Tocar => "tocar",
             Tipo::Proxima => "proxima",
             Tipo::Anterior => "anterior",
+            Tipo::Repousar => "repousar",
+            Tipo::Desligar => "desligar",
+            Tipo::Reiniciar => "reiniciar",
         }
     }
     pub fn from_id(s: &str) -> Option<Tipo> {
@@ -89,6 +98,9 @@ impl Tipo {
             Tipo::Tocar => tr_pick("Mídia: tocar/pausar", "Media: play/pause"),
             Tipo::Proxima => tr_pick("Mídia: próxima", "Media: next"),
             Tipo::Anterior => tr_pick("Mídia: anterior", "Media: previous"),
+            Tipo::Repousar => tr_pick("Repousar", "Sleep"),
+            Tipo::Desligar => tr_pick("Desligar", "Shut Down"),
+            Tipo::Reiniciar => tr_pick("Reiniciar", "Restart"),
         }
     }
     /// precisa de um alvo (caminho, endereço ou comando)
@@ -103,6 +115,8 @@ pub struct Atalho {
     pub teclas: String,
     pub tipo: Tipo,
     pub alvo: String,
+    /// nome opcional exibido nos Ajustes (vazio = mostra o atalho)
+    pub nome: String,
 }
 
 /// "ctrl+win+75" bem formado: modificadores conhecidos e um código de tecla de 1 a 254 no fim
@@ -114,24 +128,25 @@ pub fn teclas_validas(s: &str) -> bool {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('%', "%25").replace('|', "%7C").replace('\r', "%0D").replace('\n', "%0A")
+    s.replace('%', "%25").replace('|', "%7C").replace(';', "%3B").replace('\r', "%0D").replace('\n', "%0A")
 }
 fn unesc(s: &str) -> String {
-    s.replace("%0A", "\n").replace("%0D", "\r").replace("%7C", "|").replace("%25", "%")
+    s.replace("%0A", "\n").replace("%0D", "\r").replace("%3B", ";").replace("%7C", "|").replace("%25", "%")
 }
 
 pub fn ler(v: &str) -> Vec<Atalho> {
     let mut l: Vec<Atalho> = Vec::new();
     for item in v.split('|') {
-        let mut p = item.splitn(3, ';');
+        let mut p = item.splitn(4, ';');
         let (Some(teclas), Some(tipo)) = (p.next(), p.next()) else { continue };
         let teclas = teclas.trim().to_ascii_lowercase();
         let alvo = unesc(p.next().unwrap_or("").trim());
+        let nome = unesc(p.next().unwrap_or("").trim());
         let Some(tipo) = Tipo::from_id(tipo.trim()) else { continue };
         if !teclas_validas(&teclas) || (tipo.usa_alvo() && alvo.is_empty()) || l.iter().any(|a| a.teclas == teclas) {
             continue;
         }
-        l.push(Atalho { teclas, tipo, alvo: if tipo.usa_alvo() { alvo } else { String::new() } });
+        l.push(Atalho { teclas, tipo, alvo: if tipo.usa_alvo() { alvo } else { String::new() }, nome });
         if l.len() >= MAX {
             break;
         }
@@ -140,7 +155,7 @@ pub fn ler(v: &str) -> Vec<Atalho> {
 }
 
 pub fn gravar(l: &[Atalho]) -> String {
-    l.iter().take(MAX).map(|a| format!("{};{};{}", a.teclas, a.tipo.id(), esc(&a.alvo))).collect::<Vec<_>>().join("|")
+    l.iter().take(MAX).map(|a| format!("{};{};{};{}", a.teclas, a.tipo.id(), esc(&a.alvo), esc(&a.nome))).collect::<Vec<_>>().join("|")
 }
 
 #[cfg(test)]
@@ -150,11 +165,22 @@ mod tests {
     #[test]
     fn ida_e_volta() {
         let l = vec![
-            Atalho { teclas: "ctrl+win+75".into(), tipo: Tipo::Abrir, alvo: "C:\\a|b%c;d.exe".into() },
-            Atalho { teclas: "alt+win+37".into(), tipo: Tipo::Esquerda, alvo: String::new() },
-            Atalho { teclas: "ctrl+shift+84".into(), tipo: Tipo::Comando, alvo: "echo a | clip".into() },
+            Atalho { teclas: "ctrl+win+75".into(), tipo: Tipo::Abrir, alvo: "C:\\a|b%c;d.exe".into(), nome: "Meu; | % App".into() },
+            Atalho { teclas: "alt+win+37".into(), tipo: Tipo::Esquerda, alvo: String::new(), nome: String::new() },
+            Atalho { teclas: "ctrl+shift+84".into(), tipo: Tipo::Comando, alvo: "echo a | clip".into(), nome: "Copiar".into() },
+            Atalho { teclas: "ctrl+alt+83".into(), tipo: Tipo::Repousar, alvo: String::new(), nome: "Sleep Mac".into() },
         ];
         assert_eq!(ler(&gravar(&l)), l);
+    }
+
+    #[test]
+    fn formato_antigo_sem_nome() {
+        let l = ler("ctrl+win+75;abrir;C:\\x.exe|alt+win+37;esquerda;");
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].alvo, "C:\\x.exe");
+        assert_eq!(l[0].nome, "");
+        assert_eq!(l[1].tipo, Tipo::Esquerda);
+        assert_eq!(l[1].nome, "");
     }
 
     #[test]
@@ -179,6 +205,9 @@ mod tests {
         for t in TIPOS {
             assert_eq!(Tipo::from_id(t.id()), Some(t));
         }
+        assert!(!Tipo::Repousar.usa_alvo());
+        assert!(!Tipo::Desligar.usa_alvo());
+        assert!(!Tipo::Reiniciar.usa_alvo());
     }
 
     #[test]

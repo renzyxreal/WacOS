@@ -2469,7 +2469,12 @@ const SUB_CONTROLE: usize = 8;
 const WM_IL_CC: u32 = WM_APP + 78;
 fn px_cc_valor(k: usize, lido: f32) -> f32 {
     let p = px();
-    let segura = anim::now() - p.cc_at[k] < 1600.0 || s().press_hit == if k == 0 { HitId::CcBrilho } else { HitId::CcVolume };
+    let dragging = if k == 0 {
+        matches!(s().press_hit, HitId::CcBrilho | HitId::CcBrilhoV)
+    } else {
+        matches!(s().press_hit, HitId::CcVolume | HitId::CcVolumeV)
+    };
+    let segura = anim::now() - p.cc_at[k] < 1600.0 || dragging;
     if segura { p.cc_v[k] } else { lido }
 }
 fn px_cc_ponto(id: HitId, q: Ponto) {

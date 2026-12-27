@@ -14,7 +14,7 @@ use comum::*;
 
 use crate::modelo::*;
 use crate::paginas::*;
-use crate::{na_interface, rebuild, set_setting, setting, text};
+use crate::{na_interface, rebuild, redraw, set_setting, setting, text, text_literal};
 
 fn flag_set(k: &'static str) -> impl Fn(bool) {
     move |v| set_setting(k, if v { "1" } else { "0" })
@@ -677,6 +677,15 @@ pub fn ilha_dinamica() -> Page {
         ilha.push(slider("Distância do topo", 0.0, 120.0, || num("ilha_desvio_y", "0"), |v| set_setting("ilha_desvio_y", &format!("{}", v.round() as i32)), "No topo", "Mais abaixo"));
         // Discord (3mk, 05/12/2026): o tamanho da ilha (100 % = o de sempre), um fio claro em volta e em qual monitor
         ilha.push(slider("Tamanho da ilha", 70.0, 150.0, || num("ilha_escala", "100"), |v| set_setting("ilha_escala", &format!("{}", (v / 5.0).round() as i32 * 5)), "Menor", "Maior"));
+        ilha.push(slider(
+            &tr_pick("Tamanho da fonte do relógio", "Clock font size"),
+            8.0,
+            16.0,
+            || num("ilha_hora_tam", "11.5"),
+            |v| set_setting("ilha_hora_tam", &format!("{:.1}", (v * 2.0).round() / 2.0)),
+            &tr_pick("Menor", "Smaller"),
+            &tr_pick("Maior", "Larger"),
+        ));
         ilha.push(toggle("Contorno claro", is1("ilha_contorno", "0"), flag_set_rb("ilha_contorno"), "Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros."));
         ilha.push(popup("Monitor", &["Principal", "Todos (segue o ponteiro)"], || if setting("ilha_monitor", "principal") == "todos" { 1 } else { 0 }, |i| {
             set_setting("ilha_monitor", if i == 1 { "todos" } else { "principal" })
@@ -700,12 +709,61 @@ pub fn ilha_dinamica() -> Page {
         if setting("ilha_isla_ponte", "0") == "1" {
             ilha.push(toggle("Ceder o topo quando o iSla estiver ativo", is1("ilha_isla_ceder", "0"), flag_set_rb("ilha_isla_ceder"), "Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição."));
         }
+        ilha.push(toggle(
+            &tr_pick("Layout personalizado da barra ociosa", "Custom idle bar layout"),
+            is1(comum::ilha_idle::CHAVE_LAYOUT, "0"),
+            flag_set_rb(comum::ilha_idle::CHAVE_LAYOUT),
+            &tr_pick("Personalize os espaços da esquerda, centro e direita da ilha ociosa (Bateria, Relógio, Data, CPU, RAM, Tarefas, Água).", "Customize the Left, Center, and Right slots of the idle pill (Battery, Clock, Date, CPU, RAM, Tasks, Water)."),
+        ));
+        ilha.push(toggle(
+            &tr_pick("Página de Calendário na ilha", "Calendar page in Dynamic Island"),
+            is1("ilha_pag_calendario", "0"),
+            flag_set_rb("ilha_pag_calendario"),
+            &tr_pick("Adiciona a página de Calendário e agenda de hoje na ilha expandida.", "Adds the Calendar & Today agenda page inside the expanded Dynamic Island."),
+        ));
+        ilha.push(toggle(
+            &tr_pick("Central de Controle na ilha", "Control Center page in Dynamic Island"),
+            is1("ilha_pag_controle", "0"),
+            flag_set_rb("ilha_pag_controle"),
+            &tr_pick("Adiciona a Central de Controle compacta (Brilho, Volume, Avião, Wi-Fi, Bluetooth, Foco, Música e ações rápidas) na ilha expandida.", "Adds the compact Control Center (Brightness, Volume, Airplane, Wi-Fi, Bluetooth, Quiet, Music & quick actions) inside the expanded Dynamic Island."),
+        ));
+        ilha.push(toggle(
+            &tr_pick("Alternar informações quando ociosa", "Rotate info when idle"),
+            is1("ilha_idle_rodar", "0"),
+            flag_set_rb("ilha_idle_rodar"),
+            &tr_pick("Alterna entre hora (~10 s) e bateria (~3 s) ou data quando a ilha está ociosa.", "Cycles between Time (~10 s), Battery (~3 s), or Date while the Dynamic Island is idle."),
+        ));
+        if setting("ilha_idle_rodar", "0") == "1" {
+            ilha.push(toggle(&tr_pick("Mostrar hora na rotação ociosa", "Show Time in idle cycle"), not0("ilha_idle_hora", "1"), flag_set_rb("ilha_idle_hora"), ""));
+            ilha.push(toggle(&tr_pick("Mostrar bateria na rotação ociosa", "Show Battery in idle cycle"), not0("ilha_idle_bateria", "1"), flag_set_rb("ilha_idle_bateria"), ""));
+        }
+        ilha.push(toggle(
+            &tr_pick("Mostrar data na ilha", "Show Date / Calendar in Dynamic Island"),
+            is1("ilha_idle_data", "0"),
+            flag_set_rb("ilha_idle_data"),
+            &tr_pick("Exibe a data atual na ilha ociosa (clique na data para abrir o Calendário).", "Displays the current date when idle (click the date to open Calendar)."),
+        ));
+        ilha.push(toggle(
+            &tr_pick("Indicador circular de bateria", "Circular battery ring"),
+            is1("ilha_bat_anel", "0"),
+            flag_set_rb("ilha_bat_anel"),
+            &tr_pick("Mostra um anel de progresso circular até 100% para o nível de carga.", "Shows a circular progress ring filled up to 100% for the battery charge level."),
+        ));
+        ilha.push(toggle(
+            &tr_pick("Encolher quando o Chrome estiver ativo", "Auto-shrink when Chrome is active"),
+            is1("ilha_chrome_encolher", "0"),
+            flag_set_rb("ilha_chrome_encolher"),
+            &tr_pick("Minimiza a ilha para uma pílula minúscula no topo quando o Chrome ou outro navegador está ativo. Clique nela para expandir.", "Shrinks the island to an ultra-compact top-edge pill while Chrome or another browser is active. Click it to expand."),
+        ));
     }
     // issue #40: com a ilha desligada (ou "Só quando houver algo"), aparece na Estante ao arrastar um arquivo até o topo
     if !on || setting("ilha_estilo", "notch") == "notificacao" {
         ilha.push(toggle("Mostrar ao arrastar arquivos", is1("ilha_arrastar", "1"), flag_set_rb("ilha_arrastar"), "Arraste um arquivo até o topo da tela e a ilha aparece aberta na Estante, mesmo quando ela não fica à mostra."));
     }
     p.groups.push(g(ilha, "Ilha Dinâmica", ""));
+    if on && setting(comum::ilha_idle::CHAVE_LAYOUT, "0") == "1" {
+        p.groups.push(g0(vec![idle_layout_row()]));
+    }
     // a aparência do mascote (também em Personalizar, no painel da ilha): as mudanças aparecem na hora no topo da tela
     if setting("ilha_mascote", "0") == "1" && (on || setting("ilha_ia", "0") == "1") {
         const TIPOS: [&str; 10] = ["feijao", "jarvis", "gato", "cachorro", "coelho", "panda", "raposa", "crocodilo", "peixe", "sapo"];
@@ -938,6 +996,180 @@ pub fn ilha_dinamica() -> Page {
         p.groups.push(g0(vec![note("Na ilha também ficam a bolinha laranja (microfone) ou verde (câmera) em uso, o timer (aba Timer: pausar, parar, ±1 minuto) e o histórico do que você copiou (aba Transferência).")]));
     }
     p
+}
+
+static IDLE_SLOT_SEL: AtomicUsize = AtomicUsize::new(1);
+
+struct IdleLayoutGeo {
+    swap: RectF,
+    reset: RectF,
+    preview_box: RectF,
+    pill: RectF,
+    slots: [RectF; 3],
+    mods: [RectF; 8],
+}
+
+fn idle_layout_geo(rr: RectF) -> IdleLayoutGeo {
+    let pad = 12.0;
+    let l = rr.left + pad;
+    let r = rr.right - pad;
+    let w = (r - l).max(200.0);
+    let y0 = rr.top + 8.0;
+    let reset = rf(r - 64.0, y0, r, y0 + 24.0);
+    let swap = rf(reset.left - 134.0, y0, reset.left - 8.0, y0 + 24.0);
+    let preview_box = rf(l, y0 + 32.0, r, y0 + 80.0);
+    let pw = 250.0f32.min(w - 24.0);
+    let ph = 32.0;
+    let cx = (preview_box.left + preview_box.right) / 2.0;
+    let cy = (preview_box.top + preview_box.bottom) / 2.0;
+    let pill = rf(cx - pw / 2.0, cy - ph / 2.0, cx + pw / 2.0, cy + ph / 2.0);
+    let gap = 8.0;
+    let cw = (w - 2.0 * gap) / 3.0;
+    let sy = y0 + 90.0;
+    let sh = 32.0;
+    let slots = [
+        rf(l, sy, l + cw, sy + sh),
+        rf(l + cw + gap, sy, l + 2.0 * cw + gap, sy + sh),
+        rf(l + 2.0 * (cw + gap), sy, r, sy + sh),
+    ];
+    let my0 = sy + sh + 10.0;
+    let mh = 28.0;
+    let mgap = 7.0;
+    let mods = std::array::from_fn(|i| {
+        let col_i = (i % 3) as f32;
+        let row_i = (i / 3) as f32;
+        let x0 = l + col_i * (cw + gap);
+        let y = my0 + row_i * (mh + mgap);
+        rf(x0, y, x0 + cw, y + mh)
+    });
+    IdleLayoutGeo { swap, reset, preview_box, pill, slots, mods }
+}
+
+fn idle_preview_sample(m: comum::ilha_idle::IdleMod) -> String {
+    use comum::ilha_idle::IdleMod;
+    match m {
+        IdleMod::Battery => {
+            let mut ps = SYSTEM_POWER_STATUS::default();
+            if unsafe { GetSystemPowerStatus(&mut ps) }.is_ok() && ps.BatteryFlag & 128 == 0 && ps.BatteryLifePercent <= 100 {
+                format!("{}%", ps.BatteryLifePercent)
+            } else {
+                "100%".into()
+            }
+        }
+        IdleMod::Clock => unsafe {
+            let st = GetLocalTime();
+            format!("{:02}:{:02}", st.wHour, st.wMinute)
+        },
+        IdleMod::Date => unsafe {
+            let st = GetLocalTime();
+            format!("{:02}/{:02}", st.wDay, st.wMonth)
+        },
+        IdleMod::Cpu => "12%".into(),
+        IdleMod::Ram => unsafe {
+            let mut ms = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if GlobalMemoryStatusEx(&mut ms).is_ok() {
+                format!("{}%", ms.dwMemoryLoad)
+            } else {
+                "48%".into()
+            }
+        },
+        IdleMod::Tasks => "0".into(),
+        IdleMod::Water => setting(comum::ilha_idle::CHAVE_AGUA_CNT, "0"),
+        IdleMod::Empty => String::new(),
+    }
+}
+
+fn idle_layout_row() -> Row {
+    use comum::ilha_idle::{self, IdleMod, CHAVE_SLOTS, MODS};
+    on_click_at(
+        custom(252.0, |c: &Ctx, rr: RectF| unsafe {
+            let g = idle_layout_geo(rr);
+            let slots = ilha_idle::ler(&setting(CHAVE_SLOTS, ""));
+            let sel = IDLE_SLOT_SEL.load(Ordering::Relaxed).min(2);
+            let dark = c.dark;
+            let card_bg = if dark { col(1.0, 1.0, 1.0, 0.055) } else { col(0.0, 0.0, 0.0, 0.045) };
+            let box_bg = if dark { col(0.08, 0.08, 0.10, 0.95) } else { col(0.0, 0.0, 0.0, 0.06) };
+            let blue = gg_rgb(0x4A90E2);
+            let blue_fill = if dark { col(0.11, 0.25, 0.42, 0.92) } else { col(0.29, 0.56, 0.89, 0.14) };
+
+            text(c, &tr_pick("Layout da barra ociosa", "Idle bar layout"), rf(rr.left + 12.0, rr.top + 8.0, g.swap.left - 8.0, rr.top + 32.0), &c.bold, c.text);
+            fill_rr(c, g.swap, 8.0, c.control);
+            stroke_rr(c, g.swap, 8.0, c.line, 1.0);
+            let _ = comum::cjk::alinhar(&c.note, comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER);
+            text(c, &tr_pick("Trocar esq ↔ dir", "Swap left ↔ right"), g.swap, &c.note, c.text);
+            fill_rr(c, g.reset, 8.0, c.control);
+            stroke_rr(c, g.reset, 8.0, c.line, 1.0);
+            text(c, &tr_pick("Padrão", "Reset"), g.reset, &c.note, c.text);
+            let _ = comum::cjk::alinhar(&c.note, comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING);
+
+            fill_rr(c, g.preview_box, 10.0, box_bg);
+            stroke_rr(c, g.preview_box, 10.0, c.line, 1.0);
+            fill_rr(c, g.pill, (g.pill.bottom - g.pill.top) / 2.0, col(0.0, 0.0, 0.0, 1.0));
+            stroke_rr(c, g.pill, (g.pill.bottom - g.pill.top) / 2.0, col(1.0, 1.0, 1.0, 0.10), 1.0);
+            let third = (g.pill.right - g.pill.left - 24.0) / 3.0;
+            let _ = comum::cjk::alinhar(&c.body, comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER);
+            for (i, m) in slots.iter().enumerate() {
+                if *m != IdleMod::Empty {
+                    let sr = rf(g.pill.left + 12.0 + i as f32 * third, g.pill.top, g.pill.left + 12.0 + (i + 1) as f32 * third, g.pill.bottom);
+                    text_literal(c, &idle_preview_sample(*m), sr, &c.body, gg_rgb(m.rgb()));
+                }
+            }
+            let _ = comum::cjk::alinhar(&c.body, comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING);
+
+            let slot_labels = [tr_pick("Esquerda", "Left slot"), tr_pick("Centro", "Center slot"), tr_pick("Direita", "Right slot")];
+            for (i, sr) in g.slots.iter().enumerate() {
+                let on = i == sel;
+                fill_rr(c, *sr, 8.0, card_bg);
+                stroke_rr(c, *sr, 8.0, if on { blue } else { c.line }, if on { 1.5 } else { 1.0 });
+                text_literal(c, &slot_labels[i], rf(sr.left + 10.0, sr.top, sr.right - 10.0, sr.bottom), &c.note, c.text2);
+                let _ = comum::cjk::alinhar(&c.note, comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING);
+                text_literal(c, &slots[i].nome(), rf(sr.left + 10.0, sr.top, sr.right - 10.0, sr.bottom), &c.note, c.text);
+                let _ = comum::cjk::alinhar(&c.note, comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+
+            for (i, mr) in g.mods.iter().enumerate() {
+                let m = MODS[i];
+                let active = slots[sel] == m;
+                fill_rr(c, *mr, 7.0, if active { blue_fill } else { card_bg });
+                stroke_rr(c, *mr, 7.0, if active { blue } else { c.line }, if active { 1.5 } else { 1.0 });
+                let cy = (mr.top + mr.bottom) / 2.0;
+                fill_ellipse(c, pt(mr.left + 14.0, cy), 3.5, gg_rgb(m.rgb()));
+                text_literal(c, &m.nome(), rf(mr.left + 25.0, mr.top, mr.right - 6.0, mr.bottom), &c.note, c.text);
+            }
+        }),
+        |p: Ponto, rr: RectF| {
+            let g = idle_layout_geo(rr);
+            let inside_r = |r: RectF| p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+            let mut slots = ilha_idle::ler(&setting(CHAVE_SLOTS, ""));
+            if inside_r(g.swap) {
+                slots.swap(0, 2);
+                set_setting(CHAVE_SLOTS, &ilha_idle::gravar(slots));
+                redraw();
+                return;
+            }
+            if inside_r(g.reset) {
+                set_setting(CHAVE_SLOTS, &ilha_idle::gravar(ilha_idle::PADRAO));
+                redraw();
+                return;
+            }
+            for (i, sr) in g.slots.iter().enumerate() {
+                if inside_r(*sr) {
+                    IDLE_SLOT_SEL.store(i, Ordering::Relaxed);
+                    redraw();
+                    return;
+                }
+            }
+            let sel = IDLE_SLOT_SEL.load(Ordering::Relaxed).min(2);
+            for (i, mr) in g.mods.iter().enumerate() {
+                if inside_r(*mr) {
+                    slots[sel] = MODS[i];
+                    set_setting(CHAVE_SLOTS, &ilha_idle::gravar(slots));
+                    redraw();
+                    return;
+                }
+            }
+        },
+    )
 }
 #[allow(unused)]
 fn _uso(_: &ID2D1RenderTarget, _: Rc<()>) {}

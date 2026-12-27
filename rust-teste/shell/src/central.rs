@@ -4930,17 +4930,7 @@ fn click(p: Ponto) {
         HitId::Shot => {
             // Captura de Tela (a barra do Cmd+Shift+5)
             close();
-            unsafe {
-                let w_ = FindWindowW(w!("SequoiaCapturaMsg"), PCWSTR::null()).unwrap_or_default();
-                if !w_.0.is_null() {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(w_, Some(&mut pid));
-                    let _ = AllowSetForegroundWindow(pid);
-                    let _ = PostMessageW(w_, RegisterWindowMessageW(w!("SequoiaCaptura")), WPARAM(5), LPARAM(0));
-                } else {
-                    shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_SCREENSHOT), "/5", "", SW_SHOWNORMAL);
-                }
-            }
+            crate::principal::screenshot(5, false);
             return;
         }
         _ => {}

@@ -2453,6 +2453,15 @@ pub fn teclado() -> Page {
             let _ = i;
             rows.push(button(nome, &texto, move || grava_atalho(id), ""));
         }
+        rows.push(flag(
+            &tr_pick("Confirmar antes de repousar, desligar ou reiniciar", "Confirm before Sleep, Shut Down, or Restart"),
+            "confirmar_atalho_energia",
+            "1",
+            &tr_pick(
+                "Ligado, mostra a janela de confirmação do Mac. Desligado, executa na hora.",
+                "When on, shows the Mac confirmation prompt. When off, executes immediately.",
+            ),
+        ));
         rows.push(button("Atalhos de Teclado", "Restaurar Padrões", || {
             for (id, _, _) in ATALHOS.iter() {
                 set_setting(&format!("atalho_{id}"), "");
@@ -2477,7 +2486,7 @@ pub fn teclado() -> Page {
     p
 }
 /// issue #568: as ações com atalho próprio (a mesma lista e ordem do shell/src/teclas.rs) e o atalho fixo de cada uma
-const ATALHOS: [(&str, &str, &str); 14] = [
+const ATALHOS: [(&str, &str, &str); 17] = [
     ("launchpad", "Launchpad", "Win"),
     ("spotlight", "Spotlight", "Win+Espaço"),
     ("mission", "Mission Control", "Win+Tab"),
@@ -2492,6 +2501,9 @@ const ATALHOS: [(&str, &str, &str); 14] = [
     ("monitor", "Monitor de Atividade", "Ctrl+Shift+Esc"),
     ("bloquear", "Bloquear Tela", "Ctrl+Win+Q"),
     ("estante", "Estante", "Nenhum"),
+    ("repousar", "Repousar", "Nenhum"),
+    ("desligar", "Desligar", "Nenhum"),
+    ("reiniciar", "Reiniciar", "Nenhum"),
 ];
 /// "ctrl+win+75" → "Ctrl+Win+K" (o nome da tecla vem do Windows, no idioma do teclado)
 fn atalho_nome(s: &str) -> String {
@@ -2653,7 +2665,17 @@ fn pede_alvo(tipo: ap::Tipo, atual: &str, ok: Rc<dyn Fn(String)>) {
         }
     }), atual);
 }
-/// novo atalho próprio: grava as teclas e, se o tipo precisar, pede o alvo
+fn pede_nome(atual: &str, ok: Rc<dyn Fn(String)>) {
+    crate::ask_text(
+        &tr_pick("Nome do atalho", "Shortcut name"),
+        &tr_pick("Nome opcional para exibir nos Ajustes (deixe em branco para usar as teclas).", "Optional name to show in Settings (leave blank to use the key shortcut)."),
+        &tr_pick("OK", "OK"),
+        false,
+        Rc::new(move |t: String| ok(t.trim().to_string())),
+        atual,
+    );
+}
+/// novo atalho próprio: grava as teclas, pede o alvo se precisar e pergunta um nome opcional
 fn novo_proprio(tipo: ap::Tipo) {
     if proprios().len() >= ap::MAX {
         return;
@@ -2662,14 +2684,17 @@ fn novo_proprio(tipo: ap::Tipo) {
         rebuild();
         return;
     };
-    let salva = move |alvo: String| {
-        tira_repetido(&k, None);
-        let mut l = proprios();
-        l.push(ap::Atalho { teclas: k.clone(), tipo, alvo });
-        grava_proprios(&l);
-    };
+    let salva = Rc::new(move |alvo: String| {
+        let k = k.clone();
+        pede_nome("", Rc::new(move |nome: String| {
+            tira_repetido(&k, None);
+            let mut l = proprios();
+            l.push(ap::Atalho { teclas: k.clone(), tipo, alvo: alvo.clone(), nome });
+            grava_proprios(&l);
+        }));
+    });
     if tipo.usa_alvo() {
-        pede_alvo(tipo, "", Rc::new(salva));
+        pede_alvo(tipo, "", salva);
     } else {
         salva(String::new());
     }
@@ -2677,14 +2702,17 @@ fn novo_proprio(tipo: ap::Tipo) {
 fn linhas_proprias() -> Vec<Row> {
     let nomes: Vec<String> = ap::TIPOS.iter().map(|t| t.nome()).collect();
     let mut opts = nomes.clone();
+    opts.push(tr_pick("Renomear\u{2026}", "Rename\u{2026}"));
     opts.push(tr_pick("Trocar teclas\u{2026}", "Change keys\u{2026}"));
     opts.push(tr_pick("Remover atalho", "Remove shortcut"));
     let mut rows: Vec<Row> = proprios()
         .into_iter()
         .map(|at| {
             let (kg, ks) = (at.teclas.clone(), at.teclas.clone());
+            let teclas_txt = atalho_nome(&at.teclas);
+            let rotulo = if at.nome.is_empty() { teclas_txt.clone() } else { at.nome.clone() };
             let mut r = popup_v(
-                &atalho_nome(&at.teclas),
+                &rotulo,
                 opts.clone(),
                 move || proprios().iter().find(|a| a.teclas == kg).and_then(|a| ap::TIPOS.iter().position(|t| *t == a.tipo)).map(|i| i as i32).unwrap_or(0),
                 move |i| {
@@ -2711,6 +2739,16 @@ fn linhas_proprias() -> Vec<Row> {
                             grava_proprios(&l);
                         }
                         None if i == ap::TIPOS.len() => {
+                            let k = ks.clone();
+                            pede_nome(&l[pos].nome, Rc::new(move |nome: String| {
+                                let mut l = proprios();
+                                if let Some(a) = l.iter_mut().find(|a| a.teclas == k) {
+                                    a.nome = nome;
+                                }
+                                grava_proprios(&l);
+                            }));
+                        }
+                        None if i == ap::TIPOS.len() + 1 => {
                             if let Some(novo) = grava_teclas() {
                                 tira_repetido(&novo, Some(pos));
                                 let mut l = proprios();
@@ -2730,9 +2768,12 @@ fn linhas_proprias() -> Vec<Row> {
                     }
                 },
             );
-            if at.tipo.usa_alvo() {
-                r.detail = at.alvo.clone();
-            }
+            r.detail = match (at.nome.is_empty(), at.tipo.usa_alvo()) {
+                (true, true) => at.alvo.clone(),
+                (true, false) => String::new(),
+                (false, true) => format!("{teclas_txt} — {}", at.alvo),
+                (false, false) => teclas_txt,
+            };
             r
         })
         .collect();
