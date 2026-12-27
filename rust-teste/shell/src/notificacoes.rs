@@ -3708,7 +3708,31 @@ pub fn create(hi: HINSTANCE) -> bool {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         worker();
     });
+    std::thread::spawn(vigiar_banco);
     true
+}
+/// O gancho do toast depende da janela que o Windows mostra. Sem ela (o ShellExperienceHost não roda quando o WacOS é o
+/// shell do Windows, ou o toast está calado), a notificação nova esperava a próxima leitura, até 10 s. O Windows grava
+/// toda notificação no banco wpndatabase (SQLite em modo WAL), e o cabeçalho do índice (-shm) muda a cada gravação: ler
+/// 48 bytes custa menos de 0,1 ms e acorda o worker na hora. A data do arquivo e o aviso de mudança da pasta não servem:
+/// o Windows só os atualiza segundos depois
+fn vigiar_banco() {
+    use std::io::Read;
+    let Ok(base) = std::env::var("LOCALAPPDATA") else { return };
+    let arq = base + "\\Microsoft\\Windows\\Notifications\\wpndatabase.db-shm";
+    let ler = || {
+        let mut b = [0u8; 48];
+        std::fs::File::open(&arq).and_then(|mut f| f.read_exact(&mut b)).ok().map(|_| b)
+    };
+    let mut antes = ler();
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let agora = ler();
+        if agora.is_some() && agora != antes {
+            antes = agora;
+            wake();
+        }
+    }
 }
 pub fn is_open() -> bool {
     n().open
