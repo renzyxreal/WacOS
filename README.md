@@ -25,7 +25,7 @@
 
 ## Windows 10 support
 
-Windows 10 support (version 2004 to 22H2) added by [@hash130206](https://github.com/hash130206).
+Windows 10 support (version 2004 to 22H2) added by [@hash130206](https://github.com/hash130206), made with the help of AI.
 
 - **Blur** behind the Dock, menu bar and panels, using the Windows 10 method.
 - **Spaces** that work with Windows 10 virtual desktops.
