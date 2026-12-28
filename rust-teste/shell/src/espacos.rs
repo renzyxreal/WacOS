@@ -72,8 +72,7 @@ fn release() {
     st.sp.clear();
 }
 pub fn active_id() -> Option<[u8; 16]> {
-    let mut id = [0; 16];
-    (reg_bin(w!("CurrentVirtualDesktop"), &mut id) == 16).then_some(id)
+    comum::win10::mesa_atual()
 }
 
 pub fn guid_string(id: &[u8; 16]) -> String {
@@ -128,12 +127,11 @@ fn guid_of(b: &[u8]) -> GUID {
 fn load_spaces() {
     let st = s();
     let mut ids = [0u8; 16 * 32];
-    let mut cur = [0u8; 16];
-    let has_cur = reg_bin(w!("CurrentVirtualDesktop"), &mut cur) == 16;
+    let cur = active_id();
     st.cur = 0;
     let n = reg_bin(w!("VirtualDesktopIDs"), &mut ids);
     for c in ids[..n].chunks_exact(16) {
-        if has_cur && c == cur {
+        if cur.is_some_and(|k| c == k) {
             st.cur = st.sp.len();
         }
         st.sp.push(Space { id: guid_of(c), wins: Vec::new() });

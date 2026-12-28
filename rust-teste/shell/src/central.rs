@@ -547,10 +547,7 @@ fn tglass_init(h: HWND) -> bool {
     }
     let r = (|| -> Result<()> {
         let comp = backdrop::compositor().ok_or(Error::from(E_FAIL))?;
-        unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const c_void, 4);
-        }
+        comum::win10::fundo_da_janela(h, true);
         let interop: ICompositorDesktopInterop = comp.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(h, true)? };
         let root = comp.CreateContainerVisual()?;
@@ -653,10 +650,7 @@ fn veil_create(hi: HINSTANCE) {
     apps::ours().push(v.w);
     let r = (|| -> Result<()> {
         let comp = backdrop::compositor().ok_or(Error::from(E_FAIL))?;
-        unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(v.w, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const c_void, 4);
-        }
+        comum::win10::fundo_da_janela(v.w, true);
         let interop: ICompositorDesktopInterop = comp.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(v.w, false)? };
         let root = comp.CreateContainerVisual()?;

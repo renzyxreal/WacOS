@@ -321,13 +321,12 @@ fn load_spaces_context(st: &mut S) {
     st.space_names.clear();
     st.space_cur = 0;
     let mut ids = [0u8; 16 * 32];
-    let mut cur = [0u8; 16];
-    let has_cur = reg_bin(w!("CurrentVirtualDesktop"), &mut cur) == 16;
+    let cur = comum::win10::mesa_atual();
     let n = reg_bin(w!("VirtualDesktopIDs"), &mut ids);
     let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
     for (idx, c) in ids[..n].chunks_exact(16).enumerate() {
         let g = guid_of(c);
-        if has_cur && c == cur {
+        if cur.is_some_and(|k| c == k) {
             st.space_cur = st.space_guids.len();
         }
         let gs = format!(

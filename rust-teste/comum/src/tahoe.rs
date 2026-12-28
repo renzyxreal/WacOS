@@ -322,8 +322,9 @@ fn dwm(h: HWND, tahoe: bool) {
             let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(34), &none as *const _ as *const _, 4);
             let bd: i32 = 1; // DWMSBT_NONE: o desfoque vem da Composição, recortado no raio certo
             let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(38), &bd as *const _ as *const _, 4);
-            let on: i32 = 1;
-            let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const _, 4); // DWMWA_USE_HOSTBACKDROPBRUSH
+            crate::win10::fundo_da_janela(h, true);
+        } else if !crate::squircle::win11() {
+            crate::win10::fundo_da_janela(h, false);
         }
         // sem sombra retangular do DWM no Tahoe (a sombra redonda é a de Shadow)
         let pol = if tahoe { DWMNCRP_DISABLED } else { DWMNCRP_USEWINDOWSTYLE };
@@ -904,6 +905,24 @@ impl Shadow {
         }
     }
     /// chamar quando a janela mudar de posição, tamanho, ordem ou estado
+    /// a janela dona fechou e o programa continua (Obter Informações, Personalizar Pasta): a sombra sai junto
+    pub fn destruir(self) {
+        unsafe {
+            if !self.cloak_hook.0.is_null() {
+                let _ = UnhookWinEvent(self.cloak_hook);
+            }
+            if !self.wnd.0.is_null() {
+                let _ = DestroyWindow(self.wnd);
+            }
+            if !self.dib.is_invalid() {
+                let _ = DeleteObject(self.dib);
+            }
+            if !self.mem.is_invalid() {
+                let _ = DeleteDC(self.mem);
+            }
+        }
+        SHADOW_BY_OWNER.with(|m| m.borrow_mut().remove(&(self.owner.0 as isize)));
+    }
     pub fn update(&mut self) {
         if self.wnd.0.is_null() {
             return;

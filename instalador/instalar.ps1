@@ -77,8 +77,9 @@ if ($abertos) {
 }
 $shellAberto = [bool](Get-Process WacOSShell, SequoiaShell -ErrorAction SilentlyContinue)
 $build = [Environment]::OSVersion.Version.Build
-if ($build -lt 22621) {
-    Write-Host "Aviso: este Windows (build $build) é mais antigo que o Windows 11 22H2. Partes do Shell (vidro, captura) podem não funcionar."
+# Windows 10 22H2 (19045) e as versões da mesma base (2004+, 19041) servem; o vidro com refração só existe no Windows 11
+if ($build -lt 19041) {
+    Write-Host "Aviso: este Windows (build $build) é mais antigo que o Windows 10 2004. Partes do Shell (vidro, captura) podem não funcionar."
     if (-not (Pergunta 'Continuar mesmo assim?')) { exit }
 }
 

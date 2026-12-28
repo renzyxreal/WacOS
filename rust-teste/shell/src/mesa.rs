@@ -4695,9 +4695,11 @@ fn start_workspace_watch() {
         std::thread::spawn(move || {
             let stop_ev = HANDLE(stop_v as *mut _);
             let mut key = HKEY::default();
+            // no Windows 10 a troca de Mesa é gravada na chave da sessão, não na VirtualDesktops
+            let caminho = HSTRING::from(comum::win10::chave_mesa_atual());
             if RegOpenKeyExW(
                 HKEY_CURRENT_USER,
-                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops"),
+                PCWSTR(caminho.as_ptr()),
                 0,
                 KEY_NOTIFY,
                 &mut key,

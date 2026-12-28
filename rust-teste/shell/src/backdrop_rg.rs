@@ -352,7 +352,8 @@ pub mod rg {
         rg().util.as_ref().and_then(|u| unsafe { u.GetDevice() }.ok())
     }
     pub fn sem_captura() -> bool {
-        rg().sem_captura
+        // Windows 10: a borda amarela de cada janela capturada não sai; fica o vidro fosco da Composição
+        rg().sem_captura || !comum::win10::captura_sem_borda()
     }
     /// o papel de parede terminou de carregar: monta o fundo de novo. No arranque do PC a montagem podia sair
     /// sem papel (fundo preto) e, com a mesa parada, nenhum quadro ou evento pedia outra montagem
@@ -2073,7 +2074,7 @@ pub mod rg {
 
     pub fn set_active(on: bool) {
         let r = rg();
-        if on && r.sem_captura {
+        if on && sem_captura() {
             return;
         }
         if on && !init() {

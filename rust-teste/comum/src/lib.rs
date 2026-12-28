@@ -55,6 +55,7 @@ pub mod sf_simbolos; // SF Symbols da SF-Pro.ttf que o usuário baixou da Apple 
 pub mod siri;
 pub mod whisper;
 pub mod squircle;
+pub mod win10; // o que muda no Windows 10: fundo do vidro, borda da captura, a Mesa atual
 pub mod substituicoes; // a lista das Substituições de Texto
 pub mod tahoe;
 pub mod telas_windows; // os valores do HKCU que escondem telas do Windows (Shell, alternar e desinstalar)

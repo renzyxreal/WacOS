@@ -1292,8 +1292,7 @@ fn setup_comp(l: &mut Level) -> bool {
     let Some(c) = COMP.get().as_ref() else { return false };
     let r = (|| -> Result<()> {
         unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(l.hwnd, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const _, 4); // DWMWA_USE_HOSTBACKDROPBRUSH
+            crate::win10::fundo_da_janela(l.hwnd, true);
             let nc = 1u32;
             let _ = DwmSetWindowAttribute(l.hwnd, DWMWINDOWATTRIBUTE(33), &nc as *const _ as *const _, 4); // não arredondar
         }
@@ -1357,6 +1356,9 @@ fn apply_effects(h: HWND, dark: bool) {
     unsafe {
         let corner = if system1() { 1u32 } else { 2u32 }; // DWMWCP_ROUND (System 1: canto reto)
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
+        if !system1() {
+            crate::win10::recortar_fixo(h, card_r() * windows::Win32::UI::HiDpi::GetDpiForWindow(h) as f32 / 96.0);
+        }
         let border: u32 = if system1() { 0x0000_0000 } else if dark { 0x00484646 } else { 0x00CCC8C8 };
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(34), &border as *const _ as *const _, 4);
         // desfoque acrílico atrás da janela (API não documentada, usada por Seelen UI, YASB etc.)

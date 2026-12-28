@@ -16,5 +16,5 @@ Quit WacOS: Ctrl+Alt+Shift+F12. Emergency (brings back Explorer): Ctrl+Alt+Shift
 Installs to %LOCALAPPDATA%\Programs\WacOS (no administrator needed). Settings: %APPDATA%\Shell.
 The old scripts (instalar.cmd, atualizar.cmd, desinstalar.cmd) still work.
 
-Requires Windows 11 (22H2 or newer).
+Requires Windows 10 (2004 or newer, 22H2 recommended) or Windows 11.
 Mac icons, sounds, fonts and cursor belong to Apple: personal use only, on your own PCs.

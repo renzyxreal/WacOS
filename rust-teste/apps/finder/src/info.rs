@@ -1282,6 +1282,7 @@ pub fn show(path: &str, anchor: HWND, family: &str, dark: bool, admin: bool, px:
         let mg = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 }; // mantém a sombra do sistema
         let _ = DwmExtendFrameIntoClientArea(h, &mg);
         let _ = SetWindowPos(h, None, x, y, wpx, hpx, SWP_FRAMECHANGED | SWP_NOZORDER);
+        comum::win10::arredondar(h, 10.0);
         fit_size(&*raw);
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(h);

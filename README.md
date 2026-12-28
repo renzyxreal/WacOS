@@ -1,10 +1,12 @@
+> **✅ Windows 10 support added!** This code is made for Windows 10 (2004 to 22H2) as well as Windows 11. [See what changed](#windows-10-support)
+
 <div align="center">
 
 <img src="docs/logo-256.png" alt="WacOS logo" width="128" height="128">
 
 # WacOS
 
-**macOS on top of Windows 11: menu bar, Dock, Finder, Spotlight, Control Center and Liquid Glass, in native Rust.**
+**macOS on top of Windows 10 and 11: menu bar, Dock, Finder, Spotlight, Control Center and Liquid Glass, in native Rust.**
 
 [![Stars](https://img.shields.io/github/stars/renzyxreal/WacOS?style=flat&logo=github&label=Stars)](https://github.com/renzyxreal/WacOS/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/renzyxreal/WacOS/total?style=flat&logo=github&label=Downloads)](https://github.com/renzyxreal/WacOS/releases)
@@ -12,6 +14,7 @@
 [![Latest build](https://img.shields.io/github/v/release/renzyxreal/WacOS?style=flat&label=Build)](https://github.com/renzyxreal/WacOS/releases/latest)
 [![Also on GitLab](https://img.shields.io/badge/also_on-GitLab-FC6D26?style=flat&logo=gitlab&logoColor=white)](https://gitlab.com/renzyx/WacOS)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=flat&logo=windows11&logoColor=white)
+![Windows 10](https://img.shields.io/badge/Windows_10-support_added-0078D4?style=flat&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-native-B7410E?style=flat&logo=rust&logoColor=white)
 
 [![Download WacOS](https://img.shields.io/badge/DOWNLOAD-WacOS_for_Windows_11-0A84FF?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/renzyxreal/WacOS/releases/latest)
@@ -20,13 +23,26 @@
 
 </div>
 
+## Windows 10 support
+
+Windows 10 support (version 2004 to 22H2) added by [@hash130206](https://github.com/hash130206).
+
+- **Blur** behind the Dock, menu bar and panels, using the Windows 10 method.
+- **Spaces** that work with Windows 10 virtual desktops.
+- **Rounded corners** on the installer, Archive Utility, Finder info windows and menus.
+- **No yellow capture borders:** Windows 10 uses frosted glass instead of live refraction.
+- **Installer** that accepts Windows 10, in every language.
+
+**Tested on** Windows 10 Pro 22H2 (build 19045) with an RTX 3090 Ti: all 21 apps open, respond and have rounded corners.
+The full desktop (Dock, menu bar and shortcuts running live) is still being tested.
+
 ![WacOS in its five themes](docs/screenshots/themes.png)
 
 <p align="center"><sub>System 1, Leopard, Sequoia, Tahoe and Golden Gate. Pick one in System Settings &gt; Appearance &gt; Theme.</sub></p>
 
 ## What it is
 
-WacOS replaces what you see on Windows 11 with the Mac: the menu bar, the Dock, Finder, Spotlight, Control Center,
+WacOS replaces what you see on Windows 10 and 11 with the Mac: the menu bar, the Dock, Finder, Spotlight, Control Center,
 Liquid Glass and a set of Mac apps. It runs on top of Windows, so all your apps, games and drivers keep working.
 
 https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375

@@ -324,9 +324,7 @@ fn load_desks() {
     unsafe {
         let mut ids = [0u8; 16 * 32];
         let mut cb = ids.len() as u32;
-        let mut cur = [0u8; 16];
-        let mut cc = 16u32;
-        let has_cur = RegGetValueW(HKEY_CURRENT_USER, pc(&wz(key)), w!("CurrentVirtualDesktop"), RRF_RT_REG_BINARY, None, Some(cur.as_mut_ptr() as *mut _), Some(&mut cc)).is_ok() && cc == 16;
+        let cur = comum::win10::mesa_atual();
         if RegGetValueW(HKEY_CURRENT_USER, pc(&wz(key)), w!("VirtualDesktopIDs"), RRF_RT_REG_BINARY, None, Some(ids.as_mut_ptr() as *mut _), Some(&mut cb)).is_ok() && cb >= 16 {
             let mut i = 0usize;
             while i + 16 <= cb as usize {
@@ -341,7 +339,7 @@ fn load_desks() {
                 } else {
                     format!("{}{}", tr("Mesa "), i / 16 + 1)
                 };
-                if has_cur && cur == raw {
+                if cur == Some(raw) {
                     st.cur = st.desks.len();
                 }
                 let wall_path = espacos::desktop_wallpaper(&raw)
@@ -354,11 +352,7 @@ fn load_desks() {
         }
     }
     if st.desks.is_empty() {
-        let mut raw = [0u8; 16];
-        unsafe {
-            let mut cc = 16u32;
-            let _ = RegGetValueW(HKEY_CURRENT_USER, pc(&wz(key)), w!("CurrentVirtualDesktop"), RRF_RT_REG_BINARY, None, Some(raw.as_mut_ptr() as *mut _), Some(&mut cc));
-        }
+        let raw = comum::win10::mesa_atual().unwrap_or_default();
         let wall_key = wall_cache_key(&fallback_wall);
         st.desks.push(DeskInfo {
             id: guid_from_reg_bytes(&raw),

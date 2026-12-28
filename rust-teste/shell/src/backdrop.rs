@@ -742,7 +742,7 @@ pub fn reload() {
             3
         };
         if ULTIMO.swap(motivo, std::sync::atomic::Ordering::Relaxed) != motivo && motivo != 0 {
-            log!("vidro real: ligado nos ajustes, mas fica fosco ({})", ["", "a captura de janelas falhou nesta sessão", "modo jogo", "modo leve ligado"][motivo as usize]);
+            log!("vidro real: ligado nos ajustes, mas fica fosco ({})", ["", if comum::win10::captura_sem_borda() { "a captura de janelas falhou nesta sessão" } else { "o Windows 10 põe uma borda amarela em cada janela capturada" }, "modo jogo", "modo leve ligado"][motivo as usize]);
         }
     }
     // religando (o jogo saiu da frente, o vidro foi ligado nos Ajustes): as peças ficam no fosco até as janelas atrás
@@ -817,10 +817,7 @@ pub fn attach(h: HWND) -> bool {
             s.comp = Some(Compositor::new()?);
         }
         let comp = s.comp.clone().unwrap();
-        unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const std::ffi::c_void, 4); // DWMWA_USE_HOSTBACKDROPBRUSH
-        }
+        comum::win10::fundo_da_janela(h, true);
         let interop: ICompositorDesktopInterop = comp.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(h, false)? };
         let root = comp.CreateContainerVisual()?;

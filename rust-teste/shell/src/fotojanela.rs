@@ -191,7 +191,9 @@ pub fn start(hs: &[HWND], srcs: &[RECT]) -> Option<Live> {
     if ui::d3d().is_none() || ui::comp().is_none() || hs.is_empty() {
         return None;
     }
-    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+    // Windows 10: até 60 janelas com a borda amarela da captura durante o Mission Control; as fotos vêm pela CPU ou pelas
+    // miniaturas do DWM, que são o caminho de reserva de sempre
+    if !comum::win10::captura_sem_borda() || !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return None;
     }
     let dv = dev()?;

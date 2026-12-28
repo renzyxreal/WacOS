@@ -314,6 +314,7 @@ pub fn show(owner: HWND, at: POINT, paths: Vec<String>, dark: bool, tahoe: bool,
         let mg = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 }; // mantém a sombra
         let _ = DwmExtendFrameIntoClientArea(h, &mg);
         let _ = SetWindowPos(h, HWND_TOP, x, y, wpx, hpx, SWP_FRAMECHANGED);
+        comum::win10::arredondar(h, 10.0);
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
     }

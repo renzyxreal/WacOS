@@ -1,5 +1,5 @@
 //! mesas.cpp: as Mesas (áreas de trabalho virtuais do Windows) sem atalhos de teclado, pela interface interna do Explorer
-//! (IVirtualDesktopManagerInternal, Windows 11 24H2/25H2). Antes de usar ela é conferida contra o registro (mesmo número e
+//! (IVirtualDesktopManagerInternal, Windows 11 24H2/25H2 e Windows 10 1809 a 22H2). Antes de usar ela é conferida contra o registro (mesmo número e
 //! mesmos IDs); se não bater, as funções devolvem false e quem chamou usa os atalhos (Win+Ctrl+setas/D/F4).
 #![allow(dead_code, non_snake_case)]
 
@@ -38,6 +38,76 @@ mod iface {
         fn MoveDesktop(&self, d: *mut c_void, index: i32) -> HRESULT;
         fn RemoveDesktop(&self, d: *mut c_void, fallback: *mut c_void) -> HRESULT;
     }
+    // Windows 10 1809 a 22H2 (17763 a 19045): outros IIDs, e sem SwitchDesktopAndMoveForegroundView e MoveDesktop
+    #[windows_core::interface("FF72FFDD-BE7E-43FC-9C03-AD81681E88E4")]
+    pub unsafe trait IVD10: IUnknown {
+        fn IsViewVisible(&self, view: *mut c_void, visible: *mut BOOL) -> HRESULT;
+        fn GetID(&self, id: *mut GUID) -> HRESULT;
+    }
+    #[windows_core::interface("F31574D6-B682-4CDC-BD56-1827860ABEC6")]
+    pub unsafe trait IVDMI10: IUnknown {
+        fn GetCount(&self, count: *mut u32) -> HRESULT;
+        fn MoveViewToDesktop(&self, view: *mut c_void, d: *mut c_void) -> HRESULT;
+        fn CanViewMoveDesktops(&self, view: *mut c_void, can: *mut BOOL) -> HRESULT;
+        fn GetCurrentDesktop(&self, d: *mut *mut c_void) -> HRESULT;
+        fn GetDesktops(&self, arr: *mut *mut c_void) -> HRESULT;
+        fn GetAdjacentDesktop(&self, from: *mut c_void, dir: i32, d: *mut *mut c_void) -> HRESULT;
+        fn SwitchDesktop(&self, d: *mut c_void) -> HRESULT;
+        fn CreateDesktop(&self, d: *mut *mut c_void) -> HRESULT;
+        fn RemoveDesktop(&self, d: *mut c_void, fallback: *mut c_void) -> HRESULT;
+    }
+    /// a interface das Mesas deste Windows, com o que o Shell usa
+    pub enum Gerente {
+        W11(IVDMI),
+        W10(IVDMI10),
+    }
+    macro_rules! nos_dois {
+        ($s:ident, $m:ident => $e:expr) => {
+            match $s {
+                Gerente::W11($m) => $e,
+                Gerente::W10($m) => $e,
+            }
+        };
+    }
+    impl Gerente {
+        unsafe fn GetCount(&self, n: *mut u32) -> HRESULT {
+            nos_dois!(self, m => m.GetCount(n))
+        }
+        unsafe fn MoveViewToDesktop(&self, view: *mut c_void, d: *mut c_void) -> HRESULT {
+            nos_dois!(self, m => m.MoveViewToDesktop(view, d))
+        }
+        unsafe fn GetDesktops(&self, arr: *mut *mut c_void) -> HRESULT {
+            nos_dois!(self, m => m.GetDesktops(arr))
+        }
+        unsafe fn SwitchDesktop(&self, d: *mut c_void) -> HRESULT {
+            nos_dois!(self, m => m.SwitchDesktop(d))
+        }
+        unsafe fn CreateDesktop(&self, d: *mut *mut c_void) -> HRESULT {
+            nos_dois!(self, m => m.CreateDesktop(d))
+        }
+        unsafe fn RemoveDesktop(&self, d: *mut c_void, fallback: *mut c_void) -> HRESULT {
+            nos_dois!(self, m => m.RemoveDesktop(d, fallback))
+        }
+    }
+    /// uma Mesa: o ponteiro da interface do Windows que a entregou
+    pub enum Mesa {
+        W11(IVD),
+        W10(IVD10),
+    }
+    impl Mesa {
+        unsafe fn GetID(&self, id: *mut GUID) -> HRESULT {
+            match self {
+                Mesa::W11(d) => d.GetID(id),
+                Mesa::W10(d) => d.GetID(id),
+            }
+        }
+        fn as_raw(&self) -> *mut c_void {
+            match self {
+                Mesa::W11(d) => d.as_raw(),
+                Mesa::W10(d) => d.as_raw(),
+            }
+        }
+    }
     /// a "vista" de uma janela (o que a interface das mesas move); IID estável do Windows 10 ao 11 25H2
     #[windows_core::interface("1841C6D7-4F9D-42C0-AF41-8747538F10E5")]
     pub unsafe trait IAVC: IUnknown {
@@ -72,13 +142,18 @@ fn service_provider() -> Option<IServiceProvider> {
     unsafe { CoCreateInstance(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER).ok() }
 }
 /// a interface interna, conferida contra o registro; None se não der para confiar nela
-fn open() -> Option<(IVDMI, Vec<IVD>)> {
+fn open() -> Option<(Gerente, Vec<Mesa>)> {
     if mesa::standalone() {
         return None; // a interface é do Explorador: sem ele não há mesas virtuais
     }
     unsafe {
         let sp = service_provider()?;
-        let Some(m) = query::<IVDMI>(&sp, &CLSID_VDM_INTERNAL) else {
+        let achado = if comum::squircle::win11() {
+            query::<IVDMI>(&sp, &CLSID_VDM_INTERNAL).map(Gerente::W11)
+        } else {
+            query::<IVDMI10>(&sp, &CLSID_VDM_INTERNAL).map(Gerente::W10)
+        };
+        let Some(m) = achado else {
             log!("mesas: interface interna indisponível; usando atalhos");
             return None;
         };
@@ -96,7 +171,11 @@ fn open() -> Option<(IVDMI, Vec<IVD>)> {
                 if !ok {
                     break;
                 }
-                let Ok(d) = arr.GetAt::<IVD>(i) else {
+                let d = match &m {
+                    Gerente::W11(_) => arr.GetAt::<IVD>(i).map(Mesa::W11),
+                    Gerente::W10(_) => arr.GetAt::<IVD10>(i).map(Mesa::W10),
+                };
+                let Ok(d) = d else {
                     ok = false;
                     break;
                 };
@@ -136,7 +215,7 @@ pub fn create() -> bool {
     let mut nd: *mut c_void = std::ptr::null_mut();
     let ok = unsafe { m.CreateDesktop(&mut nd).is_ok() } && !nd.is_null();
     if ok {
-        unsafe { drop(IVD::from_raw(nd)) };
+        unsafe { drop(IUnknown::from_raw(nd)) };
     }
     ok
 }

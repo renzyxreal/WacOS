@@ -2894,7 +2894,8 @@ pub fn experimental() -> Page {
         let raiz = b.rsplit_once('\\').map(|x| x.0.to_string()).unwrap_or(b);
         format!("{raiz}\\tools\\authux")
     };
-    if std::path::Path::new(&format!("{pasta_authux}\\instalar.ps1")).exists() {
+    // no Windows 10 nem aparece: a DLL do AuthUX é do Windows 11 24H2/25H2
+    if comum::squircle::win11() && std::path::Path::new(&format!("{pasta_authux}\\instalar.ps1")).exists() {
         let pa = pasta_authux.clone();
         let lock = toggle(
             "Tela de bloqueio e de login do Mac (AuthUX)",

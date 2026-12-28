@@ -72,6 +72,7 @@ pub(super) fn create(title: &str) -> Option<HWND> {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
+        comum::win10::arredondar(h, 10.0);
         Some(h)
     }
 }
