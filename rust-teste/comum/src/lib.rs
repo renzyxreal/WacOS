@@ -15,6 +15,7 @@ pub mod versao;
 pub mod associacoes; // os apps do WacOS em "Abrir com" e em Aplicativos padrão do Windows
 pub mod ajustes;
 pub mod ampliacao;
+pub mod text_files; // which files Finder and Shell Quick Look show as text
 pub mod barravideo;
 pub mod btaudio;
 pub mod campo;

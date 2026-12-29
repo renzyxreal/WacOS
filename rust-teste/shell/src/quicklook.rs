@@ -471,12 +471,20 @@ fn keep_top() {
         }
     }
 }
-fn is_text_file(p: &str) -> bool {
-    [".txt", ".md", ".log", ".csv", ".json", ".xml", ".ini", ".cfg", ".yml", ".yaml", ".cpp", ".h", ".c", ".hpp", ".py", ".js", ".ts", ".ps1", ".cmd", ".bat", ".html", ".htm", ".css", ".reg", ".inc"].contains(&lower_ext(p).as_str())
-}
 fn read_text(p: &str) -> Vec<u16> {
+    let Ok(f) = std::fs::File::open(p) else { return Vec::new() };
+    read_text_from(f)
+}
+/// Unknown type without a dedicated preview or thumbnail: its text when the start of the file looks like text, else
+/// empty. Reads at most 8 KiB to decide and then continues from there; runs on the preview thread.
+fn read_unknown_text(p: &str) -> Vec<u16> {
     use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(p) else { return Vec::new() };
+    match text_files::open_if_text(p) {
+        Some((sample, f)) if !has_thumb(p) => read_text_from(std::io::Cursor::new(sample).chain(f)),
+        _ => Vec::new(),
+    }
+}
+fn read_text_from(mut f: impl std::io::Read) -> Vec<u16> {
     let mut b = vec![0u8; 1024 * 1024]; // com rolagem dá para ver o arquivo inteiro (até 1 MB)
     let mut n = 0;
     while n < b.len() {
@@ -1556,6 +1564,8 @@ fn has_thumb(path: &str) -> bool {
 struct Ready {
     gen: i32,
     img: Option<ui::Img>,
+    /// an unknown type whose content is text (read_unknown_text)
+    text: Vec<u16>,
 }
 /// a prévia em si (foto, PDF, SVG, ícone ou miniatura): na thread de fora, ou direto no modo foto
 #[allow(clippy::too_many_arguments)]
@@ -1668,13 +1678,14 @@ fn load(path: &str) {
             }
         }
     }
-    if liquid::golden() && !is_text_file(path) && !media_file && !own_preview {
+    let known_text = !dir && text_files::is_text_name(path);
+    if liquid::golden() && !known_text && !media_file && !own_preview {
         st.is_icon = true;
         if !dir && has_thumb(path) {
             st.is_icon = false;
         }
     }
-    if is_text_file(path) {
+    if known_text {
         st.text = read_text(path);
         st.loading = false;
         return;
@@ -1697,21 +1708,26 @@ fn load(path: &str) {
     let photo = !icon && !dir && [".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".webp", ".heic", ".heif", ".avif", ".tif", ".tiff", ".jxr", ".wdp", ".ico", ".dds"].contains(&lower_ext(path).as_str());
     let screen = unsafe { GetSystemMetrics(SM_CXSCREEN).max(GetSystemMetrics(SM_CYSCREEN)).max(1600) } as u32;
     let (pdf, svg) = (own_preview && is_pdf(path), own_preview && is_svg(path));
+    // Unknown type without a dedicated preview (Golden Gate: only what would show the icon): the preview thread checks
+    // whether the start of the file is text before loading the icon or thumbnail
+    let sniff = !dir && !text_files::has_dedicated_preview(path) && (!liquid::golden() || icon);
     if st.foto_k > 0.0 {
         // modo foto: carrega aqui mesmo
-        let img = load_preview(path, px, icon, dir, photo, screen, pdf, svg);
-        ready(Ready { gen, img });
+        let sniffed = if sniff { read_unknown_text(path) } else { Vec::new() };
+        let img = if sniffed.is_empty() { load_preview(path, px, icon, dir, photo, screen, pdf, svg) } else { None };
+        ready(Ready { gen, img, text: sniffed });
         return;
     }
     let w_ = st.wnd.0 as isize;
     let p = path.to_string();
     std::thread::spawn(move || {
         let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let img = load_preview(&p, px, icon, dir, photo, screen, pdf, svg);
+        let sniffed = if sniff { read_unknown_text(&p) } else { Vec::new() };
+        let img = if sniffed.is_empty() { load_preview(&p, px, icon, dir, photo, screen, pdf, svg) } else { None };
         if co.is_ok() {
             unsafe { CoUninitialize() };
         }
-        let r = Box::into_raw(Box::new(Ready { gen, img }));
+        let r = Box::into_raw(Box::new(Ready { gen, img, text: sniffed }));
         unsafe {
             if PostMessageW(HWND(w_ as *mut _), WM_QL_READY, WPARAM(0), LPARAM(r as isize)).is_err() {
                 drop(Box::from_raw(r));
@@ -1726,6 +1742,11 @@ fn ready(r: Ready) {
             st.iw = i.w;
             st.ih = i.h;
             st.px = i.px;
+        }
+        if !r.text.is_empty() {
+            // the text sheet instead of the icon
+            st.text = r.text;
+            st.is_icon = false;
         }
         st.loading = false;
         st.bmp = None;

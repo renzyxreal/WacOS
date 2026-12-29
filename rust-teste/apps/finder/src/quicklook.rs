@@ -39,10 +39,11 @@ pub fn ql_title_h() -> f32 {
         40.0
     }
 }
+/// Shown on the text sheet: text by name (shared with the Shell), the ZIP summary, the hex view, or an unknown type the
+/// reading thread found to be text. No disk access: called while painting.
 pub fn is_text_file(e: &Entry) -> bool {
-    const EXTS: [&str; 37] = ["txt", "md", "log", "json", "xml", "csv", "ini", "cfg", "yaml", "yml", "cpp", "c", "h", "hpp", "cs", "py", "js", "ts", "tsx", "jsx", "html", "htm", "css", "cmd", "bat", "ps1", "sh", "toml", "rs", "go", "java", "kt", "lua", "sql", "gitignore", "reg", "srt"];
     let ext = ext_of(e);
-    EXTS.contains(&ext.as_str()) || rich::is_rich_text_ext(&ext) || rich::is_zip_ext(&ext) || rich::is_hex_preview_ext(&ext)
+    !e.dir && (text_files::is_text_name(&e.name) || rich::is_zip_ext(&ext) || rich::is_hex_preview_ext(&ext) || *QL_SNIFFED_TEXT.get() == e.path)
 }
 /// Primeiro 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows).
 // issue #117: a leitura rodava dentro do desenho (caminho do WM_PAINT): 1 MB de leitura + decodificação na thread da
@@ -53,15 +54,31 @@ pub const WM_APP_QLTEXT: u32 = WM_APP + 32; // lParam: Box<(caminho, linhas)>
 static QL_GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// caminho com leitura em andamento (mexido só na thread da janela)
 static QL_TEXT_LOADING: Global<String> = Global::new(String::new());
+/// Path the reading thread returned text for; an unknown type counts as text only after that (window thread only).
+static QL_SNIFFED_TEXT: Global<String> = Global::new(String::new());
 pub fn load_ql_text(path: &str) {
+    load_ql_text_as(path, false);
+}
+/// Unknown type with no other preview: the reading thread first checks whether the start of the file (at most 8 KiB)
+/// is text, and the text sheet replaces the icon only if it is. Once per file shown, like the text itself.
+fn sniff_ql_text(e: &Entry) {
+    if !e.dir && !is_text_file(e) && is_media_file(e).is_none() && !text_files::has_dedicated_preview(&e.name) {
+        load_ql_text_as(&e.path, true);
+    }
+}
+fn load_ql_text_as(path: &str, sniff: bool) {
     if path == s().ql_text_path {
         return;
     }
     s().ql_text_path = path.into();
     s().ql_lines.clear();
     s().ql_text_scroll = 0.0;
+    QL_SNIFFED_TEXT.get().clear();
     if s().foto.is_some() {
-        s().ql_lines = ler_texto(path);
+        s().ql_lines = ler_texto_ativo(path, sniff, || true);
+        if !s().ql_lines.is_empty() {
+            *QL_SNIFFED_TEXT.get() = path.into();
+        }
         return;
     }
     if *QL_TEXT_LOADING.get() == path {
@@ -72,7 +89,7 @@ pub fn load_ql_text(path: &str) {
     let generation = QL_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
     if std::thread::Builder::new().name("finder-quicklook".into()).spawn(move || {
         let current = || generation == QL_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
-        let linhas = ler_texto_ativo(&p, current);
+        let linhas = ler_texto_ativo(&p, sniff, current);
         if !current() {
             return;
         }
@@ -97,6 +114,9 @@ pub unsafe fn ql_text_chegou(w: WPARAM, l: LPARAM) {
         QL_TEXT_LOADING.get().clear();
     }
     if p == s().ql_text_path {
+        if !linhas.is_empty() {
+            *QL_SNIFFED_TEXT.get() = p; // an empty result from a sniff means the file is not text
+        }
         s().ql_lines = linhas;
         s().ql_text_scroll = 0.0;
         if s().ql {
@@ -104,11 +124,6 @@ pub unsafe fn ql_text_chegou(w: WPARAM, l: LPARAM) {
         }
     }
 }
-/// Primeiros 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows), em linhas
-fn ler_texto(path: &str) -> Vec<String> {
-    ler_texto_ativo(path, || true)
-}
-
 fn read_preview(mut input: impl std::io::Read, current: impl Fn() -> bool) -> std::io::Result<Vec<u8>> {
     let mut data = Vec::new();
     let mut chunk = [0; 16384];
@@ -129,7 +144,8 @@ fn preview_is_bounded_and_cancellable() {
     assert!(read_preview(std::io::repeat(1), || false).unwrap().is_empty());
 }
 
-fn ler_texto_ativo(path: &str, current: impl Fn() -> bool) -> Vec<String> {
+/// `sniff`: unknown type, read only if the start of the file is text (empty otherwise)
+fn ler_texto_ativo(path: &str, sniff: bool, current: impl Fn() -> bool) -> Vec<String> {
     if !current() {
         return Vec::new();
     }
@@ -137,8 +153,14 @@ fn ler_texto_ativo(path: &str, current: impl Fn() -> bool) -> Vec<String> {
         return lines;
     }
     let mut out = Vec::new();
-    let Ok(file) = std::fs::File::open(path) else { return out };
-    let Ok(b) = read_preview(file, &current) else { return out };
+    let read = if sniff {
+        // continues after the sample instead of reading the start again
+        let Some((sample, file)) = text_files::open_if_text(path) else { return out };
+        read_preview(std::io::Read::chain(std::io::Cursor::new(sample), file), &current)
+    } else {
+        std::fs::File::open(path).and_then(|file| read_preview(file, &current))
+    };
+    let Ok(b) = read else { return out };
     if !current() {
         return out;
     }
@@ -596,6 +618,7 @@ unsafe fn draw_quick_look_leopard(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBru
         rt.PopAxisAlignedClip();
     } else {
         // ícone grande e, embaixo, o nome e as informações em branco
+        sniff_ql_text(e);
         let size = 200f32.min((body.bottom - body.top) - 110.0);
         let cx = (body.left + body.right) / 2.0;
         let top = body.top + 8f32.max(((body.bottom - body.top) - size - 90.0) / 2.0);
@@ -835,6 +858,7 @@ pub unsafe fn draw_quick_look(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1So
         rt.PopAxisAlignedClip();
     } else {
         // pasta ou arquivo sem prévia: ícone grande e informações
+        sniff_ql_text(&e);
         let size = 200f32.min((body.bottom - body.top) - 120.0);
         let cx = (body.left + body.right) / 2.0;
         let top = body.top + 8f32.max(((body.bottom - body.top) - size - 100.0) / 2.0);

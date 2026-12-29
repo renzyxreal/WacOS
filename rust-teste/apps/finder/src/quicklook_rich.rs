@@ -17,14 +17,6 @@ pub fn is_zip_ext(ext: &str) -> bool {
     ext.eq_ignore_ascii_case("zip")
 }
 
-pub fn is_rich_text_ext(ext: &str) -> bool {
-    const EXTRA: &[&str] = &[
-        "csv", "tsv", "json", "md", "markdown", "env", "lock", "diff", "patch",
-        "vtt", "ass", "ps1xml", "dockerfile", "makefile", "toml", "yaml", "yml",
-    ];
-    EXTRA.iter().any(|e| ext.eq_ignore_ascii_case(e))
-}
-
 pub fn is_hex_preview_ext(ext: &str) -> bool {
     const BIN: &[&str] = &[
         "bin", "dat", "db", "sqlite", "sqlite3", "exe", "dll", "sys", "obj",
