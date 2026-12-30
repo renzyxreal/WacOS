@@ -2415,6 +2415,18 @@ pub fn teclado() -> Page {
         // pedido do usuário (11/12/2026): com mais de uma tela, o seletor pode ficar preso na tela principal
         flag("Alt+Tab: seletor só na tela principal", "seletor_tela_principal", "0", "Ligado, o seletor abre sempre no meio da tela principal, mesmo com o ponteiro em outra tela. Desligado, abre na tela onde está o ponteiro, como sempre."),
         flag("Alt+Tab: seletor do Mac também em jogos", "seletor_jogo", "1", "Desligado, com um jogo na frente o Alt+Tab usa o seletor do Windows."),
+        flag(
+            &tr_pick("Alt+Tab: mostrar janelas separadas por app", "Alt+Tab: show separate windows per app"),
+            "seletor_janelas_separadas",
+            "0",
+            &tr_pick("Mostra cada janela aberta (como múltiplas janelas de um mesmo app) como um item separado no Alt+Tab em vez de agrupar em um único ícone.", "Shows each open window as a separate item in Alt+Tab instead of grouping multiple windows under one icon."),
+        ),
+        flag(
+            &tr_pick("Alt+Tab: mostrar miniaturas das janelas", "Alt+Tab: show window previews"),
+            "seletor_previews",
+            "0",
+            &tr_pick("Mostra uma miniatura ao vivo da janela em cada item ao trocar com Alt+Tab.", "Displays live window thumbnail previews when switching with Alt+Tab."),
+        ),
         // GitLab #12: Alt+` passa pelas janelas do app da frente, como o Cmd+` do Mac
         flag("Alt+`: alternar entre as janelas do app", "alternar_janelas_app", "1", "Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora."),
         popup("Win+H", &["Ocultar o app", "Digitação por voz do Windows"], || (setting("atalho_win_h", "ocultar") == "voz") as i32, |i| set_setting("atalho_win_h", if i == 1 { "voz" } else { "ocultar" })),

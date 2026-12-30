@@ -9013,12 +9013,12 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
     let inset = if notch() { size_of(m).rt } else { 0.0 }; // no notch, as orelhas ficam fora do corpo
     b.left += inset;
     b.right -= inset;
-    let closed_h = if chrome_encolhido() {
-        8.0
-    } else if notch() {
-        st.bar_pt
-    } else {
-        IDLE_PILL_H
+    let closed_h = match m {
+        Mode::Hud => if notch() { st.bar_pt } else { PILL_H },
+        Mode::Media | Mode::Timer | Mode::Claude if chrome_encolhido() => 10.0,
+        Mode::Idle if chrome_encolhido() => 8.0,
+        _ if notch() => st.bar_pt,
+        _ => IDLE_PILL_H,
     };
     let cy = b.top + closed_h / 2.0;
     let wing_l = b.left + 6.0;
@@ -9154,20 +9154,20 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 }
                 Hud::Caps => {
                     let c = if st.caps { GREEN } else { GRAY };
-                    sym(dc, br, "keyboard.fill", rf(wing_l + 2.0, cy - 5.5, wing_l + 19.0, cy + 5.5), c);
-                    text(dc, br, &if st.caps { "Caps Lock".to_string() } else { tr("Caps Lock desligado") }, &f.wing_r, rf(rr - 130.0, cy - 8.0, rr, cy + 8.0), c);
+                    sym(dc, br, "keyboard.fill", rf(wing_l + 4.0, cy - 5.5, wing_l + 20.0, cy + 5.5), c);
+                    text(dc, br, &if st.caps { "Caps Lock".to_string() } else { tr("Caps Lock desligado") }, &f.wing_r, rf((rr - 130.0).max(wing_l + 24.0), b.top, rr, b.top + closed_h), c);
                 }
                 Hud::Shot => {
-                    sym(dc, br, "camera.fill", rf(wing_l + 2.0, cy - 6.0, wing_l + 18.0, cy + 6.0), WHITE);
-                    text(dc, br, &tr(if st.shot_clip { "Captura copiada" } else { "Captura feita" }), &f.wing_r, rf(rr - 150.0, cy - 8.0, rr, cy + 8.0), WHITE);
+                    sym(dc, br, "camera.fill", rf(wing_l + 4.0, cy - 6.0, wing_l + 19.0, cy + 6.0), WHITE);
+                    text(dc, br, &tr(if st.shot_clip { "Captura copiada" } else { "Captura feita" }), &f.wing_r, rf((rr - 140.0).max(wing_l + 23.0), b.top, rr, b.top + closed_h), WHITE);
                 }
                 Hud::Copy => {
-                    sym(dc, br, if st.copy_files { "folder.fill" } else { "checkmark" }, rf(wing_l + 2.0, cy - 6.0, wing_l + 16.0, cy + 6.0), GREEN);
-                    text(dc, br, &tr("Copiado"), &f.wing_r, rf(rr - 120.0, cy - 8.0, rr, cy + 8.0), WHITE);
+                    sym(dc, br, if st.copy_files { "folder.fill" } else { "checkmark" }, rf(wing_l + 4.0, cy - 5.5, wing_l + 16.0, cy + 5.5), GREEN);
+                    text(dc, br, &tr("Copiado"), &f.wing_r, rf((rr - 120.0).max(wing_l + 22.0), b.top, rr, b.top + closed_h), WHITE);
                 }
                 Hud::Aviso => {
-                    sym(dc, br, "checkmark", rf(wing_l + 2.0, cy - 6.0, wing_l + 16.0, cy + 6.0), GREEN);
-                    text(dc, br, &st.aviso_txt, &f.wing_r, rf((rr - 140.0).max(wing_l + 22.0), cy - 8.0, rr, cy + 8.0), WHITE);
+                    sym(dc, br, "checkmark", rf(wing_l + 4.0, cy - 5.5, wing_l + 16.0, cy + 5.5), GREEN);
+                    text(dc, br, &st.aviso_txt, &f.wing_r, rf((rr - 140.0).max(wing_l + 22.0), b.top, rr, b.top + closed_h), WHITE);
                 }
                 Hud::Bat => {
                     let c = if st.bat_ac {
@@ -9178,11 +9178,11 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                         WHITE
                     };
                     if st.bat_anel {
-                        draw_bat_ring(dc, br, pt(wing_l + 8.5, cy), 6.5, st.bat_pct, st.bat_ac, 1.8);
+                        draw_bat_ring(dc, br, pt(wing_l + 10.0, cy), 6.2, st.bat_pct, st.bat_ac, 1.8);
                     } else {
-                        sym(dc, br, if st.bat_ac { "bolt.fill" } else { "battery.50percent" }, rf(wing_l + 2.0, cy - 6.5, wing_l + if st.bat_ac { 12.0 } else { 24.0 }, cy + 6.5), c);
+                        sym(dc, br, if st.bat_ac { "bolt.fill" } else { "battery.50percent" }, rf(wing_l + 4.0, cy - 6.0, wing_l + if st.bat_ac { 14.0 } else { 24.0 }, cy + 6.0), c);
                     }
-                    text(dc, br, &format!("{}%", st.bat_pct), &f.wing_r, rf(rr - 60.0, cy - 8.0, rr, cy + 8.0), c);
+                    text(dc, br, &format!("{}%", st.bat_pct), &f.wing_r, rf((rr - 60.0).max(wing_l + 26.0), b.top, rr, b.top + closed_h), c);
                 }
             }
         }

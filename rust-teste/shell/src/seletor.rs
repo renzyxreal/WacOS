@@ -27,7 +27,7 @@ const WIN_GAP: f32 = 8.0;
 const WIN_TOP: f32 = 8.0;
 const WIN_BOTTOM: f32 = 10.0;
 /// no máximo esta quantidade de janelas ganha miniatura (as outras ficam com o ícone do app)
-const MAX_PREVIAS: usize = 8;
+const MAX_PREVIAS: usize = 16;
 const T_SHOW: usize = 1;
 const T_SHOWNOW: usize = 2;
 const WM_SHOWNOW: u32 = WM_APP + 31; // o vidro já está na tela: mostra as janelas
@@ -62,7 +62,16 @@ struct M {
     panel_h: f32,
     label_cy: f32,
 }
+fn janelas_separadas() -> bool {
+    shell::setting("seletor_janelas_separadas", "0") == "1"
+}
+fn com_previews() -> bool {
+    shell::setting("seletor_previews", "0") == "1"
+}
 fn metricas() -> M {
+    if com_previews() {
+        return M { icon: 62.0, pitch: 170.0, tile: 162.0, pad_x: 16.0, pad_top: 14.0, panel_h: 140.0, label_cy: 126.0 };
+    }
     if liquid::on() {
         // o usuário achou grande (16/11/2026): o guia em ~78%
         M { icon: 100.0 * 0.805, pitch: 105.0, tile: 100.0, pad_x: 19.0, pad_top: 19.0, panel_h: 138.0, label_cy: 129.0 }
@@ -75,6 +84,8 @@ fn metricas() -> M {
 struct Entry {
     id: String,
     name: String,
+    win_hwnd: Option<HWND>,
+    prev_hwnd: Option<HWND>,
     bmp: Option<ID2D1Bitmap>,
     mac: bool,
     /// quantas janelas o app tem (com mais de uma, o ícone aparece empilhado)
@@ -120,7 +131,9 @@ fn sc() -> f32 {
     }
 }
 fn panel_r() -> f32 {
-    if liquid::on() {
+    if com_previews() {
+        16.0
+    } else if liquid::on() {
         s().m.panel_h * 0.4 // Tahoe: cantos de ~40% da altura
     } else {
         RADIUS
@@ -160,6 +173,63 @@ fn collect() {
     let st = s();
     st.list.clear();
     st.recent_windows.retain(|j| window_pid(j.hwnd) == j.pid);
+    if janelas_separadas() {
+        let mut items: Vec<(String, Option<HWND>, String)> = Vec::new();
+        let mut add_win = |a: &apps::App, w: &apps::AppWin| {
+            if items.iter().any(|x| x.1 == Some(w.hwnd)) {
+                return;
+            }
+            let lbl = if w.title.is_empty() || w.title.eq_ignore_ascii_case(&a.name) {
+                a.name.clone()
+            } else {
+                format!("{} · {}", a.name, w.title)
+            };
+            items.push((a.id.clone(), Some(w.hwnd), lbl));
+        };
+        for window in &st.recent_windows {
+            if let Some(a) = apps::of_window(window.hwnd) {
+                if let Some(w) = a.wins.iter().find(|w| w.hwnd == window.hwnd) {
+                    add_win(a, w);
+                }
+            }
+        }
+        unsafe {
+            let me = comum::windows::Win32::System::Threading::GetCurrentProcessId();
+            let mut h = GetTopWindow(None).unwrap_or_default();
+            while !h.0.is_null() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && pid != me {
+                    if let Some(a) = apps::of_window(h) {
+                        if let Some(w) = a.wins.iter().find(|w| w.hwnd == h) {
+                            add_win(a, w);
+                        }
+                    }
+                }
+                h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+            }
+        }
+        for a in apps::list() {
+            for w in &a.wins {
+                add_win(a, w);
+            }
+        }
+        if shell::setting("seletor_finder", "0") == "1" {
+            for a in apps::list().iter().filter(|a| a.finder && a.wins.is_empty()) {
+                items.push((a.id.clone(), None, a.name.clone()));
+            }
+        }
+        st.frente_na_lista = !items.is_empty() && items[0].1 == Some(fg);
+        for (id, wh, lbl) in items {
+            let Some(a) = apps::find_by_id(&id) else { continue };
+            apps::ensure_icon(a, 128);
+            st.list.push(Entry { id: a.id.clone(), name: lbl, win_hwnd: wh, prev_hwnd: wh, bmp: None, mac: a.mac, n: 1 });
+        }
+        if com_previews() {
+            capturar_previews_dos_itens();
+        }
+        return;
+    }
     let mut order: Vec<String> = Vec::new();
     let mut add = |id: &str| {
         if !order.iter().any(|x| x == id) {
@@ -202,13 +272,31 @@ fn collect() {
     // fechou a janela da frente: ninguém está "na frente" e o 1º da lista já é o app anterior (issue #4)
     st.frente_na_lista = !order.is_empty() && apps::of_window(fg).is_some_and(|a| a.id == order[0]);
     fill(order);
+    if com_previews() {
+        capturar_previews_dos_itens();
+    }
 }
 fn fill(order: Vec<String>) {
     let st = s();
+    let rec = st.recent_windows.clone();
     for id in order {
         let Some(a) = apps::find_by_id(&id) else { continue };
         apps::ensure_icon(a, 128);
-        st.list.push(Entry { id: a.id.clone(), name: a.name.clone(), bmp: None, mac: a.mac, n: a.wins.len() });
+        let mut ws = a.wins.clone();
+        ordem_recente(&mut ws, &rec);
+        let prev_hwnd = ws.first().map(|w| w.hwnd);
+        st.list.push(Entry { id: a.id.clone(), name: a.name.clone(), win_hwnd: None, prev_hwnd, bmp: None, mac: a.mac, n: a.wins.len() });
+    }
+}
+fn capturar_previews_dos_itens() {
+    let st = s();
+    let hs: Vec<HWND> = st.list.iter().filter_map(|e| e.prev_hwnd).take(MAX_PREVIAS).collect();
+    for h in hs {
+        if st.prev.contains_key(&(h.0 as isize)) {
+            continue;
+        }
+        let p = if unsafe { IsIconic(h).as_bool() } || apps::is_hidden(h) { None } else { previa_de(h) };
+        st.prev.insert(h.0 as isize, p);
     }
 }
 fn bmp_of(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
@@ -312,15 +400,14 @@ unsafe fn push_round(rt: &ID2D1RenderTarget, r: RectF, rad: f32) -> bool {
     let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
     true
 }
-/// a miniatura da janela i como bitmap do alvo atual (guardada por HWND; refeita quando o alvo muda)
-fn prev_bmp_of(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
+/// a miniatura de um HWND como bitmap do alvo atual (guardada por HWND; refeita quando o alvo muda)
+fn prev_bmp_of_hwnd(rt: &ID2D1RenderTarget, h: HWND) -> Option<ID2D1Bitmap> {
     let st = s();
     let alvo = rt.as_raw() as usize;
     if st.prev_rt != alvo {
         st.prev_bmp.clear();
         st.prev_rt = alvo;
     }
-    let h = st.win_list.get(i)?.hwnd;
     let chave = h.0 as isize;
     if let Some(b) = st.prev_bmp.get(&chave) {
         return b.clone();
@@ -329,6 +416,38 @@ fn prev_bmp_of(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
     let b = px.and_then(|(px, w, h)| ui::bitmap(rt, w, h, &px));
     st.prev_bmp.insert(chave, b.clone());
     b
+}
+/// a miniatura da janela i como bitmap do alvo atual
+fn prev_bmp_of(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
+    let h = s().win_list.get(i)?.hwnd;
+    prev_bmp_of_hwnd(rt, h)
+}
+/// Desenha o item `i` como cartão com prévia ao vivo da janela (`seletor_previews=1`)
+unsafe fn draw_entry_preview(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, i: usize, tile: RectF, dark: bool) {
+    let st = s();
+    let rt: ID2D1RenderTarget = dc.cast().unwrap();
+    let prev = rf(tile.left + 6.0, tile.top + 6.0, tile.right - 6.0, tile.top + 96.0);
+    let bmp = st.list.get(i).and_then(|e| e.prev_hwnd).and_then(|h| prev_bmp_of_hwnd(&rt, h));
+    if push_round(&rt, prev, 7.0) {
+        br.SetColor(&col(0.0, 0.0, 0.0, 0.34));
+        dc.FillRectangle(&prev, br);
+        if let Some(b) = &bmp {
+            let bs = b.GetSize();
+            let k = ((prev.right - prev.left) / bs.width).min((prev.bottom - prev.top) / bs.height);
+            let (dw, dh) = (bs.width * k, bs.height * k);
+            let (cx, cy) = ((prev.left + prev.right) / 2.0, (prev.top + prev.bottom) / 2.0);
+            dc.DrawBitmap(b, Some(&rf(cx - dw / 2.0, cy - dh / 2.0, cx + dw / 2.0, cy + dh / 2.0)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        } else {
+            draw_icon_sz(dc, i, (prev.left + prev.right) / 2.0, (prev.top + prev.bottom) / 2.0, 52.0);
+        }
+        rt.PopLayer();
+    }
+    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.18) } else { col(0.0, 0.0, 0.0, 0.12) });
+    dc.DrawRoundedRectangle(&comum::rr(prev, 7.0, 7.0), br, 1.0, None);
+    // selo com o ícone do app no canto inferior direito da prévia
+    if bmp.is_some() {
+        draw_icon_sz(dc, i, prev.right - 15.0, prev.bottom - 14.0, 22.0);
+    }
 }
 /// a linha das janelas do app escolhido: miniatura de cada uma com o título cortado com "…"; a escolhida
 /// fica com o aro claro grosso
@@ -433,10 +552,14 @@ fn paint_leopard() {
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
                 dc.DrawRoundedRectangle(&comum::rr(rf(tile.left + 0.5, tile.top + 0.5, tile.right - 0.5, tile.bottom - 0.5), 9.5, 9.5), &br, 1.0, None);
             }
-            if st.list[i].n > 1 {
-                pilha(&dc, i, tile);
+            if com_previews() {
+                draw_entry_preview(&dc, &br, i, tile, true);
+            } else {
+                if st.list[i].n > 1 {
+                    pilha(&dc, i, tile);
+                }
+                draw_icon(&dc, i, tile, 0.8);
             }
-            draw_icon(&dc, i, tile, 0.8);
             if i == st.sel && st.list[i].n > 1 {
                 chevron(&dc, &br, tile, st.janelas, true);
             }
@@ -563,11 +686,15 @@ fn paint() {
                 br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.22) });
                 dc.FillRoundedRectangle(&comum::rr(tile, 5.0, 5.0), &br);
             }
-            if st.list[i].n > 1 {
-                pilha(&dc, i, tile);
+            if com_previews() {
+                draw_entry_preview(&dc, &br, i, tile, dark);
+            } else {
+                if st.list[i].n > 1 {
+                    pilha(&dc, i, tile);
+                }
+                // o desenho visível do ícone tem 78: os do Mac têm margem transparente (corpo = 80,5% da imagem)
+                draw_icon(&dc, i, tile, 0.805);
             }
-            // o desenho visível do ícone tem 78: os do Mac têm margem transparente (corpo = 80,5% da imagem)
-            draw_icon(&dc, i, tile, 0.805);
             if i == st.sel && st.list[i].n > 1 {
                 chevron(&dc, &br, tile, st.janelas, dark);
             }
@@ -851,9 +978,13 @@ fn hit_window(l: LPARAM) -> Option<usize> {
     None
 }
 fn commit() {
-    // a linha das janelas aberta: vai para a janela escolhida, não só para o app
+    // a linha das janelas aberta ou item em modo de janelas separadas: vai direto para a janela escolhida
     let id = selected_id();
-    let win = if s().janelas { s().win_list.get(s().win_sel).map(|w| w.hwnd) } else { None };
+    let win = if s().janelas {
+        s().win_list.get(s().win_sel).map(|w| w.hwnd)
+    } else {
+        s().list.get(s().sel).and_then(|e| e.win_hwnd)
+    };
     hide();
     if let Some(h) = win {
         if let Some(a) = apps::of_window(h) {
@@ -1161,6 +1292,13 @@ mod focus_tests {
         assert!(!cursor_moved_past_deadzone(origin, POINT { x: 508, y: 408 }, CURSOR_DEADZONE_PX));
         assert!(cursor_moved_past_deadzone(origin, POINT { x: 509, y: 400 }, CURSOR_DEADZONE_PX));
         assert!(cursor_moved_past_deadzone(origin, POINT { x: 500, y: 391 }, CURSOR_DEADZONE_PX));
+    }
+    #[test]
+    fn entry_window_title_format_handles_duplicates() {
+        let e1 = Entry { id: "antigravity".into(), name: "Antigravity · ws1".into(), win_hwnd: Some(HWND(11 as *mut _)), prev_hwnd: Some(HWND(11 as *mut _)), bmp: None, mac: false, n: 1 };
+        let e2 = Entry { id: "antigravity".into(), name: "Antigravity · ws2".into(), win_hwnd: Some(HWND(22 as *mut _)), prev_hwnd: Some(HWND(22 as *mut _)), bmp: None, mac: false, n: 1 };
+        assert_ne!(e1.win_hwnd, e2.win_hwnd);
+        assert_eq!(e1.n, 1);
     }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)

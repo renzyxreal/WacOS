@@ -55,6 +55,8 @@ use crate::tray::{self, TrayIcon};
 use crate::{backdrop, liquid, log, shell, ui};
 
 const TM_LETRA: usize = 3;
+const TM_USO_HOVER: usize = 0x5EAC;
+static USO_HOVER: Global<Option<(isize, i32, RECT)>> = Global::new(None);
 static TM_LETRA_ARMADO: AtomicBool = AtomicBool::new(false);
 static ULTIMA_LETRA: Global<String> = Global::new(String::new());
 /// Sequoia: 24 pt, como no Mac sem entalhe (HIG da Apple; medido num print do Sequoia a 2560x1440, 1:1)
@@ -2154,6 +2156,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Ia && crate::ia_painel::is_open())
             || (k == Kind::Clima && crate::clima_barra::is_open())
             || (k == Kind::Batt && crate::bateria_barra::is_open())
+            || (k == Kind::Stats && crate::uso_barra::active_kind_index() == Some(i))
             || (k == Kind::Foco && crate::foco_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         // com uma barra em cada monitor, só acende o item da barra em que o painel foi aberto
@@ -2657,20 +2660,32 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
         // rede: as duas linhas (↓ e ↑) em 9 pt, para caber na altura da barra; a largura vem do maior texto possível
         let tf_rede = ui::format(9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-        let mut ligados: Vec<(f32, Option<(&str, i32)>)> = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").map(|u| (30.0f32, Some((u.1, u.2)))).collect();
+        let mut ligados: Vec<(f32, Option<(&str, i32)>, i32)> = usos
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| shell::setting(u.0, "0") == "1")
+            .map(|(idx, u)| (30.0f32, Some((u.1, u.2)), idx as i32))
+            .collect();
         // rede: uma célula com a entrada (↓) em cima e a saída (↑) embaixo
         if shell::setting("barra_rede", "0") == "1" {
-            ligados.push((ui::text_width(&tf_rede, "↓ 999.9M") + 2.0, None));
+            ligados.push((ui::text_width(&tf_rede, "↓ 999.9M") + 2.0, None, 4));
         }
         if !ligados.is_empty() {
             let gap = 4.0f32;
             let total: f32 = ligados.iter().map(|l| l.0).sum::<f32>() + gap * (ligados.len() - 1) as f32;
             let bx = slot(total, Kind::Stats, 0, &mut r);
+            if bx.left > -500.0 {
+                bs().hits.pop();
+            }
             let (mut ux, cy) = (bx.left, hh / 2.0);
-            for (cw, uso) in &ligados {
+            for &(cw, uso, sidx) in &ligados {
+                if bx.left > -500.0 {
+                    add(rf(ux - 2.0, 0.0, ux + cw + 2.0, hh), Kind::Stats, sidx);
+                    br.SetColor(&fg_or_lit());
+                }
                 match uso {
                     Some((nome, pct)) => {
-                        let val = if *pct < 0 { "–".to_string() } else { format!("{}%", pct) };
+                        let val = if pct < 0 { "–".to_string() } else { format!("{}%", pct) };
                         txt(rt, &tr(nome), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
                         txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
                     }
@@ -3420,6 +3435,7 @@ fn painel_aberto(k: Kind) -> bool {
         Kind::Clock => notificacoes::is_open(),
         Kind::Ia => crate::ia_painel::is_open(),
         Kind::Batt => crate::bateria_barra::is_open(),
+        Kind::Stats => crate::uso_barra::is_open(),
         Kind::Clima => crate::clima_barra::is_open(),
         Kind::Foco => crate::foco_barra::is_open(),
         Kind::Net => crate::wifi_barra::is_open(),
@@ -3483,6 +3499,9 @@ fn clique(p: Ponto, right: bool) {
     }
     if tipo != Some(Kind::Batt) && crate::bateria_barra::is_open() {
         crate::bateria_barra::toggle(RECT::default());
+    }
+    if tipo != Some(Kind::Stats) && crate::uso_barra::is_open() {
+        crate::uso_barra::close_if_open();
     }
     if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
         crate::clima_barra::toggle(RECT::default());
@@ -3658,7 +3677,16 @@ fn clique(p: Ponto, right: bool) {
         Kind::Cc => central::toggle(),
         Kind::Spot => spotlight::toggle(),
         Kind::Siri => siri::abrir(false),
-        Kind::Stats => shell::open_monitor(), // issue #44
+        Kind::Stats => {
+            let idx = bs().hits[hit as usize].index;
+            if !right && matches!(idx, 0 | 2) && shell::setting("barra_uso_popup", "0") == "1" {
+                let h_r = bs().hits[hit as usize].r;
+                let ir = RECT { left: wr.left + (h_r.left * sc).round() as i32, top: wr.top, right: wr.left + (h_r.right * sc).round() as i32, bottom: wr.bottom };
+                crate::uso_barra::toggle(ir, idx);
+            } else {
+                shell::open_monitor(); // issue #44
+            }
+        }
         Kind::Foco => {
             // o menu do Foco do Mac (foco_barra.rs), embaixo do item
             let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
@@ -4265,9 +4293,31 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            // issue #58: com um menu da barra aberto, passar o ponteiro por outro título abre o menu dele, como no Mac
             let open = s().open;
             if open < 0 || h != s().open_bar || !ctxmenu::is_open() {
+                if shell::setting("barra_uso_popup", "0") == "1" {
+                    let p = lp_dip(h, l);
+                    let sc = ui::scale(h);
+                    let mut wr = RECT::default();
+                    let _ = GetWindowRect(h, &mut wr);
+                    let hit = s()
+                        .state
+                        .get(&(h.0 as isize))
+                        .and_then(|b| b.hits.iter().find(|t| t.kind == Kind::Stats && matches!(t.index, 0 | 2) && p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom))
+                        .copied();
+                    if let Some(t) = hit {
+                        let ir = RECT { left: wr.left + (t.r.left * sc).round() as i32, top: wr.top, right: wr.left + (t.r.right * sc).round() as i32, bottom: wr.bottom };
+                        if crate::uso_barra::is_open() {
+                            crate::uso_barra::show_hover(ir, t.index);
+                        } else if USO_HOVER.get().is_none_or(|(bh, bi, _)| bh != h.0 as isize || bi != t.index) {
+                            *USO_HOVER.get() = Some((h.0 as isize, t.index, ir));
+                            SetTimer(h, TM_USO_HOVER, 260, None);
+                        }
+                    } else if USO_HOVER.get().is_some() {
+                        *USO_HOVER.get() = None;
+                        let _ = KillTimer(h, TM_USO_HOVER);
+                    }
+                }
                 return LRESULT(0);
             }
             let hits = s().state.get(&(h.0 as isize)).map(|b| b.hits.clone()).unwrap_or_default();
@@ -4323,6 +4373,19 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             if w_.0 == TM_REABRE {
                 let _ = KillTimer(h, TM_REABRE);
                 let _ = PostMessageW(h, WM_LBUTTONDOWN, WPARAM(1), makelparam(REABRE.load(Ordering::Relaxed), (4.0 * ui::scale(h)) as i32));
+                return LRESULT(0);
+            }
+            if w_.0 == TM_USO_HOVER {
+                let _ = KillTimer(h, TM_USO_HOVER);
+                if let Some((bh, idx, ir)) = USO_HOVER.get().take() {
+                    if bh == h.0 as isize && shell::setting("barra_uso_popup", "0") == "1" {
+                        let mut c = POINT::default();
+                        let _ = GetCursorPos(&mut c);
+                        if c.x >= ir.left && c.x < ir.right && c.y >= ir.top && c.y < ir.bottom {
+                            crate::uso_barra::show_hover(ir, idx);
+                        }
+                    }
+                }
                 return LRESULT(0);
             }
             if w_.0 == TM_LETRA {
