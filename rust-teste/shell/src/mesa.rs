@@ -46,6 +46,13 @@ use crate::quicklook;
 use crate::{apps, dock, liquid, log, menubar, shell, ui};
 
 const DESK_CLASS: PCWSTR = w!("SequoiaMesa");
+// The desktop can receive keyboard focus without being a full-screen application.
+// Windows otherwise classifies this monitor-sized WS_POPUP as a rude window,
+// causing wallpaper players to pause when an icon is selected or dragged.
+const PROP_NON_RUDE: PCWSTR = w!("NonRudeHWND");
+fn mark_desktop_window(h: HWND) -> Result<()> {
+    unsafe { SetPropW(h, PROP_NON_RUDE, HANDLE(1 as *mut _)) }
+}
 const CTL_CLASS: PCWSTR = w!("SequoiaMesaControle");
 const WM_MS_ICONS: u32 = WM_APP + 90;
 const WM_MS_CHANGED: u32 = WM_APP + 91;
@@ -155,6 +162,8 @@ struct S {
     edit: HWND,
     edit_old: isize,
     edit_idx: i32,
+    /// a chave do item em edição: a mesa pode ser relida (e reordenada) enquanto se digita
+    edit_key: String,
     edit_font: HFONT,
     edit_ending: bool,
     shn_id: u32,
@@ -234,6 +243,7 @@ fn s() -> &'static mut S {
         edit: HWND::default(),
         edit_old: 0,
         edit_idx: -1,
+        edit_key: String::new(),
         edit_font: HFONT::default(),
         edit_ending: false,
         shn_id: 0,
@@ -1187,6 +1197,31 @@ fn blend_reveal_annulus(
 }
 
 #[cfg(test)]
+mod icone_da_pasta_tests {
+    use super::*;
+
+    #[test]
+    fn windows_folder_icons_are_not_a_user_choice() {
+        let dir = std::env::temp_dir().join(format!("wacos-icone-pasta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.to_string_lossy().into_owned();
+        let grava = |t: &str| {
+            let mut b = vec![0xFF, 0xFE];
+            b.extend(t.encode_utf16().flat_map(u16::to_le_bytes));
+            std::fs::write(dir.join("desktop.ini"), b).unwrap();
+            (icone_proprio(&p), icone_do_windows(&p))
+        };
+        let nome = grava("[.ShellClassInfo]\r\nLocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21770\r\n");
+        let windows = grava("[.ShellClassInfo]\r\nIconResource=%SystemRoot%\\system32\\imageres.dll,-112\r\nIconFile=%SystemRoot%\\system32\\shell32.dll\r\nIconIndex=-235\r\n");
+        let usuario = grava("[.ShellClassInfo]\r\nIconResource=C:\\Icones\\azul.ico,0\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(nome, (false, false));
+        assert_eq!(windows, (true, true));
+        assert_eq!(usuario, (true, false));
+    }
+}
+
+#[cfg(test)]
 mod mesa_reveal_tests {
     use super::*;
 
@@ -1474,6 +1509,52 @@ fn reveal_frame(m: &mut Mon) -> bool {
     true
 }
 
+/// a data de modificação do papel de parede: Some(data) do cache (relida numa thread a cada 5 s); None = ainda não
+/// lida (a thread lê e recarrega a mesa)
+fn data_do_papel(path: &str) -> Option<Option<std::time::SystemTime>> {
+    static DATAS: Mutex<Vec<(String, Option<std::time::SystemTime>, u64)>> = Mutex::new(Vec::new());
+    static LENDO: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    if path.is_empty() || shell::foto() || path == PONTILHADO_S1 {
+        return Some(if path.is_empty() || path == PONTILHADO_S1 { None } else { std::fs::metadata(path).and_then(|m| m.modified()).ok() });
+    }
+    let agora = unsafe { GetTickCount64() };
+    let achado = DATAS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == path).map(|x| (x.1, x.2));
+    let vencido = achado.is_none_or(|(_, em)| agora.saturating_sub(em) > 5000);
+    if vencido {
+        let mut l = LENDO.lock().unwrap_or_else(|e| e.into_inner());
+        if !l.iter().any(|x| x == path) {
+            l.push(path.to_string());
+            let p = path.to_string();
+            let primeira = achado.is_none();
+            std::thread::spawn(move || {
+                let d = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                let mudou = {
+                    let mut v = DATAS.lock().unwrap_or_else(|e| e.into_inner());
+                    let em = unsafe { GetTickCount64() };
+                    match v.iter_mut().find(|x| x.0 == p) {
+                        Some(x) => {
+                            let m = x.1 != d;
+                            (x.1, x.2) = (d, em);
+                            m
+                        }
+                        None => {
+                            v.push((p.clone(), d, em));
+                            true
+                        }
+                    }
+                };
+                LENDO.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != p);
+                if mudou || primeira {
+                    shell::na_interface(Box::new(load_wallpapers));
+                }
+            });
+        }
+    }
+    achado.map(|(d, _)| d)
+}
+/// os papéis de parede decodificados numa thread (chave, largura, altura, pixels) e os que estão sendo lidos
+static PAPEL_PRONTO: Mutex<Vec<(String, i32, i32, Vec<u32>)>> = Mutex::new(Vec::new());
+static PAPEL_LENDO: Mutex<Vec<(String, i32, i32)>> = Mutex::new(Vec::new());
 fn load_wallpapers() {
     if workspace_transition_deferred() {
         return;
@@ -1496,13 +1577,47 @@ fn load_wallpapers() {
         if liquid::system1_pontilhado() {
             wm.path = PONTILHADO_S1.into(); // System 1: a mesa pontilhada (o papel do Windows continua o mesmo)
         }
-        let modified = std::fs::metadata(&wm.path).and_then(|m| m.modified()).ok();
+        // a data do arquivo numa thread (cache de 5 s): na thread da interface o papel num disco ocupado travava
+        let Some(modified) = data_do_papel(&wm.path) else { continue };
         let key = normalize_wall_key(&wm.path, wm.style, wm.tile, wm.bg, modified);
         if m.reveal.as_ref().is_some_and(|r| r.target_id == key) {
             continue;
         }
         if m.reveal.is_none() && m.wall_id == key {
             continue;
+        }
+        // a imagem decodificada numa thread (um JPG de 4096 px levava ~0,8 s na thread da interface: o primeiro
+        // desenho da mesa, e qualquer troca); até chegar fica o papel de antes (ou a cor sólida da mesa)
+        if !shell::foto() && !key.is_empty() && !wall_cache.iter().any(|c| c.key == key && c.w == ww && c.h == hh) {
+            let pronto = {
+                let mut v = PAPEL_PRONTO.lock().unwrap_or_else(|e| e.into_inner());
+                v.iter().position(|x| x.0 == key && x.1 == ww && x.2 == hh).map(|i| v.remove(i).3)
+            };
+            match pronto {
+                Some(px) => {
+                    let _ = wall_cache_get_or_insert(&mut wall_cache, &key, ww, hh, || px);
+                }
+                None => {
+                    let mut lendo = PAPEL_LENDO.lock().unwrap_or_else(|e| e.into_inner());
+                    if !lendo.iter().any(|x| x.0 == key && x.1 == ww && x.2 == hh) {
+                        lendo.push((key.clone(), ww, hh));
+                        let (k2, w2) = (key.clone(), wm.clone());
+                        std::thread::spawn(move || {
+                            unsafe {
+                                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                            }
+                            let mut data = build_wall_px(ww, hh, &w2);
+                            for c in data.iter_mut() {
+                                *c |= 0xFF00_0000;
+                            }
+                            PAPEL_PRONTO.lock().unwrap_or_else(|e| e.into_inner()).push((k2.clone(), ww, hh, data));
+                            PAPEL_LENDO.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| !(x.0 == k2 && x.1 == ww && x.2 == hh));
+                            shell::na_interface(Box::new(load_wallpapers));
+                        });
+                    }
+                    continue;
+                }
+            }
         }
         let (nb, nb_px) = build_wall_cached(ww, hh, &wm, m.wall_dc, &key, &mut wall_cache);
         if nb.is_invalid() {
@@ -1528,7 +1643,7 @@ fn load_wallpapers() {
                 use std::hash::{BuildHasher, RandomState};
                 let seed = RandomState::new().hash_one((m.h.0 as usize, std::time::Instant::now()));
                 let center = reveal_center(ww, hh, seed);
-                if SetTimer(m.h, REVEAL_TIMER, 16, None) != 0 {
+                if SetTimer(m.h, REVEAL_TIMER, comum::liquido::QUADRO_MS, None) != 0 {
                     log!("mesa: revelação circular ({ww}x{hh}, centro {},{}, aa={})", center.0, center.1, !from_px.is_empty());
                     m.wall_id.clear();
                     m.wall_px = None;
@@ -1772,6 +1887,43 @@ fn arrange_stacks() {
         }
     }
 }
+/// "Limpar", como no Mac: cada ícone vai para a casa livre mais perto de onde está; quem ordena é o "Ordenar Por"
+fn limpar() {
+    let st = s();
+    if st.stacks {
+        return arrange_stacks();
+    }
+    read_blocked();
+    let (cc, rr) = (cols(), rows());
+    let mut livres: Vec<(i32, i32)> = (0..cc).flat_map(|c| (0..rr).map(move |r| (c, r))).filter(|&(c, r)| !blocked(c, r)).collect();
+    // quem já está certinho na casa fica com ela; os soltos à mão se acomodam em volta
+    let mut ordem: Vec<usize> = (0..st.items.len()).collect();
+    ordem.sort_by_key(|&i| st.items[i].ox != 0.0 || st.items[i].oy != 0.0);
+    for i in ordem {
+        let it = &mut st.items[i];
+        (it.ox, it.oy) = (0.0, 0.0);
+        if let Some(k) = casa_mais_perto(&livres, (it.col, it.row)) {
+            (it.col, it.row) = livres.swap_remove(k);
+        }
+        st.pos.insert(it.key.clone(), (it.col, it.row));
+        st.off.remove(&it.key);
+    }
+    save_positions();
+}
+fn casa_mais_perto(livres: &[(i32, i32)], de: (i32, i32)) -> Option<usize> {
+    (0..livres.len()).min_by_key(|&k| ((livres[k].0 - de.0).pow(2) + (livres[k].1 - de.1).pow(2), livres[k]))
+}
+#[cfg(test)]
+mod testes_limpar {
+    use super::casa_mais_perto;
+    #[test]
+    fn limpar_fica_na_casa_ou_na_vizinha_livre() {
+        let l = [(0, 0), (0, 1), (3, 2), (5, 5)];
+        assert_eq!(casa_mais_perto(&l, (3, 2)), Some(2));
+        assert_eq!(casa_mais_perto(&l, (0, 2)), Some(1));
+        assert_eq!(casa_mais_perto(&[], (0, 0)), None);
+    }
+}
 fn arrange(forget_saved: bool) {
     let st = s();
     if st.stacks {
@@ -1982,6 +2134,9 @@ fn disco_obj<T: Interface>(raiz: &str, bhid: &GUID) -> Option<T> {
 }
 /// um verbo do Windows ("properties", "eject") no disco
 fn disco_verbo(owner: HWND, raiz: &str, verbo: &str) {
+    if verbo == "properties" && crate::propriedades::direto(raiz) {
+        return;
+    }
     let Some(cm) = disco_obj::<IContextMenu>(raiz, &BHID_SFUIObject) else {
         log!("mesa: sem menu do shell para {raiz}");
         return;
@@ -2044,6 +2199,43 @@ fn display_name(path: &str, fallback: &str) -> String {
     }
     fallback.to_string()
 }
+/// o nome de exibição de um item da mesa (SHGetFileInfo) pelo cache; sem ele, o nome do arquivo agora e o de verdade
+/// lido numa thread (a mesa se refaz quando chega). Na thread da interface, uma pasta num disco ocupado travava
+pub fn nome_na_mesa(path: &str, fname: &str) -> String {
+    static NOMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    static PEDIDOS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    if shell::foto() {
+        return display_name(path, fname);
+    }
+    if let Some(n) = NOMES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(path)) {
+        return n.clone();
+    }
+    let mut p = PEDIDOS.lock().unwrap_or_else(|e| e.into_inner());
+    if !p.iter().any(|x| x == path) {
+        let primeiro = p.is_empty();
+        p.push(path.to_string());
+        if primeiro {
+            std::thread::spawn(|| {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                }
+                loop {
+                    let lote: Vec<String> = std::mem::take(&mut *PEDIDOS.lock().unwrap_or_else(|e| e.into_inner()));
+                    if lote.is_empty() {
+                        break;
+                    }
+                    for caminho in lote {
+                        let nome_arq = caminho.rsplit('\\').next().unwrap_or(&caminho).to_string();
+                        let n = display_name(&caminho, &nome_arq);
+                        NOMES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(caminho, n);
+                    }
+                }
+                post_ctl(WM_MS_CHANGED);
+            });
+        }
+    }
+    fname.to_string()
+}
 pub fn show_hidden() -> bool {
     shell::setting("mesa_ocultos", "0") == "1"
 }
@@ -2051,10 +2243,80 @@ pub fn toggle_hidden() {
     shell::set_setting("mesa_ocultos", if show_hidden() { "0" } else { "1" });
     reload();
 }
+static PASTAS_VISTAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const ATRIBUTOS_DA_MESA: u32 = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_DIRECTORY.0;
+pub fn assinatura_entradas(mut entradas: Vec<(usize, String, u32, u64)>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    entradas.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (pasta, nome, atributos, mtime) in &entradas {
+        (pasta, nome, atributos & ATRIBUTOS_DA_MESA, mtime).hash(&mut h);
+    }
+    h.finish() | 1
+}
+fn assinatura_pastas() -> u64 {
+    use std::os::windows::fs::MetadataExt;
+    let st = s();
+    let mut entradas = Vec::new();
+    for (i, dir) in [&st.user_desk, &st.public_desk].into_iter().enumerate() {
+        if dir.is_empty() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            entradas.push((i, e.file_name().to_string_lossy().into_owned(), md.file_attributes(), md.last_write_time()));
+        }
+    }
+    assinatura_entradas(entradas)
+}
+fn reload_se_mudou() {
+    let agora = assinatura_pastas();
+    if PASTAS_VISTAS.load(Ordering::Relaxed) == agora && !DISCOS_SUJO.load(Ordering::Relaxed) && s().rename_after.is_empty() {
+        return;
+    }
+    reload();
+}
+#[cfg(test)]
+mod assinatura_tests {
+    use super::*;
+
+    fn base() -> Vec<(usize, String, u32, u64)> {
+        vec![(0, "a.lnk".into(), 0x20, 100), (0, "Pasta".into(), 0x10, 200), (1, "b.lnk".into(), 0x20, 300)]
+    }
+
+    #[test]
+    fn ignora_ordem_e_atributos_de_sincronizacao() {
+        let mut outra = base();
+        outra.reverse();
+        outra[0].2 |= 0x0040_0000 | 0x0008_0000;
+        assert_eq!(assinatura_entradas(base()), assinatura_entradas(outra));
+    }
+
+    #[test]
+    fn muda_com_nome_data_oculto_ou_pasta() {
+        let a = assinatura_entradas(base());
+        let mut renomeado = base();
+        renomeado[0].1 = "c.lnk".into();
+        let mut gravado = base();
+        gravado[0].3 = 101;
+        let mut oculto = base();
+        oculto[0].2 |= FILE_ATTRIBUTE_HIDDEN.0;
+        let mut movido = base();
+        movido[0].0 = 1;
+        let mut a_mais = base();
+        a_mais.push((0, "novo.txt".into(), 0x20, 1));
+        for outra in [renomeado, gravado, oculto, movido, a_mais] {
+            assert_ne!(a, assinatura_entradas(outra));
+        }
+        assert_ne!(assinatura_entradas(Vec::new()), 0);
+    }
+}
 fn reload() {
     if primary().is_none() {
         return;
     }
+    PASTAS_VISTAS.store(assinatura_pastas(), Ordering::Relaxed);
     ler_medidas();
     let st = s();
     let show_hid = show_hidden();
@@ -2079,7 +2341,7 @@ fn reload() {
             }
             let path = format!("{dir}\\{fname}");
             let mut it = Item { key: lower(&path), dir: md.is_dir(), hidden, mtime: md.last_write_time(), col: -1, row: -1, kind: -1, ..Default::default() };
-            it.name = display_name(&path, &fname);
+            it.name = nome_na_mesa(&path, &fname);
             it.path = path;
             // o item renomeado agora há pouco herda a miniatura do antigo (sem ela, a prévia sumia até recarregar)
             let chave = if old.contains_key(&it.key) {
@@ -2106,7 +2368,17 @@ fn reload() {
     // GitHub #10: os discos na frente (sem lugar guardado, ficam no topo da grade da direita, como no Mac)
     DISCOS_AJ.store(discos_aj(), Ordering::Relaxed);
     if DISCOS_SUJO.load(Ordering::Relaxed) {
-        ler_discos();
+        // numa thread: GetVolumeInformationW, o \\.\X: do disco na USB e o nome de exibição tocam em cada disco, e um
+        // disco ocupado (uma cópia grande no F:) segurava a thread da interface por segundos (18/12: 8,6 s). A mesa
+        // fica com a lista de antes e se refaz quando a nova chega
+        static LENDO: AtomicBool = AtomicBool::new(false);
+        if !LENDO.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(|| {
+                ler_discos();
+                LENDO.store(false, Ordering::SeqCst);
+                post_ctl(WM_MS_CHANGED);
+            });
+        }
     }
     let discos: Vec<Item> = DISCOS
         .lock()
@@ -2127,6 +2399,9 @@ fn reload() {
     old.clear();
     st.stacks = shell::setting("mesa_pilhas", "0") == "1";
     build_stacks();
+    if !st.edit.0.is_null() {
+        st.edit_idx = st.items.iter().position(|i| i.key == st.edit_key).map_or(-1, |i| i as i32);
+    }
     arrange(false);
     queue_icons();
     redraw();
@@ -2330,7 +2605,8 @@ fn mesa_ativa() -> bool {
         return *ativa;
     }
     let fg = unsafe { GetForegroundWindow() };
-    !fg.0.is_null() && s().mons.iter().any(|m| m.h == fg)
+    // o campo de renomear é uma janela própria da mesa: com ele aberto a mesa continua na frente
+    !fg.0.is_null() && (fg == s().edit || s().mons.iter().any(|m| m.h == fg))
 }
 /// o fundo do nome selecionado com a mesa na frente, por cor de destaque (medido no Finder do macOS 15: claro, escuro)
 fn fundo_nome_sel(dark: bool) -> Cor {
@@ -2350,6 +2626,13 @@ fn fundo_nome_sel(dark: bool) -> Cor {
     col(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0)
 }
 unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
+    draw_icons_in(rt, None);
+}
+
+/// Em uma pintura parcial, evita recriar os layouts DirectWrite de ícones fora do dano.
+/// O marquee invalida sua união antiga/nova, que pode cobrir a tela toda, mas normalmente
+/// só alguns ícones precisam ser redesenhados.
+unsafe fn draw_icons_in(rt: &ID2D1RenderTarget, clip: Option<RECT>) {
     ensure_format();
     let st = s();
     let key = rt.as_raw() as usize;
@@ -2369,8 +2652,19 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
         if st.items[i].col < 0 {
             continue;
         }
-        let hi = st.items[i].sel || i as i32 == st.drop_hi;
         let ib = icon_box(&st.items[i]);
+        let lb = label_box(&st.items[i]);
+        if let Some(c) = clip {
+            let pad = (8.0 * k).ceil() as i32;
+            let left = ib.left.min(lb.left).floor() as i32 - pad;
+            let top = ib.top.floor() as i32 - pad;
+            let right = ib.right.max(lb.right).ceil() as i32 + pad;
+            let bottom = lb.bottom.ceil() as i32 + pad;
+            if right <= c.left || left >= c.right || bottom <= c.top || top >= c.bottom {
+                continue;
+            }
+        }
+        let hi = st.items[i].sel || i as i32 == st.drop_hi;
         if hi && sel_sequoia() {
             // Sequoia (medido no macOS 15): o quadro 4 pt fora do ícone, cantos de 4, fundo preto a 30 % e borda branca
             // de 2 pt a 28 %; igual com a mesa na frente ou atrás
@@ -2452,7 +2746,6 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
             continue;
         }
         let it = &st.items[i];
-        let lb = label_box(it);
         let Ok(lay) = ui::dw().CreateTextLayout(&w(&it.name), &tf, lb.right - lb.left, lb.bottom - lb.top) else { continue };
         let claro = !it.sel && nome_escuro() && label_on_light(&lb);
         let la = if it.hidden { if it.sel { 0.85 } else { 0.55 } } else { 1.0 };
@@ -2956,7 +3249,7 @@ fn paint(m: &mut Mon) {
                         rt.BeginDraw();
                         rt.SetTransform(&mat::trans(-u.left as f32, -u.top as f32));
                         rt.PushAxisAlignedClip(&rf(u.left as f32, u.top as f32, u.right as f32, u.bottom as f32), D2D1_ANTIALIAS_MODE_ALIASED);
-                        draw_icons(&rt.cast().unwrap());
+                        draw_icons_in(&rt.cast().unwrap(), Some(u));
                         rt.PopAxisAlignedClip();
                         rt.SetTransform(&mat::ident());
                         if rt.EndDraw(None, None).is_err() {
@@ -3070,6 +3363,9 @@ fn folder_drop_target(owner: HWND, folder: &str) -> Option<IDropTarget> {
 /// um verbo do Windows ("copy", "cut", "paste", "properties") nos arquivos (ou, sem arquivos, na pasta)
 fn invoke_verb(owner: HWND, folder: &str, paths: &[String], verb: &str) {
     let alvo: Vec<String> = if paths.is_empty() { vec![folder.to_string()] } else { paths.to_vec() };
+    if verb == "properties" && alvo.len() == 1 && crate::propriedades::direto(&alvo[0]) {
+        return;
+    }
     let Some(cm) = ui_object::<IContextMenu>(owner, &alvo) else { return };
     unsafe {
         let v = std::ffi::CString::new(verb).unwrap();
@@ -3263,6 +3559,10 @@ fn new_file(client: POINT, t: &comum::novoarq::Tipo) {
     }
 }
 // ---- renomear no lugar (F2)
+/// Exact match against the real leaf filename on disk (keeps case-only renames working while skipping no-op RenameItem calls that trigger 0x80270000).
+fn rename_is_noop(new_name: &str, actual_leaf: &str) -> bool {
+    new_name == actual_leaf
+}
 fn end_edit(commit: bool) {
     let st = s();
     if st.edit.0.is_null() || st.edit_ending {
@@ -3276,7 +3576,8 @@ fn end_edit(commit: bool) {
         from_w(&b)
     };
     let e = std::mem::take(&mut st.edit);
-    let idx = st.edit_idx;
+    // pela chave, nunca pela posição: um arquivo novo na mesa muda a ordem e o nome ia para outro item
+    let idx = st.items.iter().position(|i| i.key == st.edit_key).map_or(-1, |i| i as i32);
     st.edit_idx = -1;
     unsafe {
         let _ = DestroyWindow(e);
@@ -3285,14 +3586,20 @@ fn end_edit(commit: bool) {
     text = text.trim_end_matches(' ').to_string();
     if commit && idx >= 0 && (idx as usize) < st.items.len() && !text.is_empty() && text != st.items[idx as usize].name {
         let it = st.items[idx as usize].clone();
+        let real = it.path.rsplit('\\').next().unwrap_or(&it.path).to_string();
         // nome sem a extensão ("ocultar extensões" ligado): a extensão continua no arquivo, como no Mac
         if !it.dir {
-            let real = it.path.rsplit('\\').next().unwrap_or(&it.path).to_string();
             let ext = ext_of(&real);
             let escondida = !ext.is_empty() && !it.name.eq_ignore_ascii_case(&real) && it.name.chars().count() + ext.chars().count() == real.chars().count();
             if escondida && !lower(&text).ends_with(&ext) {
                 text += &real[real.len() - ext.len()..];
             }
+        }
+        // issue #1288: with hidden extensions, `it.name` omits `.txt` while `text` includes it, so `text != it.name`
+        // let RenameItem run with the identical real filename (HRESULT 0x80270000, ~17s UI freeze).
+        if rename_is_noop(&text, &real) {
+            redraw();
+            return;
         }
         // o lugar (casa e, no posicionamento livre, o deslocamento) vai para o nome novo ANTES de renomear: a operação
         // de arquivo processa mensagens e o vigia da pasta relê no meio dela; sem o lugar já guardado, o ícone
@@ -3470,7 +3777,8 @@ fn ajusta_campo() {
         let mut pts = [POINT { x: antes.left, y: antes.top }, POINT { x: antes.right, y: antes.bottom }];
         MapWindowPoints(None, pai, &mut pts);
         let antes = RECT { left: pts[0].x - 2, top: pts[0].y - 2, right: pts[1].x + 2, bottom: pts[1].y + 2 };
-        let _ = SetWindowPos(st.edit, None, cx - ww / 2, top, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        // popup dono da mesa: HWND_TOPMOST para não ficar atrás de outra janela (a mesa está no HWND_BOTTOM)
+        let _ = SetWindowPos(st.edit, HWND_TOPMOST, cx - ww / 2, top, ww, hh, SWP_NOACTIVATE | SWP_NOCOPYBITS);
         let rad = (5.0 * k).round() as i32;
         if seq {
             // o campo justo ao texto: sem as margens do EDIT, e a rolagem interna volta ao começo (crescendo depois do
@@ -3521,15 +3829,23 @@ fn begin_edit_at(idx: i32) {
         let fam = wz(&ui::family());
         st.edit_font = CreateFontW(-((12.0 * k).round() as i32), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, pc(&fam));
         let (x, ww, hh) = (lb.left as i32 - (4.0 * k) as i32, (lb.right - lb.left + 8.0 * k) as i32, (20.0 * k) as i32);
-        st.edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), pc(&wz(&it.name)), WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_CENTER | ES_AUTOHSCROLL) as u32), x, lb.top as i32 - (2.0 * k) as i32, ww, hh, p.h, None, st.hi, None).unwrap_or_default();
+        // A mesa fica em WS_EX_LAYERED com papel de parede animado/vidro (set_live): o conteúdo de uma janela em camadas
+        // vem só do bitmap do UpdateLayeredWindow, e o Windows NÃO compõe filhos HWND nela. Um EDIT filho da mesa ficava
+        // invisível (caixa e texto transparentes) embora recebesse as teclas. Um popup top-level, dono da mesa, é composto
+        // pelo DWM normalmente; o WM_CTLCOLOREDIT continua a ir para o dono (testado), então as cores do tema ficam.
+        // Coordenadas de popup são da tela, não do cliente da mesa: soma a origem do monitor.
+        let (ox, oy) = (p.r.left, p.r.top);
+        st.edit = CreateWindowExW(WS_EX_TOOLWINDOW, w!("EDIT"), pc(&wz(&it.name)), WS_POPUP | WS_VISIBLE | WINDOW_STYLE((ES_CENTER | ES_AUTOHSCROLL) as u32), x + ox, lb.top as i32 - (2.0 * k) as i32 + oy, ww, hh, p.h, None, st.hi, None).unwrap_or_default();
         if st.edit.0.is_null() {
             return;
         }
         st.edit_idx = idx;
+        st.edit_key = it.key.clone();
         SendMessageW(st.edit, WM_SETFONT, WPARAM(st.edit_font.0 as usize), LPARAM(1));
-        // do tamanho do nome (ajusta_campo), não da célula inteira; no máximo a largura da célula com folga
+        // do tamanho do nome (ajusta_campo), não da célula inteira; no máximo a largura da célula com folga.
+        // Guarda em coordenadas da tela (o popup é top-level); ajusta_campo converte para o cliente da mesa ao medir.
         let topo = if sel_sequoia() { lb.top + 2.0 * k } else { lb.top - k };
-        *CAMPO.lock().unwrap() = (x + ww / 2, topo as i32, ww + (24.0 * k) as i32);
+        *CAMPO.lock().unwrap() = (x + ww / 2 + ox, topo as i32 + oy, ww + (24.0 * k) as i32);
         let _ = hh;
         ajusta_campo();
         st.edit_old = SetWindowLongPtrW(st.edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
@@ -3827,6 +4143,11 @@ fn start_drag(idx: usize) {
         let ib = icon_box(&st.items[idx]);
         st.grab = POINT { x: c.x - p.r.left - ib.left as i32, y: c.y - p.r.top - ib.top as i32 };
         imagem_do_arraste(&obj, &st.items[idx], st.grab, ib.right - ib.left);
+        // assíncrono, como o Explorador faz: a pasta que recebe (o Finder) copia numa thread dela, sem parar a janela
+        // nem a mesa até a cópia acabar (Discord)
+        if let Ok(a) = obj.cast::<IDataObjectAsyncCapability>() {
+            let _ = a.SetAsyncMode(true);
+        }
         arrastando(true);
         let _ = SHDoDragDrop(p.h, &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
         arrastando(false);
@@ -3989,7 +4310,7 @@ fn background_menu(h: HWND, screen: POINT) {
             redraw();
         }
         5 => {
-            arrange(true);
+            limpar();
             redraw();
         }
         6..=9 => {
@@ -4231,8 +4552,10 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                 let i = st.press as usize;
                 st.press = -1;
                 let _ = ReleaseCapture();
-                st.items[i].sel = true;
-                start_drag(i);
+                if i < st.items.len() {
+                    st.items[i].sel = true;
+                    start_drag(i);
+                }
             } else if st.band {
                 let antes = RECT { left: st.band_a.x.min(st.band_b.x), top: st.band_a.y.min(st.band_b.y), right: st.band_a.x.max(st.band_b.x), bottom: st.band_a.y.max(st.band_b.y) };
                 st.band_b = p;
@@ -4270,16 +4593,18 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             }
             if st.press >= 0 && !st.press_ctrl {
                 let pr = st.press as usize;
-                for (i, it) in st.items.iter_mut().enumerate() {
-                    it.sel = i == pr;
-                }
-                // clique no nome do item que já era o único selecionado: renomeia depois de uma pausa, como no Finder
-                // do Mac (um duplo clique nesse meio tempo abre e cancela)
-                let p = lp_point(l);
-                let lb = label_box(&st.items[pr]);
-                if SO_ELE.load(Ordering::Relaxed) && (p.x as f32) >= lb.left && (p.x as f32) < lb.right && (p.y as f32) >= lb.top && (p.y as f32) < lb.bottom {
-                    RENOMEAR.store(pr as i32, Ordering::Relaxed);
-                    SetTimer(h, T_RENOMEAR, GetDoubleClickTime() + 150, None);
+                if pr < st.items.len() {
+                    for (i, it) in st.items.iter_mut().enumerate() {
+                        it.sel = i == pr;
+                    }
+                    // clique no nome do item que já era o único selecionado: renomeia depois de uma pausa, como no Finder
+                    // do Mac (um duplo clique nesse meio tempo abre e cancela)
+                    let p = lp_point(l);
+                    let lb = label_box(&st.items[pr]);
+                    if SO_ELE.load(Ordering::Relaxed) && (p.x as f32) >= lb.left && (p.x as f32) < lb.right && (p.y as f32) >= lb.top && (p.y as f32) < lb.bottom {
+                        RENOMEAR.store(pr as i32, Ordering::Relaxed);
+                        SetTimer(h, T_RENOMEAR, GetDoubleClickTime() + 150, None);
+                    }
                 }
             }
             st.press = -1;
@@ -4682,6 +5007,9 @@ fn create_desk() {
             // issue #282: sem título, a mesa não aparece na lista "Janela" do compartilhar tela dos navegadores (o WebRTC pula
             // janelas sem título); ninguém a procura pelo título (FindWindow só pela classe)
             m.h = CreateWindowExW(WS_EX_TOOLWINDOW, DESK_CLASS, w!(""), WS_POPUP | WS_CLIPCHILDREN, r.left, r.top, ww, hh, None, None, st.hi, None).unwrap_or_default();
+            if let Err(e) = mark_desktop_window(m.h) {
+                log!("mesa: não marcou a janela como desktop ({e})");
+            }
             m.wall_dc = CreateCompatibleDC(screen);
             m.buf_dc = CreateCompatibleDC(screen);
             let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: ww, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
@@ -4788,6 +5116,23 @@ fn wall_key(wl: &Wall) -> String {
     let mt = std::fs::metadata(&wl.path).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
     format!("{}|{}|{}|{mt}|{}", wl.path, wl.style, wl.tile, papel_monitores_key())
 }
+fn wall_key_fora_da_interface() -> Option<String> {
+    static PRONTA: Mutex<Option<String>> = Mutex::new(None);
+    static PEDIDO: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+    let pedido = PEDIDO.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let _ = std::thread::Builder::new().name("mesa-papel".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                let key = wall_key(&read_wall());
+                *PRONTA.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+            }
+        });
+        tx
+    });
+    let pronta = PRONTA.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let _ = pedido.try_send(());
+    pronta
+}
 /// máquina de estados, a cada 500 ms
 /// PR #293: a cerca do PecoFence ficava coberta pela nossa mesa. Com pecofence_compat=1 (e o Explorador no fundo), uma
 /// cerca visível atrás da nossa mesa faz o Explorador dar a mesa até o PecoFence sair. Dock e barra seguem do WacOS.
@@ -4879,13 +5224,14 @@ fn tick() {
     if !workspace_transition_deferred() && desk_exists() && now.wrapping_sub(st.last_wall_check) > 1000 {
         // papel de parede trocado sem aviso (o Ajustes troca pelo Explorador): confere o registro
         st.last_wall_check = now;
-        let key = wall_key(&read_wall());
-        if st.last_wall.is_empty() {
-            st.last_wall = key;
-        } else if key != st.last_wall {
-            st.last_wall = key;
-            log!("mesa: papel de parede mudou; recarregando");
-            load_wallpapers();
+        if let Some(key) = wall_key_fora_da_interface() {
+            if st.last_wall.is_empty() {
+                st.last_wall = key;
+            } else if key != st.last_wall {
+                st.last_wall = key;
+                log!("mesa: papel de parede mudou; recarregando");
+                load_wallpapers();
+            }
         }
     }
     if UWP_WANT.load(Ordering::Relaxed) {
@@ -5040,7 +5386,7 @@ unsafe fn reload_logo(h: HWND) {
         RELEU_AT.store(now, Ordering::Relaxed);
         let _ = KillTimer(h, 2);
         if desk_exists() {
-            reload();
+            reload_se_mudou();
         }
     } else {
         SetTimer(h, 2, 100, None);
@@ -5056,7 +5402,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LR
                     let _ = KillTimer(h, 2);
                     RELEU_AT.store(GetTickCount(), Ordering::Relaxed);
                     if desk_exists() {
-                        reload();
+                        reload_se_mudou();
                     }
                 }
                 7 => {
@@ -5092,6 +5438,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LR
                 // o Lixo cheio/vazio manda UPDATEIMAGE a cada exclusão: apagar os ícones fazia a mesa inteira sumir por um
                 // instante até eles voltarem. Os antigos ficam na tela até os novos chegarem
                 renova_icones();
+                PASTAS_VISTAS.store(0, Ordering::Relaxed);
             }
             reload_logo(h);
             return LRESULT(0);
@@ -5536,6 +5883,21 @@ pub fn settings_changed() {
 }
 pub fn no_explorer_on_exit() {
     s().no_explorer_on_exit = true;
+}
+/// Pedido para sair: avisa o vigia já no começo (ele não reinicia um Shell que está saindo, mesmo se a saída travar)
+pub fn sinalizar_saida() {
+    let st = s();
+    if !st.end_event.is_invalid() {
+        unsafe {
+            let _ = SetEvent(st.end_event);
+        }
+    }
+}
+/// Saída forçada (a normal travou): sem o Explorador como shell, abre ele antes de o processo acabar
+pub fn explorer_na_saida_forcada() {
+    if standalone() {
+        start_explorer("Shell saindo à força");
+    }
 }
 pub fn stop(restart_explorer: bool) {
     let st = s();
@@ -6017,12 +6379,12 @@ pub fn vigia_partida(args: &[String]) -> bool {
     }
     true
 }
-/// modo foto: os ícones da Área de Trabalho do usuário por cima do papel de parede (lê a pasta e o mesa.txt, nunca grava)
 /// modo foto: o ícone com esse nome sai selecionado; `ativa`: a mesa na frente (o realce na cor de destaque)
 static FOTO_SEL: Global<Option<(String, bool)>> = Global::new(None);
 pub fn foto_sel(nome: &str, ativa: bool) {
     *FOTO_SEL.get() = Some((nome.to_string(), ativa));
 }
+/// modo foto: os ícones da Área de Trabalho do usuário por cima do papel de parede (lê a pasta e o mesa.txt, nunca grava)
 pub fn foto(tela_w: i32, tela_h: i32, escala: f32) {
     let st = s();
     st.foto = Some((tela_w, tela_h, escala));
@@ -6170,15 +6532,42 @@ pub fn papel(key: &mut usize) -> Option<(RECT, Option<(i32, i32, Vec<u8>)>)> {
 }
 /// o desktop.ini só conta quando ele troca o ícone (muitos só traduzem o nome)
 pub(crate) fn icone_proprio(pasta: &str) -> bool {
+    !icones_do_ini(pasta).is_empty()
+}
+/// o ícone do desktop.ini é o que o próprio Windows põe nas pastas dele (Mesa, Documentos...): não foi escolha do usuário
+pub(crate) fn icone_do_windows(pasta: &str) -> bool {
+    let v = icones_do_ini(pasta);
+    !v.is_empty() && v.iter().all(|l| l.contains("\\imageres.dll") || l.contains("\\shell32.dll"))
+}
+/// as linhas do desktop.ini que trocam o ícone da pasta, em minúsculas
+fn icones_do_ini(pasta: &str) -> Vec<String> {
     let ini = format!("{pasta}\\desktop.ini");
-    let Ok(t) = std::fs::read(&ini) else { return false };
+    let Ok(t) = std::fs::read(&ini) else { return Vec::new() };
     let s = if t.len() >= 2 && t[0] == 0xFF && t[1] == 0xFE {
         String::from_utf16_lossy(&t[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>())
     } else {
         String::from_utf8_lossy(&t).into_owned()
     };
-    s.lines().any(|l| {
-        let l = l.trim().to_lowercase();
-        ["iconresource=", "iconfile=", "clsid="].iter().any(|k| l.starts_with(k) && l.len() > k.len())
-    })
+    s.lines().map(|l| l.trim().to_lowercase()).filter(|l| ["iconresource=", "iconfile=", "clsid="].iter().any(|k| l.starts_with(k) && l.len() > k.len())).collect()
+}
+
+#[cfg(test)]
+mod desktop_wallpaper_tests {
+    use super::*;
+    #[test]
+    fn desktop_is_marked_non_rude_without_disabling_keyboard_activation() {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 100, 100, None, None, None, None).unwrap();
+            mark_desktop_window(h).unwrap();
+            assert_eq!(GetPropW(h, PROP_NON_RUDE).0 as usize, 1);
+            assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0, 0);
+            DestroyWindow(h).unwrap();
+        }
+    }
+    #[test]
+    fn rename_is_noop_skips_identical_leaf_but_allows_case_change() {
+        assert!(rename_is_noop("Metin Belgesi.txt", "Metin Belgesi.txt"));
+        assert!(!rename_is_noop("metin belgesi.txt", "Metin Belgesi.txt"));
+        assert!(!rename_is_noop("New Name.txt", "Metin Belgesi.txt"));
+    }
 }

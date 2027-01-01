@@ -43,6 +43,7 @@ fn hw(k: isize) -> HWND {
 struct Veil {
     at: u32,
     had_layered: bool,
+    info_tid: Option<u32>,
 }
 #[derive(Default)]
 struct Shared {
@@ -331,7 +332,7 @@ fn veil(h: HWND) {
             }
             return;
         }
-        ui_().veiled.insert(hk(h), Veil { at: GetTickCount(), had_layered: had });
+        ui_().veiled.insert(hk(h), Veil { at: GetTickCount(), had_layered: had, info_tid: None });
     }
     mark(h, true);
 }
@@ -341,7 +342,17 @@ unsafe extern "system" fn veil_timer(_: HWND, _: u32, _: usize, _: u32) {
     let late: Vec<isize> = ui_()
         .veiled
         .iter()
-        .filter(|(h, v)| !IsWindow(hw(**h)).as_bool() || (!shared(|s| s.busy.contains(h)) && now.wrapping_sub(v.at) > 700))
+        .filter(|(h, v)| {
+            let janela = hw(**h);
+            if !IsWindow(janela).as_bool() {
+                return true;
+            }
+            let ms = now.wrapping_sub(v.at);
+            if let Some(tid) = v.info_tid {
+                return !crate::propriedades::aguarda_info(janela, tid, ms);
+            }
+            !shared(|s| s.busy.contains(h)) && ms > 700
+        })
         .map(|(h, _)| *h)
         .collect();
     for h in late {
@@ -552,7 +563,13 @@ fn read(dlg: HWND) -> Option<Request> {
             }
         };
         let n = cb(CB_GETCOUNT, 0, 0);
+        // A leitura roda na thread dos eventos do Shell: um controle ocupado não pode prendê-la.
+        let limite = unsafe { GetTickCount64() } + 1800;
         for i in 0..n.clamp(0, 64) as usize {
+            if unsafe { GetTickCount64() } >= limite {
+                log!("diálogo: leitura dos filtros interrompida pelo limite de tempo");
+                break;
+            }
             let len = cb(CB_GETLBTEXTLEN, i, 0);
             if !(0..511).contains(&len) {
                 continue;
@@ -713,7 +730,11 @@ fn finish(r: &Request, paths: &[String], ty: i32) {
     if !combo.0.is_null() && ty >= 0 && ty != r.ty {
         unsafe {
             let _ = SendMessageTimeoutW(combo, CB_SETCURSEL, WPARAM(ty as usize), LPARAM(0), SMTO_NORMAL, 3000, None);
-            let _ = SendMessageTimeoutW(dlg, WM_COMMAND, WPARAM((1136 | (CBN_SELCHANGE << 16)) as usize), LPARAM(combo.0 as isize), SMTO_NORMAL, 3000, None);
+            let parent = GetParent(combo).unwrap_or_default();
+            let target = if !parent.0.is_null() { parent } else { dlg };
+            let raw_id = GetDlgCtrlID(combo) as usize & 0xFFFF;
+            let id = if raw_id == 0 && target == dlg { 1136 } else { raw_id };
+            let _ = SendMessageTimeoutW(target, WM_COMMAND, WPARAM(id | ((CBN_SELCHANGE as usize) << 16)), LPARAM(combo.0 as isize), SMTO_NORMAL, 3000, None);
         }
     }
     let mut edit = name_edit(dlg);
@@ -801,13 +822,18 @@ fn finish(r: &Request, paths: &[String], ty: i32) {
     if !unsafe { IsWindow(dlg).as_bool() } {
         return;
     }
+    confirm_original(r, paths, edit);
+}
+
+fn confirm_original(r: &Request, paths: &[String], edit: HWND) {
+    let dlg = hw(r.dlg);
     post_ok(dlg);
     // a original (fora da tela) pode abrir uma pergunta depois do OK ("já existe, substituir?"): caixas de mensagem viram
     // o alerta do Mac; qualquer outra vem para o meio da tela, à frente (Firefox, issue #8)
     let mut reenviou = false;
     for i in 0..60 {
         if !unsafe { IsWindow(dlg).as_bool() } {
-            break;
+            return;
         }
         std::thread::sleep(Duration::from_millis(50));
         let pop = unsafe { GetWindow(dlg, GW_ENABLEDPOPUP).unwrap_or_default() };
@@ -826,7 +852,7 @@ fn finish(r: &Request, paths: &[String], ty: i32) {
         }
         if class_of(pop) == "#32770" && shell::setting("alertas_mac", "1") != "0" {
             log!("  a original perguntou algo: vai para o alerta do Mac");
-            break;
+            return;
         }
         unsafe {
             let mut pr = RECT::default();
@@ -841,7 +867,21 @@ fn finish(r: &Request, paths: &[String], ty: i32) {
             let _ = SetForegroundWindow(pop);
         }
         log!("  aviso da original trazido para a tela");
-        break;
+        return;
+    }
+    if STOPPING.load(Ordering::SeqCst) {
+        return;
+    }
+    let original = shared(|s| s.orig_pos.get(&r.dlg).copied());
+    let (x, y) = original.map_or((100, 100), |rect| (rect.left, rect.top));
+    unsafe {
+        if IsWindow(dlg).as_bool() {
+            log!("  a original não fechou depois do OK; de volta à tela");
+            mark(dlg, false);
+            let _ = SetLayeredWindowAttributes(dlg, COLORREF(0), 255, LWA_ALPHA);
+            let _ = SetWindowPos(dlg, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+            let _ = SetForegroundWindow(dlg);
+        }
     }
 }
 /// o programa aceita vários arquivos? A lista/grade de itens (Items View pode ser List, DataGrid ou Table) diz
@@ -1209,6 +1249,18 @@ unsafe extern "system" fn on_dialog(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, obj: 
     }
     let k = hk(hwnd);
     if !is_file_dialog(hwnd) {
+        // A folha de propriedades já nasceu transparente. Conserve o mesmo véu até
+        // o Finder aparecer, sem mover a janela nem reiniciar o prazo no segundo SHOW.
+        if let Some(v) = u.veiled.get_mut(&k) {
+            if v.info_tid.is_some() {
+                return;
+            }
+            if u.veil_timer != 0 && !u.recheck.contains_key(&k) && crate::propriedades::candidata(hwnd) {
+                v.info_tid = Some(tid);
+                v.at = GetTickCount();
+                return;
+            }
+        }
         // tem os controles do modelo das janelas de arquivos (lista 1120, textos 1091...): ainda montando, olha de novo
         let montando = !dlg_item(hwnd, IDOK_).0.is_null() && (!dlg_item(hwnd, 1120).0.is_null() || !dlg_item(hwnd, 1091).0.is_null() || has_child_class(hwnd, "DUIViewWndClassName"));
         if montando && !u.recheck.contains_key(&k) && !shift() {
@@ -1275,7 +1327,7 @@ unsafe extern "system" fn on_dialog(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, obj: 
         shared(|s| s.orig_pos.insert(k, orig));
     }
     // tira a original da tela; se não der (programa elevado), ela fica
-    if SetWindowPos(hwnd, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).is_err() {
+    if SetWindowPos(hwnd, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
         shared(|s| s.busy.remove(&k));
         unveil(hwnd);
         return;
@@ -1399,6 +1451,40 @@ mod dialogs_tests {
         assert!(!is_file_view_control_type(UIA_ComboBoxControlTypeId.0));
         assert!(!is_file_view_control_type(UIA_TreeControlTypeId.0));
         assert!(!is_file_view_control_type(UIA_EditControlTypeId.0));
+    }
+
+    #[test]
+    fn stalled_open_dialog_is_restored_after_confirmation() {
+        unsafe {
+            let instance = comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
+            let dlg = CreateWindowExW(
+                WS_EX_LAYERED, w!("STATIC"), w!("Open dialog test"), WS_POPUP | WS_CAPTION,
+                -32000, -32000, 240, 180, None, None, instance, None,
+            ).unwrap();
+            SetLayeredWindowAttributes(dlg, COLORREF(0), 0, LWA_ALPHA).unwrap();
+            mark(dlg, true);
+            let request = Request {
+                dlg: hk(dlg), tid: 0, owner: 0, mode: 0, types: Vec::new(), ty: -1,
+                name: String::new(), folder: String::new(),
+            };
+            let expected = RECT { left: 125, top: 175, right: 365, bottom: 355 };
+            shared(|s| s.orig_pos.insert(request.dlg, expected));
+            // The original remains open: leave the posted OK unhandled, like a stalled app.
+            confirm_original(&request, &[r"C:\Downloads\attachment.bin".into()], HWND::default());
+            let mut actual = RECT::default();
+            let position = GetWindowRect(dlg, &mut actual);
+            let visible = IsWindowVisible(dlg).as_bool();
+            let unmarked = GetPropW(dlg, w!("ShellDialogoPorFora")).0.is_null();
+            let mut alpha = 0;
+            let opacity = GetLayeredWindowAttributes(dlg, None, Some(&mut alpha), None);
+            shared(|s| s.orig_pos.remove(&request.dlg));
+            DestroyWindow(dlg).unwrap();
+            position.unwrap();
+            opacity.unwrap();
+            assert_eq!((actual.left, actual.top), (expected.left, expected.top));
+            assert_eq!(alpha, 255);
+            assert!(visible && unmarked);
+        }
     }
 
     #[test]

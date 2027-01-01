@@ -90,6 +90,9 @@ struct Video {
     dur_ms: f64,
     pts_antes: i64,
     procurar: Option<f64>,
+    /// a medida dos quadros por segundo na tela (vai para o log três vezes, a cada 5 s)
+    fps_desde: Option<(Instant, u32)>,
+    fps_logs: u8,
 }
 pub struct Motor {
     pub cfg: MotorCfg,
@@ -108,6 +111,8 @@ pub struct Motor {
     pausado_desde: Option<Instant>,
     pub falhou: bool,
     parado_feito: bool,
+    web_previa: Option<Rc<Cell<Option<bool>>>>,
+    web_previa_proxima: Instant,
     acordou: Option<Instant>,
     /// mouse repassado à página web: o último ponto, o botão esquerdo e a janela do Chromium de cada tela
     mouse: Option<(POINT, bool)>,
@@ -143,6 +148,8 @@ impl Motor {
             pausado_desde: None,
             falhou: false,
             parado_feito: false,
+            web_previa: None,
+            web_previa_proxima: Instant::now(),
             acordou: None,
             mouse: None,
             mouse_alvos: Vec::new(),
@@ -200,9 +207,20 @@ impl Motor {
             return 500;
         }
         let ate = match self.tipo() {
+            // vídeo: acorda na hora do próximo quadro pelo relógio do Media Engine e nunca dorme mais de 4 ms (menos que
+            // um quadro da tela de 174 Hz). Antes conferia a cada meio quadro: um vídeo de 60 quadros/s chegava à tela
+            // até 8 ms atrasado, cada quadro com um atraso diferente (o movimento tremia)
             Some(Tipo::Video) => match &self.video {
-                Some(v) if v.quadros > 2 => (v.dur_ms / 2.0).clamp(4.0, 20.0) as u32,
-                _ => 8,
+                Some(v) if v.quadros > 2 => {
+                    let agora = unsafe { v.eng.GetCurrentTime() } * 1e7;
+                    let falta = (v.ultimo_pts as f64 + v.dur_ms * 1e4 - agora) / 1e4;
+                    if falta.is_finite() {
+                        falta.clamp(1.0, 4.0) as u32
+                    } else {
+                        4
+                    }
+                }
+                _ => 4,
             },
             Some(Tipo::Animada) => self.anim_prox.saturating_duration_since(Instant::now()).as_millis() as u32,
             // página web: o mouse é conferido no ritmo da tela enquanto está sobre a mesa (16 ms), senão 100 ms
@@ -263,6 +281,10 @@ impl Motor {
         log!("papel dinâmico: pausado (a mesa está coberta, um jogo na frente ou a tela apagada)");
         self.estado = Estado::Pausado;
         self.pausado_desde = Some(Instant::now());
+        if self.tipo() == Some(Tipo::Web) {
+            // A mesa volta a mostrar a imagem deste papel antes de esconder a página.
+            mostrar(false);
+        }
         if let Some(v) = &self.video {
             unsafe {
                 let _ = v.eng.Pause();
@@ -283,7 +305,8 @@ impl Motor {
         log!("papel dinâmico: tocando de novo");
         self.estado = Estado::Tocando;
         self.pausado_desde = None;
-        if let Some(v) = &self.video {
+        if let Some(v) = self.video.as_mut() {
+            v.fps_desde = None; // a medida dos quadros/s recomeça (o tempo pausado não conta)
             unsafe {
                 let _ = v.eng.Play();
             }
@@ -294,6 +317,11 @@ impl Motor {
                     let _ = c.SetIsVisible(true);
                 }
             }
+        }
+        if self.tipo() == Some(Tipo::Web) && !self.telas.is_empty() && self.telas.iter().all(|t| t.na_tela) {
+            // Reabra a transparência da mesa depois da superfície do WebView voltar.
+            unsafe { let _ = DwmFlush(); }
+            mostrar(true);
         }
         self.anim_prox = Instant::now();
     }
@@ -437,6 +465,8 @@ impl Motor {
     }
     /// solta tudo: a mesa volta a desenhar o quadro parado e só depois as janelas somem
     pub fn dormir(&mut self) {
+        self.guardar_quadro_atual();
+        self.web_previa = None;
         if let Some((mut ch, _)) = self.app.take() {
             // o programa do papel fecha junto (era nosso: foi aberto pelo motor)
             let _ = ch.kill();
@@ -585,6 +615,54 @@ impl Motor {
         });
     }
 
+    /// O vídeo vai dormir: o quadro em que ele parou vira o quadro parado da mesa (o mesmo arquivo, gravado aqui antes do
+    /// motor sair). Ao acordar ele continua deste ponto; antes a mesa mostrava o quadro do começo do vídeo e, ao voltar
+    /// (Win+D, clique na mesa), piscava uma imagem antiga antes do vídeo seguir de outro lugar
+    fn guardar_quadro_atual(&mut self) {
+        if self.falhou || self.estado == Estado::Dormindo || self.id.is_empty() {
+            return;
+        }
+        let (Some(v), Some(dev), Some(t)) = (self.video.as_ref(), self.dev.clone(), self.telas.first()) else { return };
+        if v.nat == (0, 0) || v.quadros < 2 {
+            return;
+        }
+        let r = t.r;
+        let (n, (sw, sh)) = cobrir(v.nat.0, v.nat.1, (r.right - r.left) as u32, (r.bottom - r.top) as u32);
+        let t0 = Instant::now();
+        unsafe {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: sw,
+                Height: sh,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex: Option<ID3D11Texture2D> = None;
+            if dev.CreateTexture2D(&desc, None, Some(&mut tex)).is_err() {
+                return;
+            }
+            let Some(tex) = tex else { return };
+            let dst = RECT { left: 0, top: 0, right: sw as i32, bottom: sh as i32 };
+            let preto = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+            if v.eng.TransferVideoFrame(&tex, Some(&n), &dst, Some(&preto)).is_err() {
+                return;
+            }
+            let Some((w, h, px)) = ler_textura(&dev, &tex) else { return };
+            // na hora (o processo sai logo depois): o PNG fica pronto antes da mesa voltar a ser opaca e relê-lo
+            let p = format!("{}\\parado-{}.png", pasta_dados(), self.id);
+            if fmt::salvar_png(&p, w, h, &px) {
+                self.parado_feito = true;
+                log!("papel dinâmico: o quadro em que o vídeo parou virou o quadro parado ({w}x{h}, {} ms)", t0.elapsed().as_millis());
+                definir_parado(&p);
+            }
+        }
+    }
+
     // ---- vídeo
     fn abrir_video(&mut self, arq: &str) -> bool {
         let Some(dev) = self.dispositivo(true) else { return false };
@@ -614,7 +692,7 @@ impl Motor {
                 let _ = eng.SetAutoPlay(true);
                 eng.SetSource(&BSTR::from(arq))?;
                 eng.Play()?;
-                Ok(Video { eng, _mgr: mgr, aviso, nat: (0, 0), ultimo_pts: -1, quadros: 0, dur_ms: 33.0, pts_antes: -1, procurar: (self.pos_video > 0.5).then_some(self.pos_video) })
+                Ok(Video { eng, _mgr: mgr, aviso, nat: (0, 0), ultimo_pts: -1, quadros: 0, dur_ms: 33.0, pts_antes: -1, procurar: (self.pos_video > 0.5).then_some(self.pos_video), fps_desde: None, fps_logs: 0 })
             })();
             match r {
                 Ok(v) => {
@@ -677,12 +755,23 @@ impl Motor {
             }
             if v.ultimo_pts >= 0 && pts > v.ultimo_pts {
                 let d = (pts - v.ultimo_pts) as f64 / 10_000.0;
-                if d > 2.0 && d < 200.0 {
+                // um quadro pulado (o intervalo dobra) não conta, senão a estimativa subia e o próximo atrasava mais
+                if d > 2.0 && d < 200.0 && (v.quadros < 10 || d < v.dur_ms * 1.6) {
                     v.dur_ms = v.dur_ms * 0.9 + d * 0.1;
                 }
             }
             v.ultimo_pts = pts;
             v.quadros += 1;
+            match v.fps_desde {
+                None => v.fps_desde = Some((Instant::now(), v.quadros)),
+                Some((t, n)) if v.fps_logs < 3 && t.elapsed() >= Duration::from_secs(5) => {
+                    let s = t.elapsed().as_secs_f64();
+                    log!("papel dinâmico: vídeo {}x{} na tela a {:.1} quadros/s (o arquivo tem {:.1})", v.nat.0, v.nat.1, (v.quadros - n) as f64 / s, 1000.0 / v.dur_ms);
+                    v.fps_desde = Some((Instant::now(), v.quadros));
+                    v.fps_logs += 1;
+                }
+                _ => {}
+            }
             let (nat, quadros) = (v.nat, v.quadros);
             let eng = v.eng.clone();
             let mut guardar: Option<(u32, u32, Vec<u32>)> = None;
@@ -1125,25 +1214,48 @@ impl Motor {
         }
         self.talvez_mostrar();
         // o quadro parado da página: a foto que o próprio WebView2 tira, 2 s depois de aparecer (a animação já começou)
-        if !self.parado_feito && MOSTRANDO.load(Ordering::Relaxed) && self.acordou.is_some_and(|a| a.elapsed() > Duration::from_secs(2)) {
-            self.parado_feito = true;
-            let Some(c) = self.telas.first().and_then(|t| t.web.as_ref()).and_then(|w| w.borrow().clone()) else { return };
+        self.web_quadro_parado();
+    }
+
+    fn web_quadro_parado(&mut self) {
+        if self.parado_feito {
+            return;
+        }
+        if let Some(captura) = &self.web_previa {
+            let Some(ok) = captura.get() else { return };
+            self.web_previa = None;
             let p = format!("{}\\parado-{}.png", pasta_dados(), self.id);
             let tmp = format!("{p}.tmp");
-            unsafe {
-                use comum::windows::Win32::System::Com::{STGM_CREATE, STGM_WRITE};
-                use comum::windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
-                let Ok(w) = c.CoreWebView2() else { return };
-                let Ok(st) = SHCreateStreamOnFileEx(pc(&wz(&tmp)), (STGM_CREATE | STGM_WRITE).0, 0, true, None) else { return };
-                let st2 = st.clone();
-                let feito = CapturePreviewCompletedHandler::create(Box::new(move |r| {
-                    drop(st2);
-                    if r.is_ok() && std::fs::rename(&tmp, &p).is_ok() {
-                        definir_parado(&p);
-                    }
-                    Ok(())
-                }));
-                let _ = w.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &st, &feito);
+            // O callback já devolveu o stream ao WebView. Agora podemos renomear o arquivo.
+            if ok && std::fs::rename(&tmp, &p).is_ok() {
+                self.parado_feito = true;
+                definir_parado(&p);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            return;
+        }
+        if !MOSTRANDO.load(Ordering::Relaxed)
+            || self.acordou.is_none_or(|a| a.elapsed() < Duration::from_secs(2))
+            || Instant::now() < self.web_previa_proxima
+        {
+            return;
+        }
+        let tmp = format!("{}\\parado-{}.png.tmp", pasta_dados(), self.id);
+        self.web_previa_proxima = Instant::now() + Duration::from_secs(2);
+        let Some(c) = self.telas.first().and_then(|t| t.web.as_ref()).and_then(|w| w.borrow().clone()) else { return };
+        unsafe {
+            use comum::windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
+            let Ok(w) = c.CoreWebView2() else { return };
+            let Ok(st) = SHCreateStreamOnFileEx(pc(&wz(&tmp)), (STGM_CREATE | STGM_WRITE).0, 0, true, None) else { return };
+            let captura = Rc::new(Cell::new(None));
+            let sinal = captura.clone();
+            let feito = CapturePreviewCompletedHandler::create(Box::new(move |r| {
+                sinal.set(Some(r.is_ok()));
+                Ok(())
+            }));
+            if w.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &st, &feito).is_ok() {
+                self.web_previa = Some(captura);
             }
         }
     }

@@ -1,7 +1,8 @@
 //! Painel de Wi-Fi da barra de menus (Kind::Net): painel de vidro no estilo do macOS Sequoia/Tahoe,
 //! com chave liga/desliga, rede conectada, redes conhecidas, outras redes com sinal/cadeado, campo
 //! de senha embutido e fallback limpo quando a permissão de localização do Windows 11 24H2+ bloqueia
-//! a varredura (`ERROR_ACCESS_DENIED`), abrindo a lista nativa do Windows (`ms-availablenetworks:`).
+//! a varredura (`ERROR_ACCESS_DENIED`): uma folha do Mac explica e abre a Privacidade (Localização), no lugar da lista
+//! do Windows (`ms-availablenetworks:`); "Outro…" é a folha "Conectar a Outra Rede" do Mac (rede oculta).
 #![allow(dead_code)]
 
 use std::ffi::c_void;
@@ -40,6 +41,10 @@ const T_POLL: usize = 1;
 const T_CARET: usize = 2;
 
 const BLUE: Cor = Cor { r: 0.04, g: 0.52, b: 1.0, a: 1.0 };
+/// o azul do Wi-Fi, ou a cor de destaque escolhida nos Ajustes (como nos menus de Som e Bateria)
+fn azul() -> Cor {
+    crate::ui::destaque_ou(BLUE)
+}
 const RED: Cor = Cor { r: 1.0, g: 0.27, b: 0.23, a: 1.0 };
 
 #[derive(Clone, PartialEq)]
@@ -137,6 +142,8 @@ fn s() -> &'static mut S {
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static LAST_SCAN: AtomicU32 = AtomicU32::new(0);
 static CONN_SEQ: AtomicU32 = AtomicU32::new(0);
+/// a rede da tentativa mais nova
+static CONN_ALVO: Mutex<String> = Mutex::new(String::new());
 static SCAN_RES: Mutex<Option<WifiScan>> = Mutex::new(None);
 static CONN_RES: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
@@ -254,10 +261,14 @@ enum Join {
 }
 
 impl WifiNet {
+    /// rede pessoal, com uma senha só
+    fn psk(&self) -> bool {
+        self.secure && [DOT11_AUTH_ALGO_WPA_PSK.0, DOT11_AUTH_ALGO_RSNA_PSK.0, DOT11_AUTH_ALGO_WPA3_SAE.0].contains(&self.auth)
+    }
     fn join(&self) -> Join {
         if self.known || !self.secure || self.auth == DOT11_AUTH_ALGO_OWE.0 {
             Join::Direct
-        } else if [DOT11_AUTH_ALGO_WPA_PSK.0, DOT11_AUTH_ALGO_RSNA_PSK.0, DOT11_AUTH_ALGO_WPA3_SAE.0].contains(&self.auth) {
+        } else if self.psk() {
             Join::Password
         } else {
             // 802.1X exige credenciais/certificados específicos, nunca uma chave PSK.
@@ -429,20 +440,73 @@ unsafe fn perfil_existe(h: HANDLE, g: &GUID, nome: &str) -> bool {
     }
     r == 0
 }
-/// tira o perfil que o painel acabou de criar e não conectou (senha errada): na próxima tentativa ele é escrito de novo
-fn apagar_perfil_criado(g: GUID, nome: &str) {
+/// o perfil que o painel escreveu nesta tentativa; `antes`: o que havia no lugar dele
+struct Escrito {
+    g: GUID,
+    nome: String,
+    antes: Option<(String, u32)>,
+}
+/// o perfil salvo da rede com a senha nova: (nome, XML de agora, opções, XML novo). A chave de agora vem cifrada pelo
+/// Windows e volta do mesmo jeito se a senha nova não servir
+unsafe fn troca_de_senha(h: HANDLE, g: &GUID, net: &WifiNet, senha: &str) -> Option<(String, String, u32, String)> {
+    if senha.is_empty() || !net.psk() {
+        return None;
+    }
+    let nome = if net.known && !net.profile.is_empty() { net.profile.clone() } else { net.ssid.clone() };
+    let nw = wz(&nome);
+    let (mut xml, mut flags) = (PWSTR::null(), 0u32);
+    let r = WlanGetProfile(h, g, pc(&nw), None, &mut xml, Some(&mut flags), None);
+    let velho = if xml.is_null() { String::new() } else { xml.to_string().unwrap_or_default() };
+    if !xml.is_null() {
+        WlanFreeMemory(xml.0 as *const c_void);
+    }
+    // 1 = perfil da política da empresa (não se mexe); 2 = perfil só deste usuário
+    if r != 0 || flags & 1 != 0 {
+        return None;
+    }
+    let novo = com_senha(&velho, senha)?;
+    Some((nome, velho, flags & 2, novo))
+}
+fn com_senha(xml: &str, senha: &str) -> Option<String> {
+    let i = xml.find("<sharedKey>")?;
+    let f = i + xml[i..].find("</sharedKey>")? + "</sharedKey>".len();
+    Some(format!("{}<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>{}", &xml[..i], xml_escape(senha), &xml[f..]))
+}
+#[cfg(test)]
+mod testes_senha {
+    use super::com_senha;
+    #[test]
+    fn a_senha_nova_troca_so_a_chave() {
+        let x = "<P><name>Casa</name><connectionMode>manual</connectionMode><security><sharedKey><keyType>passPhrase</keyType><protected>true</protected><keyMaterial>01AB</keyMaterial></sharedKey></security></P>";
+        let n = com_senha(x, "a<b&c").unwrap();
+        assert!(n.contains("<connectionMode>manual</connectionMode>") && n.ends_with("</sharedKey></security></P>"));
+        assert!(n.contains("<protected>false</protected>") && !n.contains("01AB") && !n.contains("a<b"));
+        assert_eq!(com_senha("<P></P>", "x"), None);
+    }
+}
+/// a tentativa não conectou (senha errada): devolve o perfil que havia ou tira o que o painel criou
+fn desfaz_perfil(e: Escrito) {
+    let (g, nome) = (e.g, e.nome);
     unsafe {
         let (mut ver, mut h) = (0u32, HANDLE::default());
         if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
             return;
         }
-        let nw = wz(nome);
-        let _ = WlanDeleteProfile(h, &g, pc(&nw), None);
+        if let Some((xml, flags)) = e.antes {
+            let (xw, mut reason) = (wz(&xml), 0u32);
+            let r = WlanSetProfile(h, &g, flags, pc(&xw), PCWSTR::null(), true, None, &mut reason);
+            if r != 0 {
+                crate::log!("wi-fi: não deu para devolver o perfil salvo (erro {r})");
+            }
+        } else {
+            let nw = wz(&nome);
+            let _ = WlanDeleteProfile(h, &g, pc(&nw), None);
+        }
         WlanCloseHandle(h, None);
     }
 }
 /// conecta; devolve se o pedido foi aceito e, quando o perfil foi criado aqui, a placa onde ele ficou
-fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
+fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<Escrito>) {
     unsafe {
         let (mut ver, mut h) = (0u32, HANDLE::default());
         if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
@@ -457,6 +521,16 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
                 let g = net.adapter;
                 let profile = if net.known && !net.profile.is_empty() && password.is_empty() {
                     Some(net.profile.clone())
+                } else if let Some((nome, velho, flags, novo)) = troca_de_senha(h, &g, net, password) {
+                    // rede salva com a senha antiga: só a chave muda no perfil dela
+                    let xw = wz(&novo);
+                    let mut reason = 0u32;
+                    if WlanSetProfile(h, &g, flags, pc(&xw), PCWSTR::null(), true, None, &mut reason) == 0 {
+                        criado = Some(Escrito { g, nome: nome.clone(), antes: Some((velho, flags)) });
+                        Some(nome)
+                    } else {
+                        None
+                    }
                 } else if perfil_existe(h, &g, &net.ssid) {
                     // já há um perfil salvo com o nome da rede (pelo Windows ou outro programa, talvez com outra
                     // segurança ou opções): usa ele em vez de sobrescrever sem avisar
@@ -478,7 +552,7 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
                         "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{0}</name><SSIDConfig><SSID><name>{0}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption><authentication>{au}</authentication><encryption>{enc}</encryption><useOneX>false</useOneX></authEncryption>",
                         xml_escape(&net.ssid)
                     );
-                    if net.join() == Join::Password {
+                    if net.psk() {
                         x += &format!(
                             "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
                             xml_escape(password)
@@ -489,7 +563,7 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
                     let mut reason = 0u32;
                     // sem sobrescrever (false): o perfil com esse nome não existia logo acima
                     if WlanSetProfile(h, &g, 0, pc(&xw), PCWSTR::null(), false, None, &mut reason) == 0 {
-                        criado = Some(g);
+                        criado = Some(Escrito { g, nome: net.ssid.clone(), antes: None });
                         Some(net.ssid.clone())
                     } else {
                         None
@@ -514,6 +588,106 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
     }
 }
 
+/// a lista de redes bloqueada pela Localização do Windows 11 (24H2+): a folha do Mac explica e leva à Privacidade
+fn folha_localizacao() {
+    use crate::folha::{self, Ctl, Evento, Folha, Icone};
+    let f = Folha {
+        titulo: tr("O Wi‑Fi precisa da Localização para mostrar as redes próximas."),
+        texto: tr("A partir do Windows 11 24H2, a lista de redes Wi‑Fi só fica disponível para outros apps com o Serviço de Localização ligado. Ligue “Serviços de localização” e “Permitir que apps da área de trabalho acessem sua localização” em Privacidade e Segurança."),
+        icone: Icone::Simbolo("location.fill".into()),
+        ctls: vec![Ctl::Texto(tr("Você ainda pode conectar a uma rede pelo nome com “Outra Rede…”."))],
+        botoes: vec![tr("Cancelar"), tr("Abrir Privacidade e Segurança")],
+        botoes_esq: vec![tr("Outra Rede…")],
+        esc: 0,
+        ..Default::default()
+    };
+    folha::abrir(
+        f,
+        Box::new(|e, _| {
+            match e {
+                Evento::Botao(1) => shell::abrir_simples("ms-settings:privacy-location", ""),
+                Evento::Botao(100) => {
+                    shell::na_interface(Box::new(folha_outra_rede));
+                }
+                Evento::Mudou(_) | Evento::Duplo(_) => return false,
+                _ => {}
+            }
+            true
+        }),
+    );
+}
+/// "Outro…": o "Conectar a Outra Rede" do Mac (nome, segurança e senha), para redes ocultas ou sem a lista
+fn folha_outra_rede() {
+    use crate::folha::{self, Ctl, Evento, Folha, Icone};
+    let seg = vec![tr("Nenhuma"), "WPA2 Pessoal".to_string(), "WPA3 Pessoal".to_string(), "WPA/WPA2 Pessoal".to_string()];
+    let f = Folha {
+        titulo: tr("Encontrar e conectar a uma rede Wi‑Fi."),
+        texto: tr("Digite o nome e a segurança da rede que deseja conectar."),
+        icone: Icone::Simbolo("wifi".into()),
+        ctls: vec![Ctl::campo(&tr("Nome da Rede:"), "", ""), Ctl::Popup { rotulo: tr("Segurança:"), opcoes: seg, sel: 1 }, Ctl::Senha { rotulo: tr("Senha:"), campo: Default::default() }],
+        botoes: vec![tr("Cancelar"), tr("Conectar")],
+        esc: 0,
+        rotulos: 110.0,
+        ..Default::default()
+    };
+    folha::abrir(
+        f,
+        Box::new(|e, f| {
+            match e {
+                Evento::Botao(1) => {
+                    let ssid = f.ctls[0].texto().trim().to_string();
+                    if ssid.is_empty() {
+                        return false;
+                    }
+                    let (sg, senha) = (f.ctls[1].escolha(), f.ctls[2].texto());
+                    std::thread::spawn(move || {
+                        let ok = conecta_oculta(&ssid, sg, &senha);
+                        crate::log!("wifi: rede oculta \"{ssid}\" ({})", if ok { "conectando" } else { "falhou" });
+                    });
+                    true
+                }
+                Evento::Botao(_) => true,
+                _ => false,
+            }
+        }),
+    );
+}
+/// perfil de rede oculta (nonBroadcast) na primeira placa de Wi-Fi e conecta. seg: 0 aberta, 1 WPA2, 2 WPA3, 3 WPA
+fn conecta_oculta(ssid: &str, seg: usize, senha: &str) -> bool {
+    unsafe {
+        let (mut ver, mut h) = (0u32, HANDLE::default());
+        if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
+            return false;
+        }
+        let mut ok = false;
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(h, None, &mut list) == 0 && !list.is_null() {
+            if (*list).dwNumberOfItems > 0 {
+                let g = (*list).InterfaceInfo[0].InterfaceGuid;
+                let au = ["open", "WPA2PSK", "WPA3SAE", "WPAPSK"][seg.min(3)];
+                let enc = if seg == 0 { "none" } else { "AES" };
+                let mut x = format!(
+                    "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{0}</name><SSIDConfig><SSID><name>{0}</name></SSID><nonBroadcast>true</nonBroadcast></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption><authentication>{au}</authentication><encryption>{enc}</encryption><useOneX>false</useOneX></authEncryption>",
+                    xml_escape(ssid)
+                );
+                if seg != 0 {
+                    x += &format!("<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", xml_escape(senha));
+                }
+                x += "</security></MSM></WLANProfile>";
+                let xw = wz(&x);
+                let mut reason = 0u32;
+                if WlanSetProfile(h, &g, 0, pc(&xw), PCWSTR::null(), true, None, &mut reason) == 0 {
+                    let pw = wz(ssid);
+                    let p = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: pc(&pw), dot11BssType: dot11_BSS_type_infrastructure, ..Default::default() };
+                    ok = WlanConnect(h, &g, &p, None) == 0;
+                }
+            }
+            WlanFreeMemory(list as *const c_void);
+        }
+        WlanCloseHandle(h, None);
+        ok
+    }
+}
 fn query_connection_state(adapter: GUID) -> (bool, bool, String) {
     unsafe {
         let (mut ver, mut h) = (0u32, HANDLE::default());
@@ -555,6 +729,7 @@ fn start_connect(net: WifiNet, password: String) {
     let st = s();
     let seq = CONN_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     st.connecting_ssid = Some(net.ssid.clone());
+    CONN_ALVO.lock().unwrap().clone_from(&net.ssid);
     st.err_msg = None;
     replace_window();
     st.last_frame = anim::now();
@@ -566,10 +741,12 @@ fn start_connect(net: WifiNet, password: String) {
         let (mut ok, criado) = connect_wifi_sync(&net, &password);
         if ok {
             ok = false;
-            // aguarda a associação e autenticação concluírem (até ~6 s) para não limpar "Conectando…" cedo demais
-            for step in 0..30 {
+            // aguarda a associação e autenticação concluírem (até ~20 s): com 6 s, uma rede lenta era dada como senha
+            // errada e a conexão era desfeita no meio
+            let mut fora = 0;
+            for step in 0..100 {
                 if CONN_SEQ.load(Ordering::Relaxed) != seq {
-                    return;
+                    break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 let (conn, disc, cur) = query_connection_state(net.adapter);
@@ -577,14 +754,18 @@ fn start_connect(net: WifiNet, password: String) {
                     ok = true;
                     break;
                 }
-                if step >= 5 && disc {
+                // desconectada por 1 s seguido: o Windows desistiu
+                fora = if disc { fora + 1 } else { 0 };
+                if step >= 5 && fora >= 5 {
                     break;
                 }
             }
         }
         if !ok {
-            if let Some(g) = criado {
-                apagar_perfil_criado(g, &ssid);
+            // trocada por uma tentativa na mesma rede: o perfil agora é dela
+            let trocada = CONN_SEQ.load(Ordering::Relaxed) != seq && *CONN_ALVO.lock().unwrap() == ssid;
+            if let Some(e) = criado.filter(|_| !trocada) {
+                desfaz_perfil(e);
             }
         }
         if CONN_SEQ.load(Ordering::Relaxed) != seq {
@@ -783,11 +964,12 @@ unsafe fn draw_toggle(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s_: Re
     }
     let p = pos.clamp(0.0, 1.0);
     let off_c = if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.16) };
+    let a = azul();
     let bg = col(
-        off_c.r + (BLUE.r - off_c.r) * p,
-        off_c.g + (BLUE.g - off_c.g) * p,
-        off_c.b + (BLUE.b - off_c.b) * p,
-        off_c.a + (BLUE.a - off_c.a) * p,
+        off_c.r + (a.r - off_c.r) * p,
+        off_c.g + (a.g - off_c.g) * p,
+        off_c.b + (a.b - off_c.b) * p,
+        off_c.a + (a.a - off_c.a) * p,
     );
     br.SetColor(&bg);
     let rad = (s_.bottom - s_.top) / 2.0;
@@ -809,11 +991,12 @@ unsafe fn draw_toggle_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush
     let cy = (s_.top + s_.bottom) / 2.0;
     let tr_ = rf(s_.right - tw, cy - th / 2.0, s_.right, cy + th / 2.0);
     let off_c = if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.09) };
+    let a = azul();
     br.SetColor(&col(
-        off_c.r + (BLUE.r - off_c.r) * p,
-        off_c.g + (BLUE.g - off_c.g) * p,
-        off_c.b + (BLUE.b - off_c.b) * p,
-        off_c.a + (BLUE.a - off_c.a) * p,
+        off_c.r + (a.r - off_c.r) * p,
+        off_c.g + (a.g - off_c.g) * p,
+        off_c.b + (a.b - off_c.b) * p,
+        off_c.a + (a.a - off_c.a) * p,
     ));
     dc.FillRoundedRectangle(&rr(tr_, th / 2.0, th / 2.0), br);
     if !dark && p < 0.5 {
@@ -827,16 +1010,18 @@ unsafe fn draw_toggle_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush
     dc.FillEllipse(&ell(pt(kx, cy), th / 2.0 - 1.5, th / 2.0 - 1.5), br);
 }
 
-// ================= Sequoia: o menu de Wi-Fi com as medidas do Mac (298 de largura, linhas de 32, margem de 14, seções
+// ================= Sequoia: o menu de Wi-Fi com as medidas do Mac (299 de largura, linhas de 32, margem de 15, seções
 // separadas por linhas, o círculo do Wi-Fi com a força do sinal, "Outras Redes" recolhível e "Outro…" no fim)
-const SQ_W: f32 = 298.0;
-const SQ_M: f32 = 14.0;
-const SQ_TOP: f32 = 41.0;
+// medido em dois prints do macOS 15: a primeira linha a 43 do topo, o título da seção com o centro 17 abaixo da linha,
+// a primeira rede a 44, a linha seguinte 21 abaixo do centro da última rede e 35 de "Ajustes de Wi-Fi…" até o fim
+const SQ_W: f32 = 299.0;
+const SQ_M: f32 = 15.0;
+const SQ_TOP: f32 = 43.0;
 const SQ_PAD: f32 = 5.0;
-const SQ_HEAD: f32 = 22.0;
+const SQ_HEAD: f32 = 23.0;
 const SQ_ROW: f32 = 32.0;
-const SQ_OUTRO: f32 = 24.0;
-const SQ_FOOT: f32 = 31.0;
+const SQ_OUTRO: f32 = 21.0;
+const SQ_FOOT: f32 = 35.0;
 const SQ_MAX_LIST: f32 = 330.0;
 
 fn sequoia() -> bool {
@@ -889,9 +1074,9 @@ unsafe fn sq_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, 
     let cy = y + SQ_ROW / 2.0;
     // os símbolos são os mesmos de antes (o do Wi-Fi no círculo, o sinal e o cadeado à direita): só a grade mudou
     let _ = dark;
-    let cx = SQ_M + 11.0;
-    br.SetColor(&if ativa { BLUE } else { p.circle });
-    dc.FillEllipse(&ell(pt(cx, cy), 11.5, 11.5), br);
+    let cx = SQ_M + 13.0;
+    br.SetColor(&if ativa { azul() } else { p.circle });
+    dc.FillEllipse(&ell(pt(cx, cy), 13.0, 13.0), br);
     let tinta = if ativa { col(1.0, 1.0, 1.0, 1.0) } else { p.circle_glyph };
     let (nome, fb) = match icone {
         SqIcone::Sinal(_) => ("wifi", 0xE701),
@@ -904,20 +1089,20 @@ unsafe fn sq_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, 
         let apagadas: &[usize] = if sig >= 72 { &[] } else if sig >= 45 { &[2] } else { &[1, 2] };
         br.SetColor(&tinta);
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
-        if !comum::simbolo::draw_camadas(&rt, nome, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), &br.cast().unwrap(), apagadas, 0.3) {
-            central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta);
+        if !comum::simbolo::draw_camadas(&rt, nome, rf(cx - 7.7, cy - 7.7, cx + 7.7, cy + 7.7), &br.cast().unwrap(), apagadas, 0.3) {
+            central::sym(dc, br, nome, fb, rf(cx - 7.7, cy - 7.7, cx + 7.7, cy + 7.7), tinta);
         }
     } else {
-        central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta);
+        central::sym(dc, br, nome, fb, rf(cx - 7.7, cy - 7.7, cx + 7.7, cy + 7.7), tinta);
     }
-    let mut dir = mw - SQ_M - 8.0;
+    let mut dir = mw - SQ_M;
     if cadeado {
-        central::sym(dc, br, "lock.fill", 0xE72E, rf(dir - 13.0, cy - 5.5, dir - 2.0, cy + 5.5), p.text2);
+        central::sym(dc, br, "lock.fill", 0xE72E, rf(dir - 12.0, cy - 6.2, dir, cy + 6.2), p.text2);
         dir -= 18.0;
     }
     if let Some(d) = direita {
         let tf_r = ui::format(11.5, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(dc, br, d, rf(dir - 78.0, y, dir - 2.0, y + SQ_ROW), &tf_r, if sobre { BLUE } else { p.text2 });
+        text(dc, br, d, rf(dir - 78.0, y, dir - 2.0, y + SQ_ROW), &tf_r, if sobre { azul() } else { p.text2 });
         dir -= 78.0;
     }
     text(dc, br, label, rf(SQ_M + 34.0, y, dir - 4.0, y + SQ_ROW), &tfs()[2], p.text);
@@ -925,8 +1110,8 @@ unsafe fn sq_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, 
 }
 
 unsafe fn sq_cabecalho(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, mw: f32, titulo: &str, y: f32) {
-    let tf = ui::format(13.0, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING);
-    text(dc, br, titulo, rf(SQ_M, y, mw - SQ_M - 20.0, y + SQ_HEAD), &tf, col(p.text.r, p.text.g, p.text.b, p.text.a * 0.88));
+    let tf = ui::format(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    text(dc, br, titulo, rf(SQ_M, y, mw - SQ_M - 20.0, y + SQ_HEAD), &tf, col(p.text.r, p.text.g, p.text.b, p.text.a * 0.70));
 }
 
 /// o menu inteiro no Sequoia (fora o modo de senha, que é o mesmo nos dois estilos)
@@ -934,15 +1119,18 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, rt: 
     let st = s();
     let tf = tfs();
     let px = 1.0 / sc();
-    let sep = |y: f32| {
-        br.SetColor(&p.sep);
-        dc.FillRectangle(&rf(SQ_M, y, mw - SQ_M, y + px), br);
+    // a cor das linhas é a do menu do Foco
+    let linha = if dark { col(1.0, 1.0, 1.0, 0.19) } else { col(0.0, 0.0, 0.0, 0.125) };
+    let sep_de = |x: f32, y: f32| {
+        br.SetColor(&linha);
+        dc.FillRectangle(&rf(x, y, mw - x, y + px), br);
     };
+    let sep = |y: f32| sep_de(SQ_M, y);
 
     // topo: "Wi-Fi" e a chave
-    text(dc, br, "Wi‑Fi", rf(SQ_M, 8.5, mw - 70.0, 30.5), &tf[0], p.text);
+    text(dc, br, "Wi‑Fi", rf(SQ_M, 11.0, mw - 70.0, 33.0), &ui::format(13.0, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING), p.text);
     if st.scan.has_adapter {
-        let sw_r = rf(mw - 13.5 - 38.0, 8.5, mw - 13.5, 30.5);
+        let sw_r = rf(mw - 14.5 - 38.0, 11.0, mw - 14.5, 33.0);
         draw_toggle(dc, br, sw_r, st.sw_pos, dark);
         st.hits.push((HitId::Toggle, sw_r));
     }
@@ -1015,9 +1203,9 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, rt: 
         ly += SQ_PAD;
         sq_cabecalho(dc, br, p, mw, &tr("Outras Redes"), ly);
         let cab = rf(5.0, ly, mw - 5.0, ly + SQ_HEAD);
-        let (chx, chy) = (mw - SQ_M - 5.0, ly + SQ_HEAD / 2.0);
-        br.SetColor(&if st.hover == Some(HitId::OutrasAbre) { p.text } else { p.text2 });
-        let pts = if st.outras_fechadas { [pt(chx - 2.0, chy - 4.5), pt(chx + 2.5, chy), pt(chx - 2.0, chy + 4.5)] } else { [pt(chx - 4.5, chy - 2.0), pt(chx, chy + 2.5), pt(chx + 4.5, chy - 2.0)] };
+        let (chx, chy) = (mw - SQ_M - 5.0, ly + SQ_HEAD / 2.0 + 0.5);
+        br.SetColor(&if st.hover == Some(HitId::OutrasAbre) { p.text } else { col(p.text.r, p.text.g, p.text.b, p.text.a * 0.88) });
+        let pts = if st.outras_fechadas { [pt(chx - 0.5, chy - 4.5), pt(chx + 4.0, chy), pt(chx - 0.5, chy + 4.5)] } else { [pt(chx - 4.5, chy - 2.0), pt(chx, chy + 2.5), pt(chx + 4.5, chy - 2.0)] };
         dc.DrawLine(pts[0], pts[1], br, 1.5, None);
         dc.DrawLine(pts[1], pts[2], br, 1.5, None);
         st.hits.push((HitId::OutrasAbre, cab));
@@ -1055,13 +1243,13 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, rt: 
     rt.PopAxisAlignedClip();
 
     // rodapé: Ajustes de Wi-Fi…
-    sep(foot_y);
-    let set_r = rf(5.0, foot_y + 3.0, mw - 5.0, h - 3.0);
+    sep_de(6.0, foot_y);
+    let set_r = rf(5.0, foot_y + 6.0, mw - 5.0, foot_y + 28.0);
     if st.hover == Some(HitId::Settings) {
         br.SetColor(&p.hover);
         dc.FillRoundedRectangle(&rr(set_r, 6.0, 6.0), br);
     }
-    text(dc, br, &tr("Ajustes de Wi‑Fi…"), rf(SQ_M, foot_y, mw - SQ_M, h), &tf[2], p.text);
+    text(dc, br, &tr("Ajustes de Wi‑Fi…"), rf(SQ_M, set_r.top, mw - SQ_M, set_r.bottom), &tf[2], p.text);
     st.hits.push((HitId::Settings, set_r));
 }
 
@@ -1105,7 +1293,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         let fr = rf(PAD, 62.0, mw - PAD, 92.0);
         br.SetColor(&p.field_bg);
         dc.FillRoundedRectangle(&rr(fr, 7.0, 7.0), &br);
-        br.SetColor(&col(BLUE.r, BLUE.g, BLUE.b, 0.72));
+        br.SetColor(&Cor { a: 0.72, ..azul() });
         dc.DrawRoundedRectangle(&rr(fr, 7.0, 7.0), &br, 1.4, None);
 
         let eye_r = rf(fr.right - 28.0, fr.top + 2.0, fr.right - 4.0, fr.bottom - 2.0);
@@ -1120,7 +1308,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
             shown.text = vec!['•' as u16; st.pw_field.text.len()];
         }
         let caret_on = (unsafe { GetTickCount() }.wrapping_sub(st.caret_at) / 530) % 2 == 0;
-        let sel_br = dc.CreateSolidColorBrush(&col(BLUE.r, BLUE.g, BLUE.b, 0.35), None).ok();
+        let sel_br = dc.CreateSolidColorBrush(&Cor { a: 0.35, ..azul() }, None).ok();
         let cur_br = dc.CreateSolidColorBrush(&p.text, None).ok();
         if let (Some(sb), Some(cb)) = (sel_br, cur_br) {
             br.SetColor(&p.text);
@@ -1146,7 +1334,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         text(dc, &br, &tr("Cancelar"), canc_r, &tf_c, p.text);
 
         let can_join = !st.pw_field.is_empty() && st.connecting_ssid.is_none();
-        br.SetColor(&if can_join { BLUE } else { col(BLUE.r, BLUE.g, BLUE.b, 0.45) });
+        br.SetColor(&if can_join { azul() } else { Cor { a: 0.45, ..azul() } });
         dc.FillRoundedRectangle(&rr(join_r, 6.0, 6.0), &br);
         let jlbl = if st.connecting_ssid.is_some() { tr("Conectando…") } else { tr("Conectar") };
         text(dc, &br, &jlbl, join_r, &tf_c, col(1.0, 1.0, 1.0, 1.0));
@@ -1165,7 +1353,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         if let Some(err) = &st.err_msg {
             text(dc, &br, err, row, &tf[2], RED);
         } else {
-            text(dc, &br, &tr("Abrir página de login da rede"), row, &tf[2], BLUE);
+            text(dc, &br, &tr("Abrir página de login da rede"), row, &tf[2], azul());
             st.hits.push((HitId::Portal, row));
         }
     }
@@ -1200,7 +1388,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
     if st.scan.wired && !st.scan.iface_connected {
         let er = rf(5.0, y + 3.0, mw - 5.0, y + ROW_H);
         let cy = (er.top + er.bottom) / 2.0;
-        br.SetColor(&BLUE);
+        br.SetColor(&azul());
         dc.FillEllipse(&ell(pt(PAD + 11.0, cy), 11.0, 11.0), &br);
         central::sym(dc, &br, "cable.connector", 0xE839, rf(PAD + 4.5, cy - 6.5, PAD + 17.5, cy + 6.5), col(1.0, 1.0, 1.0, 1.0));
         text(dc, &br, &tr("Ethernet — Conectado"), rf(PAD + 28.0, er.top, mw - PAD, er.bottom), &tf[2], p.text);
@@ -1230,7 +1418,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         }
         let cy = yy + ROW_H / 2.0;
         let cc = pt(PAD + 11.0, cy);
-        br.SetColor(&if active { BLUE } else { p.circle });
+        br.SetColor(&if active { azul() } else { p.circle });
         dc.FillEllipse(&ell(cc, 11.5, 11.5), br);
         central::sym(dc, br, "wifi", 0xE701, rf(cc.x - 6.5, cy - 6.5, cc.x + 6.5, cy + 6.5), if active { col(1.0, 1.0, 1.0, 1.0) } else { p.circle_glyph });
 
@@ -1245,7 +1433,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         }
         if let Some(rl) = right_lbl {
             let tf_r = ui::format(11.5, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
-            text(dc, br, rl, rf(text_r - 78.0, yy, text_r - 2.0, yy + ROW_H), &tf_r, if hovered { BLUE } else { p.text2 });
+            text(dc, br, rl, rf(text_r - 78.0, yy, text_r - 2.0, yy + ROW_H), &tf_r, if hovered { azul() } else { p.text2 });
             text_r -= 78.0;
         }
         text(dc, br, label, rf(PAD + 28.0, yy, text_r, yy + ROW_H), &tf[2], p.text);
@@ -1267,8 +1455,8 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         text(dc, &br, &msg, rf(PAD, ly + 2.0, mw - PAD, ly + 40.0), &tf[3], p.text2);
         ly += 42.0;
 
-        // botão 1: abre o painel nativo de Wi-Fi do Windows (`ms-availablenetworks:`), que funciona mesmo com localização desligada
-        draw_row(dc, &br, &tr("Lista de Wi‑Fi do Windows…"), true, false, None, None, HitId::WinFlyout, ly, &mut st.hits);
+        // botão 1: a folha do Mac que explica a Localização (no lugar da lista de Wi-Fi do Windows)
+        draw_row(dc, &br, &tr("Mostrar Redes Wi‑Fi…"), true, false, None, None, HitId::WinFlyout, ly, &mut st.hits);
         ly += ROW_H;
 
         // botão 2: abre Permissões de Localização do Windows
@@ -1357,7 +1545,7 @@ fn paint() {
     }
     let k = sc();
     let (wpx, hpx) = ((st.mw * k).round() as i32, (panel_h() * k).round() as i32);
-    let mo = anim::panel_in(anim::now() - st.open_at);
+    let mo = anim::painel_barra(anim::now() - st.open_at);
     let Some(dc) = ui::gpu_begin(&mut st.g.s, wpx, hpx, k) else { return };
     unsafe { paint_on(&dc, mo.fade) };
     ui::gpu_end(&mut st.g.s);
@@ -1536,7 +1724,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             }
 
             paint();
-            let anim_busy = !anim::panel_in(now - st.open_at).done
+            let anim_busy = !anim::painel_barra(now - st.open_at).done
                 || (sw_target - st.sw_pos).abs() > 0.005
                 || (st.scroll_target - st.scroll_y).abs() > 0.3
                 || st.connecting_ssid.is_some();
@@ -1586,6 +1774,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                             leave_password_mode();
                         }
                     } else if st.pw_target.as_ref().is_some_and(|n| n.ssid == ssid) {
+                        st.err_msg = Some(tr("Não foi possível conectar. Verifique a senha."));
+                    } else if let Some(n) = st.scan.nets.iter().find(|n| st.open && n.ssid == ssid && n.known && n.psk()).cloned() {
+                        // rede salva que recusou: a senha pode ter mudado no roteador; pede a nova, como o Mac
+                        enter_password_mode(n);
                         st.err_msg = Some(tr("Não foi possível conectar. Verifique a senha."));
                     } else {
                         st.err_msg = Some(tr("Não foi possível conectar."));
@@ -1656,7 +1848,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 }
                 Some(HitId::WinFlyout) => {
                     fechar();
-                    shell::abrir_simples("ms-availablenetworks:", "");
+                    folha_localizacao();
                 }
                 Some(HitId::OutrasAbre) => {
                     st.outras_fechadas = !st.outras_fechadas;
@@ -1665,7 +1857,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 }
                 Some(HitId::Outro) => {
                     fechar();
-                    shell::abrir_simples("ms-availablenetworks:", "");
+                    folha_outra_rede();
                 }
                 Some(HitId::LocationSet) => {
                     fechar();

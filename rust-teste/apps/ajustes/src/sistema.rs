@@ -413,8 +413,20 @@ pub fn bt_toggle_audio(address: u64, connect: bool) {
         crate::rebuild();
     });
 }
+/// avisa o Shell, para o ícone do Wi-Fi na barra de menus mudar junto com o botão daqui (o Windows demora a contar)
+fn avisa_wifi(msg: u32, pronto: bool, on: bool, ficou: bool) {
+    if let Some(sh) = crate::paginas2::shell_msg_window() {
+        unsafe {
+            let _ = PostMessageW(sh, msg, WPARAM(pronto as usize), LPARAM(on as isize | (ficou as isize) << 1));
+        }
+    }
+}
 pub fn set_radio(which: usize, on: bool) {
     RSTATE[which].store(on as i32, Ordering::Relaxed);
+    let msg = comum::reg_msg("ShellWifiMudou");
+    if which == RADIO_WIFI {
+        avisa_wifi(msg, false, on, on);
+    }
     let gen = if which == RADIO_BT { BT_RADIO_GEN.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
     std::thread::spawn(move || {
         let ci = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -430,6 +442,9 @@ pub fn set_radio(which: usize, on: bool) {
                 actual = s == wdr::RadioState::On;
                 RSTATE[which].store(actual as i32, Ordering::Relaxed);
             }
+        }
+        if which == RADIO_WIFI {
+            avisa_wifi(msg, true, on, actual);
         }
         if ci.is_ok() {
             unsafe { CoUninitialize() };
@@ -539,8 +554,6 @@ pub fn interfaces() -> Vec<NetIf> {
 }
 
 // ================= Energia
-const SUB_VIDEO: GUID = GUID::from_u128(0x7516b95f_f776_4464_8c53_06167f40cc99);
-const VIDEO_OFF: GUID = GUID::from_u128(0x3c0bc021_c8a8_4e07_a973_6b14cbcb2b7e);
 const SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const SLEEP_IDLE: GUID = GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
 const MODE_SAVER: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
@@ -628,12 +641,6 @@ pub fn set_power_mode(m: i32) {
             });
         }
     }
-}
-pub fn display_off_minutes() -> i32 {
-    read_power(&SUB_VIDEO, &VIDEO_OFF)
-}
-pub fn set_display_off_minutes(m: i32) {
-    write_power(&SUB_VIDEO, &VIDEO_OFF, m)
 }
 pub fn sleep_minutes() -> i32 {
     read_power(&SUB_SLEEP, &SLEEP_IDLE)
@@ -846,6 +853,38 @@ pub fn scale_factor(rc: Option<RECT>) -> f32 {
 fn desktop_wallpaper() -> Option<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).ok() }
 }
+/// o papel de parede pelo registro, sem perguntar ao Explorador. O IDesktopWallpaper é uma chamada COM ao explorer.exe:
+/// com o Explorador ocupado (ou no fundo) ela levava segundos ou nunca voltava, e a thread da interface parava junto
+/// (18/12/2026). As prévias e a montagem das páginas usam este; o COM só numa thread (wallpaper()).
+pub fn wallpaper_rapido() -> String {
+    reg_str(HKEY_CURRENT_USER, "Control Panel\\Desktop", "WallPaper")
+}
+/// o do alvo escolhido, sem COM (o papel-monitores.txt ou o registro)
+pub fn wallpaper_alvo_rapido() -> String {
+    let alvo = WALL_ALVO.load(Ordering::Relaxed);
+    if alvo > 0 {
+        if let Some(m) = wall_monitors().get(alvo as usize - 1) {
+            if let Some(p) = papel_de(m, &papel_monitores()) {
+                return p;
+            }
+        }
+    }
+    wallpaper_rapido()
+}
+/// o ajuste (Preencher, Ajustar...) pelo registro, sem COM
+pub fn wallpaper_fit_rapido() -> i32 {
+    fit_do_registro()
+}
+/// roda `f` numa thread com COM (as chamadas ao Explorador que mudam o papel de parede: a interface não espera)
+fn em_thread_com(f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("papel-com".into()).spawn(move || {
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        f();
+        if com.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    });
+}
 pub fn wallpaper() -> String {
     let Some(dw) = desktop_wallpaper() else {
         // sem o Explorador (Shell com explorer=0) a interface não existe: o registro tem o mesmo caminho
@@ -948,32 +987,34 @@ fn set_wallpaper_monitor(p: &str, idx: usize) -> bool {
     let mons = wall_monitors();
     let Some(alvo) = mons.get(idx) else { return false };
     let lista = papel_monitores();
-    let geral = wallpaper();
+    let geral = wallpaper_rapido();
     let mut out = String::new();
     for m in &mons {
         let cam = if m.device == alvo.device { p.to_string() } else { papel_de(m, &lista).unwrap_or_else(|| geral.clone()) };
         out += &format!("{}|{},{},{},{}|{}\r\n", m.device, m.r.left, m.r.top, m.r.right, m.r.bottom, cam);
     }
     let _ = std::fs::write(papel_mon_file(), out);
-    let pw = wz(p);
-    unsafe {
-        let ok = match desktop_wallpaper() {
-            Some(dw) => match dw_monitor_id(&dw, &alvo.r) {
-                Some(id) => dw.SetWallpaper(PCWSTR(id.as_ptr()), pc(&pw)).is_ok(),
-                None => false,
-            },
-            None => true, // sem o Explorador só a mesa do Shell mostra o papel: o arquivo basta
-        };
-        // avisa o Shell: ele relê o arquivo (o 'PAPL' com o papel geral só força a recarga, os monitores do arquivo
-        // têm o papel deles)
-        if let Some(sh) = find_window("ShellMensagens") {
-            let gw = wz(&geral);
-            let cd = comum::windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: 0x4C504150, cbData: (gw.len() * 2) as u32, lpData: gw.as_ptr() as *mut c_void };
-            let mut r = 0usize;
-            SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 300, Some(&mut r));
+    let (p, r_alvo) = (p.to_string(), alvo.r);
+    // o Explorador e o Shell numa thread: a interface não espera nenhum dos dois
+    em_thread_com(move || {
+        let pw = wz(&p);
+        unsafe {
+            if let Some(dw) = desktop_wallpaper() {
+                if let Some(id) = dw_monitor_id(&dw, &r_alvo) {
+                    let _ = dw.SetWallpaper(PCWSTR(id.as_ptr()), pc(&pw));
+                }
+            } // sem o Explorador só a mesa do Shell mostra o papel: o arquivo basta
+            // avisa o Shell: ele relê o arquivo (o 'PAPL' com o papel geral só força a recarga, os monitores do arquivo
+            // têm o papel deles)
+            if let Some(sh) = find_window("ShellMensagens") {
+                let gw = wz(&geral);
+                let cd = comum::windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: 0x4C504150, cbData: (gw.len() * 2) as u32, lpData: gw.as_ptr() as *mut c_void };
+                let mut r = 0usize;
+                SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 300, Some(&mut r));
+            }
         }
-        ok
-    }
+    });
+    true
 }
 pub fn theme_is_light() -> bool {
     reg_dword(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme", 1) != 0
@@ -981,31 +1022,41 @@ pub fn theme_is_light() -> bool {
 pub fn set_wallpaper(p: &str) -> bool {
     crate::set_setting("fundo_dinamico", ""); // escolha comum desliga o par claro/escuro (o quadro dinâmico liga de novo depois)
     crate::set_setting("fundo_slideshow", ""); // escolha comum desliga a apresentação de slides (o quadro de pasta liga de novo depois)
+    crate::paginas3::papel_escolhido(p); // a página marca o novo já, sem esperar o Explorador
     let alvo = WALL_ALVO.load(Ordering::Relaxed);
     if alvo > 0 && wall_monitors().len() > 1 {
         return set_wallpaper_monitor(p, alvo as usize - 1);
     }
     // todos os monitores: o papel por monitor deixa de valer
     let _ = std::fs::remove_file(papel_mon_file());
-    // avisa o Shell primeiro: a área de trabalho dele mostra o novo na hora (o Explorador demora para gravar)
-    let pw = wz(p);
-    unsafe {
-        if let Some(sh) = find_window("ShellMensagens") {
-            let cd = comum::windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: 0x4C504150, cbData: (pw.len() * 2) as u32, lpData: pw.as_ptr() as *mut c_void };
-            let mut r = 0usize;
-            SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 300, Some(&mut r));
+    // avisa o Shell primeiro: a área de trabalho dele mostra o novo na hora (o Explorador demora para gravar). Os dois
+    // numa thread: o SetWallpaper espera o Explorador gravar e o SPI_SETDESKWALLPAPER avisa todas as janelas
+    let p = p.to_string();
+    em_thread_com(move || {
+        let pw = wz(&p);
+        unsafe {
+            if let Some(sh) = find_window("ShellMensagens") {
+                let cd = comum::windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: 0x4C504150, cbData: (pw.len() * 2) as u32, lpData: pw.as_ptr() as *mut c_void };
+                let mut r = 0usize;
+                SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 300, Some(&mut r));
+            }
+            let _ = match desktop_wallpaper() {
+                Some(dw) => dw.SetWallpaper(PCWSTR::null(), pc(&pw)).is_ok(),
+                None => SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(pw.as_ptr() as *mut c_void), SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE).is_ok(),
+            };
         }
-        match desktop_wallpaper() {
-            Some(dw) => dw.SetWallpaper(PCWSTR::null(), pc(&pw)).is_ok(),
-            None => SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(pw.as_ptr() as *mut c_void), SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE).is_ok(),
-        }
-    }
+        crate::rebuild(); // a página mostra o papel novo (PostMessage: pode ser desta thread)
+    });
+    true
 }
 /// DESKTOP_WALLPAPER_POSITION (sem o Explorador: lido do registro)
 pub fn wallpaper_fit() -> i32 {
     if let Some(dw) = desktop_wallpaper() {
         return unsafe { dw.GetPosition().map(|p| p.0).unwrap_or(DWPOS_FILL.0) };
     }
+    fit_do_registro()
+}
+fn fit_do_registro() -> i32 {
     let style: i32 = reg_str(HKEY_CURRENT_USER, "Control Panel\\Desktop", "WallpaperStyle").trim().parse().unwrap_or(10);
     let tile: i32 = reg_str(HKEY_CURRENT_USER, "Control Panel\\Desktop", "TileWallpaper").trim().parse().unwrap_or(0);
     match style {
@@ -1023,6 +1074,12 @@ pub fn wallpaper_fit() -> i32 {
     }
 }
 pub fn set_wallpaper_fit(pos: i32) {
+    em_thread_com(move || {
+        set_wallpaper_fit_agora(pos);
+        crate::rebuild();
+    });
+}
+fn set_wallpaper_fit_agora(pos: i32) {
     if let Some(dw) = desktop_wallpaper() {
         unsafe {
             let _ = dw.SetPosition(DESKTOP_WALLPAPER_POSITION(pos));
@@ -1064,10 +1121,11 @@ fn scan_wall(dir: &std::path::Path, depth: i32, r: &mut Vec<String>) {
         }
     }
 }
-pub fn wallpaper_choices() -> Vec<String> {
+/// (numa thread: varre pastas) `cur` é o papel atual
+pub fn wallpaper_choices(cur: &str) -> Vec<String> {
     let mut r = Vec::new();
     // só pastas de papel de parede (não as fotos e capturas de tela da pasta Imagens) e a do fundo atual
-    let cur = wallpaper();
+    let cur = cur.to_string();
     if let Some(d) = std::path::Path::new(&cur).parent() {
         if !cur.is_empty() {
             scan_wall(d, 0, &mut r);

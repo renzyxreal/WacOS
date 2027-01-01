@@ -1,6 +1,6 @@
 //! revelar.cpp: "Clique no papel de parede para mostrar a mesa" (macOS Sonoma/Sequoia): um clique num lugar vazio da mesa
-//! empurra as janelas para as bordas, deixando uma faixa de cada uma; outro clique ou ativar qualquer janela as traz de
-//! volta. Animado por miniaturas do DWM numa camada por cima (mola suave do Mac); as janelas de verdade pulam para o lugar
+//! empurra as janelas para as bordas, deixando uma faixa de cada uma. Com Win+D, abrir outro app mantém as janelas
+//! na borda. Animado por miniaturas do DWM numa camada por cima (mola suave do Mac); as janelas de verdade pulam para o lugar
 //! final escondidas atrás dela. O gancho do mouse só anota o ponto (uma thread dela pergunta o que está embaixo).
 //! Com revelar_motor=composicao (padrão), a camada é do compositor do Windows (DirectComposition): a mesa e as janelas
 //! viram fotos (fotojanela.rs, pela GPU) e o deslize com a mola o DWM faz sozinho; senão (ou se alguma foto falhar),
@@ -35,7 +35,7 @@ const RESPONSE: f32 = 0.42;
 const DAMPING: f32 = 0.95;
 /// "Animações líquidas": as janelas saem e voltam na mola do rust-glass (SMOOTH, 0,86: passa um pouco e assenta)
 fn amortecimento() -> f32 {
-    if comum::liquido::ligado() {
+    if comum::liquido::em_tudo() {
         comum::liquido::Tuning::SMOOTH.damping
     } else {
         DAMPING
@@ -64,6 +64,7 @@ struct S {
     wnd: HWND,
     ov: HWND,
     revealed: bool,
+    via_atalho: bool,
     anim_at: u32,
     moved: Vec<Moved>,
     uia: Option<IUIAutomation>,
@@ -79,7 +80,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), ov: HWND::default(), revealed: false, anim_at: 0, moved: Vec::new(), uia: None, phase: Phase::Idle, t0: 0.0, dur: 0.45, ov_rect: RECT::default(), desk_thumbs: Vec::new(), win_thumbs: Vec::new(), from_k: 0.0, vel0: 0.0 })
+    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), ov: HWND::default(), revealed: false, via_atalho: false, anim_at: 0, moved: Vec::new(), uia: None, phase: Phase::Idle, t0: 0.0, dur: 0.45, ov_rect: RECT::default(), desk_thumbs: Vec::new(), win_thumbs: Vec::new(), from_k: 0.0, vel0: 0.0 })
 }
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -372,17 +373,23 @@ fn show_overlay(k: f32) {
     let o = st.ov_rect;
     unsafe {
         let _ = SetWindowPos(st.ov, HWND_TOPMOST, o.left, o.top, o.right - o.left, o.bottom - o.top, SWP_NOACTIVATE);
+        // papel de parede dinâmico na tela (papel_din.rs): a mesa entra na camada pela miniatura do DWM, que continua
+        // tocando, e só ele e a mesa transparente por cima. A foto parava o vídeo durante o deslize (engasgava e pulava
+        // ao sumir) e saía sem o vídeo (a janela dele é uma swap chain), deixando à mostra o papel de parede antigo do
+        // Explorador (Progman/WorkerW) que fica embaixo: o Win+D e o clique na mesa piscavam a imagem antiga
+        let vivo = crate::papel_din::mostrando();
         // a mesa: as janelas da área de trabalho, de baixo para cima
         let mut desk = Vec::new();
         let mut h = GetTopWindow(None).unwrap_or_default();
         while !h.0.is_null() {
-            if mesa::is_desk_class(&shell::class_name(h)) && IsWindowVisible(h).as_bool() {
+            let c = shell::class_name(h);
+            if mesa::is_desk_class(&c) && IsWindowVisible(h).as_bool() && (!vivo || c == "SequoiaMesa" || crate::papel_din::e_classe(&c)) {
                 desk.push(h);
             }
             h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
         }
         desk.reverse();
-        *COMP_ON.get() = shell::setting("revelar_motor", "composicao") == "composicao" && comp_init() && comp_show(&desk, k);
+        *COMP_ON.get() = !vivo && shell::setting("revelar_motor", "composicao") == "composicao" && comp_init() && comp_show(&desk, k);
         if *COMP_ON.get() {
             let _ = ShowWindow(st.ov, SW_SHOWNOACTIVATE);
             dock::raise();
@@ -471,7 +478,7 @@ fn k_mola(t: f32) -> (f32, f32) {
     (m.value, m.velocity)
 }
 fn liq() -> bool {
-    comum::liquido::ligado() && !anim::reduce_motion()
+    comum::liquido::em_tudo() && !anim::reduce_motion()
 }
 fn progress() -> f32 {
     anim::spring(((anim::now() - s().t0) / 1000.0) as f32, RESPONSE, amortecimento()).min(1.0)
@@ -520,7 +527,7 @@ fn step() {
         }
     }
 }
-fn reveal() {
+fn reveal(via_atalho: bool) {
     let st = s();
     unsafe {
         let mut c = POINT::default();
@@ -579,8 +586,10 @@ fn reveal() {
     if st.moved.is_empty() {
         return;
     }
+    st.via_atalho = via_atalho;
     st.revealed = true;
     mesa::settings_changed();
+    crate::papel_din::mesa_vai_aparecer(); // o papel dinâmico pausado (ou dormindo) volta a tocar já
     st.from_k = 0.0;
     st.vel0 = 0.0;
     show_overlay(0.0);
@@ -670,7 +679,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if st.revealed {
                 restore();
             } else {
-                reveal();
+                reveal(false);
             }
             return LRESULT(0);
         }
@@ -769,10 +778,21 @@ pub fn toggle() -> bool {
         restore();
         return true;
     }
-    reveal();
+    reveal(true);
     st.revealed
 }
-/// outra janela veio para a frente (clicou na faixa de uma janela, Alt+Tab, Dock): todas voltam
+/// Com Win+D, só a ativação de uma janela que foi para a borda traz as outras de volta (#764).
+/// O clique no papel de parede continua temporário até qualquer app ganhar o foco.
+fn restaura_ao_ativar(via_atalho: bool, windows: &[Moved], h: isize) -> bool {
+    !via_atalho || windows.iter().any(|m| m.h == h)
+}
+#[test]
+fn win_d_keeps_windows_parked_when_another_app_opens() {
+    let windows = [Moved { h: 7, ..Default::default() }, Moved { h: 9, ..Default::default() }];
+    assert!(!restaura_ao_ativar(true, &windows, 8));
+    assert!(restaura_ao_ativar(true, &windows, 9));
+    assert!(restaura_ao_ativar(false, &windows, 8));
+}
 pub fn foreground(h: HWND) {
     let st = s();
     if !st.revealed || h.0.is_null() || apps::is_shell_window(h) || is_desktop_window(h) {
@@ -781,7 +801,9 @@ pub fn foreground(h: HWND) {
     if matches!(st.phase, Phase::Out | Phase::SettleOut) || unsafe { GetTickCount() }.wrapping_sub(st.anim_at) < 900 {
         return; // o foco pulando enquanto as janelas saem não conta
     }
-    restore();
+    if restaura_ao_ativar(st.via_atalho, &st.moved, h.0 as isize) {
+        restore();
+    }
 }
 /// as maximizadas não são mais minimizadas neste porte (vão para a borda, como no Mac): nenhuma é "nossa"
 pub fn owns(_h: HWND) -> bool {
