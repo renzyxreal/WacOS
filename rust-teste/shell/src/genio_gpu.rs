@@ -24,12 +24,14 @@ const T_GUARD: usize = 30;
 const T_RELEASE: usize = 31;
 const WM_GG_FRAME: u32 = WM_APP + 195;
 const WM_GG_HIDE_CAP: u32 = WM_APP + 196;
+const HANDOFF_SETTLE_MS: f32 = 20.0;
+const HANDOFF_WAIT_MAX_MS: f64 = 180.0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Vertex {
     pos: [f32; 2],
-    uv: [f32; 2],
+    uvq: [f32; 3],
 }
 
 #[repr(C)]
@@ -58,16 +60,16 @@ cbuffer C : register(b0) {
 };
 struct V {
     float2 pos : POSITION;
-    float2 uv  : TEXCOORD;
+    float3 uvq : TEXCOORD;
 };
 struct P {
     float4 pos : SV_POSITION;
-    float2 uv  : TEXCOORD;
+    float3 uvq : TEXCOORD;
 };
 P vs(V v) {
     P o;
     o.pos = float4(v.pos.x / size.x * 2.0 - 1.0, 1.0 - v.pos.y / size.y * 2.0, 0.0, 1.0);
-    o.uv = v.uv;
+    o.uvq = v.uvq;
     return o;
 }
 Texture2D tex : register(t0);
@@ -77,11 +79,12 @@ float rbox(float2 p, float2 half_, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 float4 ps(P p) : SV_TARGET {
-    float2 px = p.uv * win;
+    float2 uv = float2(p.uvq.x / max(p.uvq.z, 1e-4), p.uvq.y);
+    float2 px = uv * win;
     float2 half_ = win * 0.5;
     float d = rbox(px - half_, half_, radius);
     float inside = saturate(0.5 - d / max(fwidth(d), 1e-4));
-    float3 c = tex.Sample(smp, saturate(p.uv)).rgb;
+    float3 c = tex.Sample(smp, saturate(uv)).rgb;
     float sh = 0.0;
     if (shadow > 0.001) {
         float ds = rbox(px - half_ - float2(0.0, drop), half_, radius);
@@ -151,7 +154,7 @@ pub fn build_mesh_vertices(
     ov_top: f32,
     strip_fn: impl Fn(f32, f32, f32) -> (f32, f32, f32, f32),
 ) -> [Vertex; (ROWS + 1) * 2] {
-    let mut verts = [Vertex { pos: [0.0; 2], uv: [0.0; 2] }; (ROWS + 1) * 2];
+    let mut verts = [Vertex { pos: [0.0; 2], uvq: [0.0; 3] }; (ROWS + 1) * 2];
     let ww = win_w.max(1.0);
     let wh = win_h.max(1.0);
     let v_min = -margin / wh;
@@ -177,8 +180,9 @@ pub fn build_mesh_vertices(
         let xr = rr + m_x - ov_left;
         let yp = y - ov_top;
         let u_margin = margin / ww;
-        verts[2 * r] = Vertex { pos: [xl, yp], uv: [-u_margin, v_uv] };
-        verts[2 * r + 1] = Vertex { pos: [xr, yp], uv: [1.0 + u_margin, v_uv] };
+        let q = (xr - xl).max(1e-4);
+        verts[2 * r] = Vertex { pos: [xl, yp], uvq: [-u_margin * q, v_uv, q] };
+        verts[2 * r + 1] = Vertex { pos: [xr, yp], uvq: [(1.0 + u_margin) * q, v_uv, q] };
     }
     verts
 }
@@ -186,9 +190,13 @@ pub fn build_mesh_vertices(
 struct GpuState {
     hwnd: HWND,
     generation: u32,
+    anim_gen: u32,
     hide_gen: u32,
     duration: f32,
     raised: bool,
+    raised_at: f64,
+    handoff_t0: Option<f64>,
+    handoff_fade_ms: f32,
     ok: bool,
     active: bool,
     restore: bool,
@@ -270,9 +278,13 @@ fn gs() -> &'static mut GpuState {
     GS.get().get_or_insert_with(|| GpuState {
         hwnd: HWND::default(),
         generation: ui::gpu_geracao(),
+        anim_gen: 0,
         hide_gen: 0,
         duration: genio::DURATION,
         raised: false,
+        raised_at: 0.0,
+        handoff_t0: None,
+        handoff_fade_ms: 80.0,
         ok: false,
         active: false,
         restore: false,
@@ -450,7 +462,7 @@ fn initialize(hi: HINSTANCE) -> bool {
             },
             D3D11_INPUT_ELEMENT_DESC {
                 SemanticName: s!("TEXCOORD\0"),
-                Format: DXGI_FORMAT_R32G32_FLOAT,
+                Format: DXGI_FORMAT_R32G32B32_FLOAT,
                 AlignedByteOffset: 8,
                 InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                 ..Default::default()
@@ -670,21 +682,82 @@ fn upload_texture(w: u32, h: u32, px_bgra: &[u32]) -> bool {
     g.tex_srv.is_some()
 }
 
-fn handoff_opacity(p: f32, restored: bool) -> f32 {
-    if !restored { return 1.0; }
-    let t = (p / 0.08).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+fn handoff_fade_duration(speed: f32) -> f32 {
+    (80.0 * speed).clamp(40.0, 100.0)
+}
+
+fn handoff_opacity(elapsed_ms: f32, fade_ms: f32) -> f32 {
+    if elapsed_ms <= HANDOFF_SETTLE_MS {
+        return 1.0;
+    }
+    let t = ((elapsed_ms - HANDOFF_SETTLE_MS) / fade_ms.max(1.0)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HandoffStep {
+    Wait,
+    Render(f32),
+    Finish,
+}
+
+fn handoff_step(
+    window_alive: bool,
+    target_ready: bool,
+    now: f64,
+    raised_at: f64,
+    handoff_t0: &mut Option<f64>,
+    fade_ms: f32,
+) -> HandoffStep {
+    if !window_alive {
+        return HandoffStep::Finish;
+    }
+    if let Some(t0) = *handoff_t0 {
+        return HandoffStep::Render(handoff_opacity((now - t0) as f32, fade_ms));
+    }
+    if target_ready {
+        *handoff_t0 = Some(now);
+        return HandoffStep::Render(handoff_opacity(0.0, fade_ms));
+    }
+    if now - raised_at >= HANDOFF_WAIT_MAX_MS {
+        return HandoffStep::Finish;
+    }
+    HandoffStep::Wait
 }
 
 #[test]
-fn gpu_handoff_only_fades_the_last_part_of_a_successful_restore() {
-    assert_eq!(handoff_opacity(0.0, false), 1.0);
-    assert_eq!(handoff_opacity(0.10, true), 1.0);
-    assert_eq!(handoff_opacity(0.04, true), 0.5);
-    assert_eq!(handoff_opacity(0.0, true), 0.0);
+fn gpu_handoff_settles_then_fades_smoothly() {
+    assert_eq!(handoff_fade_duration(0.25), 40.0);
+    assert_eq!(handoff_fade_duration(1.0), 80.0);
+    assert_eq!(handoff_fade_duration(2.0), 100.0);
+    assert_eq!(handoff_opacity(0.0, 80.0), 1.0);
+    assert_eq!(handoff_opacity(HANDOFF_SETTLE_MS, 80.0), 1.0);
+    assert!((handoff_opacity(HANDOFF_SETTLE_MS + 40.0, 80.0) - 0.5).abs() < 1e-6);
+    assert_eq!(handoff_opacity(HANDOFF_SETTLE_MS + 80.0, 80.0), 0.0);
 }
 
-fn render_at(p: f32) -> bool {
+#[test]
+fn gpu_handoff_handles_destroyed_window_async_wait_timeout_and_zero_timestamp() {
+    let mut t0 = None;
+    assert_eq!(handoff_step(false, false, 10.0, 0.0, &mut t0, 80.0), HandoffStep::Finish);
+    assert_eq!(t0, None);
+
+    assert_eq!(handoff_step(true, false, 179.0, 0.0, &mut t0, 80.0), HandoffStep::Wait);
+    assert_eq!(t0, None);
+    assert_eq!(handoff_step(true, false, 180.0, 0.0, &mut t0, 80.0), HandoffStep::Finish);
+
+    assert_eq!(handoff_step(true, true, 0.0, 0.0, &mut t0, 80.0), HandoffStep::Render(1.0));
+    assert_eq!(t0, Some(0.0));
+    assert_eq!(handoff_step(true, true, f64::from(HANDOFF_SETTLE_MS), 0.0, &mut t0, 80.0), HandoffStep::Render(1.0));
+    match handoff_step(true, true, f64::from(HANDOFF_SETTLE_MS) + 40.0, 0.0, &mut t0, 80.0) {
+        HandoffStep::Render(a) => assert!((a - 0.5).abs() < 1e-6),
+        other => panic!("expected Render(0.5), got {other:?}"),
+    }
+    assert_eq!(handoff_step(true, true, f64::from(HANDOFF_SETTLE_MS) + 80.0, 0.0, &mut t0, 80.0), HandoffStep::Render(0.0));
+    assert_eq!(handoff_step(false, false, f64::from(HANDOFF_SETTLE_MS) + 10.0, 0.0, &mut t0, 80.0), HandoffStep::Finish);
+}
+
+fn render_at(p: f32, handoff_alpha: f32) -> bool {
     let g = gs();
     let (Some(ctx), Some(swap), Some(rtv), Some(msaa_tex), Some(srv)) =
         (&g.ctx, &g.swap, &g.msaa_rtv, &g.msaa_tex, &g.tex_srv)
@@ -696,12 +769,7 @@ fn render_at(p: f32) -> bool {
     });
     let consts = Consts {
         size: [g.ov_w as f32, g.ov_h as f32],
-        // Fade the shadow with the image, only once there is a window
-        // underneath. The target can still be iconic after real_back().
-        alpha: genio::genie_fade(p) * handoff_opacity(p,
-            g.restore && g.raised && p < 0.08 && unsafe {
-                IsWindowVisible(g.target_hwnd).as_bool() && !IsIconic(g.target_hwnd).as_bool()
-            }),
+        alpha: genio::genie_fade(p) * handoff_alpha.clamp(0.0, 1.0),
         radius: g.corner_r,
         win: [g.win_w, g.win_h],
         sigma: g.sigma,
@@ -778,31 +846,72 @@ fn transition_duration(speed: f32) -> f32 {
 // Mark the crossing before restoring the window, which can dispatch messages.
 fn advance(elapsed: f32, duration: f32, restore: bool, raised: &mut bool) -> (f32, bool) {
     let u = (elapsed / duration).clamp(0.0, 1.0);
-    let raise = restore && !*raised && u >= 0.45;
+    let raise = restore && !*raised && u >= 1.0;
     *raised |= raise;
     (u, raise)
 }
 
 fn tick_frame() {
-    let g = gs();
-    if !g.active {
+    let (restore, raised, target_hwnd) = {
+        let g = gs();
+        if !g.active {
+            return;
+        }
+        (g.restore, g.raised, g.target_hwnd)
+    };
+    let now = anim::now();
+    if restore && raised {
+        let alive = unsafe { IsWindow(target_hwnd).as_bool() };
+        let ready = alive && unsafe { IsWindowVisible(target_hwnd).as_bool() && !IsIconic(target_hwnd).as_bool() };
+        let step = {
+            let g = gs();
+            handoff_step(alive, ready, now, g.raised_at, &mut g.handoff_t0, g.handoff_fade_ms)
+        };
+        match step {
+            HandoffStep::Wait => {}
+            HandoffStep::Finish => finish(),
+            HandoffStep::Render(alpha) => {
+                if !render_at(0.0, alpha) {
+                    finish();
+                    reset();
+                } else if alpha <= 0.0 {
+                    finish();
+                }
+            }
+        }
         return;
     }
-    let elapsed = ((anim::now() - g.t0) / 1000.0) as f32;
-    let (u, raise) = advance(elapsed, g.duration, g.restore, &mut g.raised);
-    // strip_at already applies the two-phase Genie curve.
-    let p = if g.restore { 1.0 - u } else { u };
-    if raise {
-        genio::real_back();
-        unsafe {
-            let _ = SetWindowPos(g.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        dock::raise();
-    }
-    if !render_at(p) {
+    let (u, raise, p, gen) = {
+        let g = gs();
+        let elapsed = ((now - g.t0) / 1000.0) as f32;
+        let (u, raise) = advance(elapsed, g.duration, g.restore, &mut g.raised);
+        // strip_at already applies the two-phase Genie curve.
+        let p = if g.restore { 1.0 - u } else { u };
+        (u, raise, p, g.anim_gen)
+    };
+    if !render_at(p, 1.0) {
         finish();
         reset();
-    } else if u >= 1.0 {
+        return;
+    }
+    if raise {
+        genio::real_back();
+        let hwnd = {
+            let g = gs();
+            if !g.active || g.anim_gen != gen {
+                return;
+            }
+            // Start the async-restore timeout after real_back() returns so a slow SW_RESTORE does not expire it immediately.
+            g.raised_at = anim::now();
+            g.hwnd
+        };
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        dock::raise();
+        return;
+    }
+    if u >= 1.0 {
         finish();
     }
 }
@@ -825,25 +934,32 @@ pub fn is_active() -> bool {
 
 pub fn watchdog() {
     let g = gs();
-    if g.active && anim::now() - g.t0 > f64::from(g.duration) * 1000.0 + 500.0 {
+    if g.active && anim::now() - g.t0 > f64::from(g.duration) * 1000.0 + 700.0 {
         finish();
     }
 }
 pub fn finish() {
-    let g = gs();
-    if !g.active {
-        return;
-    }
-    g.active = false;
-    g.hide_gen = g.hide_gen.wrapping_add(1);
-    ACTIVE_FLAG.store(false, Ordering::Relaxed);
-    ui::frame_clock(g.hwnd, WM_GG_FRAME, false);
-    let release_now = unsafe {
-        let _ = KillTimer(g.hwnd, T_GUARD);
-        let _ = ShowWindow(g.hwnd, SW_HIDE);
-        SetTimer(g.hwnd, T_RELEASE, 2000, None) == 0
+    let hwnd = {
+        let g = gs();
+        if !g.active {
+            return;
+        }
+        g.active = false;
+        g.anim_gen = g.anim_gen.wrapping_add(1);
+        g.hide_gen = g.hide_gen.wrapping_add(1);
+        g.raised = false;
+        g.raised_at = 0.0;
+        g.handoff_t0 = None;
+        g.tex_srv = None;
+        g.hwnd
     };
-    g.tex_srv = None;
+    ACTIVE_FLAG.store(false, Ordering::Relaxed);
+    ui::frame_clock(hwnd, WM_GG_FRAME, false);
+    let release_now = unsafe {
+        let _ = KillTimer(hwnd, T_GUARD);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        SetTimer(hwnd, T_RELEASE, 2000, None) == 0
+    };
     if release_now { release_targets(); }
     genio::hide_cap();
     genio::end_common();
@@ -881,8 +997,13 @@ pub fn start_with_capture(hi: HINSTANCE, target_h: HWND, ov_rect: RECT, restore:
         return false;
     }
     let g = gs();
+    let speed = anim::velocidade();
+    g.anim_gen = g.anim_gen.wrapping_add(1);
     g.raised = false;
-    g.duration = transition_duration(anim::velocidade());
+    g.raised_at = 0.0;
+    g.handoff_t0 = None;
+    g.handoff_fade_ms = handoff_fade_duration(speed);
+    g.duration = transition_duration(speed);
     g.restore = restore;
     g.target_hwnd = target_h;
     g.ov_left = ov_rect.left as f32;
@@ -891,7 +1012,7 @@ pub fn start_with_capture(hi: HINSTANCE, target_h: HWND, ov_rect: RECT, restore:
     g.win_h = h as f32;
     g.corner_r = radius;
     g.shadow = if radius > 0.0 { 0.34 } else { 0.0 };
-    if !render_at(if restore { 1.0 } else { 0.0 }) {
+    if !render_at(if restore { 1.0 } else { 0.0 }, 1.0) {
         genio::hide_cap();
         reset();
         return false;
@@ -941,10 +1062,10 @@ mod genio_gpu_tests {
             assert!((duration - 0.52 * speed).abs() < 1e-6);
             for restore in [true, false] {
                 let mut raised = false;
-                for t in [0.0, 0.44, 0.6, 0.6, 0.8, 1.2] {
+                for t in [0.0, 0.45, 0.99, 1.0, 1.0, 1.2] {
                     let prior = raised;
                     let (u, raise) = advance(t * duration, duration, restore, &mut raised);
-                    assert_eq!(raise, restore && !prior && t >= 0.45);
+                    assert_eq!(raise, restore && !prior && t >= 1.0);
                     assert!((u - t.min(1.0)).abs() < 1e-6);
                 }
                 assert_eq!(raised, restore);
@@ -987,9 +1108,45 @@ mod genio_gpu_tests {
             (200.0 + inset, 1000.0 - inset, y, y)
         });
         assert_eq!(verts.len(), (ROWS + 1) * 2);
-        assert!(verts.first().unwrap().uv[1] < 0.0);
-        assert!(verts.last().unwrap().uv[1] > 1.0);
-        assert!(verts.iter().all(|v| v.pos[0].is_finite() && v.pos[1].is_finite()));
+        assert!(verts.first().unwrap().uvq[1] < 0.0);
+        assert!(verts.last().unwrap().uvq[1] > 1.0);
+        assert!(verts.iter().all(|v| v.pos[0].is_finite() && v.pos[1].is_finite() && v.uvq[2] > 0.0));
+    }
+
+    #[test]
+    fn trapezoid_projective_uv_is_continuous_across_diagonal() {
+        let verts = build_mesh_vertices(0.6, 800.0, 600.0, 28.0, 0.0, 0.0, |p, v0, _| {
+            let y = 100.0 + v0 * 600.0;
+            let inset = p * 220.0 * v0;
+            (100.0 + inset, 900.0 - inset, y, y)
+        });
+        let r = ROWS / 2;
+        let (a, b, c, d) = (verts[2 * r], verts[2 * r + 1], verts[2 * r + 2], verts[2 * r + 3]);
+        let u_min = a.uvq[0] / a.uvq[2];
+        let u_max = b.uvq[0] / b.uvq[2];
+        let interp = |v0: Vertex, v1: Vertex, v2: Vertex, w0: f32, w1: f32, w2: f32| {
+            let x = w0 * v0.pos[0] + w1 * v1.pos[0] + w2 * v2.pos[0];
+            let y = w0 * v0.pos[1] + w1 * v1.pos[1] + w2 * v2.pos[1];
+            let uq = w0 * v0.uvq[0] + w1 * v1.uvq[0] + w2 * v2.uvq[0];
+            let q = w0 * v0.uvq[2] + w1 * v1.uvq[2] + w2 * v2.uvq[2];
+            let t = (y - a.pos[1]) / (c.pos[1] - a.pos[1]);
+            let xl = a.pos[0] + (c.pos[0] - a.pos[0]) * t;
+            let xr = b.pos[0] + (d.pos[0] - b.pos[0]) * t;
+            let expected = u_min + (u_max - u_min) * (x - xl) / (xr - xl);
+            (uq / q, expected)
+        };
+        for (w0, w1, w2) in [(0.6, 0.25, 0.15), (0.2, 0.3, 0.5), (0.1, 0.8, 0.1)] {
+            let (u1, e1) = interp(a, b, c, w0, w1, w2);
+            let (u2, e2) = interp(b, c, d, w0, w1, w2);
+            assert!((u1 - e1).abs() < 1e-5, "tri1 mismatch: {u1} vs {e1}");
+            assert!((u2 - e2).abs() < 1e-5, "tri2 mismatch: {u2} vs {e2}");
+        }
+        let subpx = build_mesh_vertices(0.5, 800.0, 600.0, 0.0, 0.0, 0.0, |_, v0, _| {
+            let y = 100.0 + v0 * 600.0;
+            let w = 0.2 + 0.6 * v0;
+            (500.0 - w * 0.5, 500.0 + w * 0.5, y, y)
+        });
+        assert!(subpx.iter().all(|v| v.pos[0].is_finite() && v.pos[1].is_finite() && v.uvq[2] > 0.0 && v.uvq[2] < 1.0));
     }
 
     #[test]
