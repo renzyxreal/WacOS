@@ -502,7 +502,7 @@ fn tocando() -> Option<usize> {
 fn paint_player_golden(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor, pink: Cor) {
     let sb = a().sb;
     let cx = (sb + sz.0) / 2.0;
-    let w_ = 702.0f32.min(sz.0 - sb - 40.0);
+    let w_ = 702.0f32.min((sz.0 - sb - 40.0).max(176.0));
     let cap = rf(cx - w_ / 2.0, sz.1 - 18.0 - 56.0, cx + w_ / 2.0, sz.1 - 18.0);
     for k in (1..=4).rev() {
         let k = k as f32;
@@ -513,11 +513,18 @@ fn paint_player_golden(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor, pink:
     let cy = (cap.top + cap.bottom) / 2.0;
     let has = tocando().is_some();
     let off = if dark { rgb(255, 255, 255, 0.35) } else { rgb(0, 0, 0, 0.28) };
+    // janela estreita: a capsula encolhe mas os controles têm offsets fixos nas duas bordas (o play grande à
+    // esquerda, o volume à direita) e se sobrepõem; abaixo de 480 pt fica só o transporte, centrado
+    let compacto = w_ < 480.0;
     let xs = [24.0, 56.0, 92.0, 128.0, 160.0];
+    let desloca = if compacto { w_ / 2.0 - 92.0 } else { 0.0 };
     for (b, x) in botoes().iter().zip(xs) {
-        let r = rf(cap.left + x - 15.0, cy - 15.0, cap.left + x + 15.0, cy + 15.0);
+        let r = rf(cap.left + x + desloca - 15.0, cy - 15.0, cap.left + x + desloca + 15.0, cy + 15.0);
         text(b.g, tf(if b.big { "iconbig" } else { "icons" }), r, if b.on { pink } else if has || b.id == 2 { text_c } else { off });
         hit(5, b.id, r);
+    }
+    if compacto {
+        return;
     }
     let mid = rf(cap.left + 190.0, cap.top + 6.0, cap.right - 150.0, cap.bottom - 6.0);
     if let Some(i) = tocando() {
