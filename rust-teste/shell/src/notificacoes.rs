@@ -292,7 +292,10 @@ fn parse(n: &UserNotification) -> Note {
         let b = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
         let mut i = 0;
         for e in b.GetTextElements()? {
+            // alguns apps mandam o texto com linhas em branco ou espaços nas pontas (o cartão ficava com um vão
+            // entre o título e o texto): junta só as linhas com conteúdo
             let t = e.Text()?.to_string();
+            let t = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
             if t.is_empty() {
                 continue;
             }
@@ -324,6 +327,9 @@ fn worker() {
     let mut first = true;
     // notificações já lidas, por id: só as novas são lidas (ler o XML de todas a cada segundo era o grosso do gasto)
     let mut parsed: HashMap<u32, Note> = HashMap::new();
+    // a última lista lida com sucesso: vale enquanto o Windows não responde. Com a lista vazia no lugar dela, a Central se
+    // esvaziava e, na leitura seguinte, todas as notificações antigas apareciam de novo como novas
+    let mut ultima: (i32, Vec<Note>) = (0, Vec::new());
     let mut proxima_leitura = Instant::now();
     loop {
         // Vários eventos de toast podem acordar o worker antes do temporizador. Agrupa as leituras
@@ -338,6 +344,7 @@ fn worker() {
             d.avisos.retain(|a| !all_rm.contains(&a.id));
             all_rm
         };
+        ultima.1.retain(|n| !rm.contains(&n.id)); // as que a pessoa limpou não voltam
         if let Some(l) = &l {
             for id in rm {
                 if id < AVISO_ID {
@@ -346,6 +353,7 @@ fn worker() {
             }
         }
         let mut access = 0;
+        let mut leu = l.is_none();
         let mut notes: Vec<Note> = Vec::new();
         let mut logos: HashMap<String, LogoPx> = HashMap::new();
         if let Some(l) = &l {
@@ -354,11 +362,13 @@ fn worker() {
                     st = l.RequestAccessAsync().and_then(|o| o.get()).unwrap_or(st);
                 }
                 access = (st == UserNotificationListenerAccessStatus::Allowed) as i32;
+                leu = access == 0;
             }
         }
         if access == 1 {
             if let Some(l) = &l {
                 if let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|o| o.get()) {
+                    leu = true;
                     let mut still = HashMap::new();
                     for n in list {
                         let nid = n.Id().unwrap_or(0);
@@ -390,6 +400,13 @@ fn worker() {
                     parsed = still;
                 }
             }
+        }
+        if leu {
+            ultima = (access, notes.clone());
+        } else {
+            (access, notes) = ultima.clone();
+        }
+        if leu && access == 1 {
             let mut fresh_notes: Vec<(i64, u32)> = notes.iter().filter(|n| !first && !seen.contains(&n.id)).map(|n| (n.time, n.id)).collect();
             fresh_notes.sort_by_key(|&(t, _)| t);
             seen = notes.iter().map(|n| n.id).collect();
@@ -794,7 +811,7 @@ unsafe fn glass_rect(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor, 
     let k = sc();
     // "Animações líquidas": o vidro do cartão apertado incha e estica para o dedo junto com a luz do cartão (o mesmo
     // toque do draw_card: a mesma chave pelo retângulo)
-    let r = if comum::liquido::ligado() && st.foto.is_none() {
+    let r = if comum::liquido::em_tudo() && st.foto.is_none() {
         let rt_: ID2D1RenderTarget = dc.cast().unwrap();
         comum::kit::aperto_em_vidro(&rt_, r).map(|x| x.0).unwrap_or(r)
     } else {
@@ -1149,7 +1166,7 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, tf: 
         }
     }
     br.SetColor(&c);
-    dc.DrawText(&w_, tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+    dc.DrawText(&w_, tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
 }
 const LEAD: DWRITE_TEXT_ALIGNMENT = DWRITE_TEXT_ALIGNMENT_LEADING;
 const CENTER: DWRITE_TEXT_ALIGNMENT = DWRITE_TEXT_ALIGNMENT_CENTER;
@@ -1432,6 +1449,7 @@ fn sync(els: &[El]) {
     st.snap = false;
 }
 fn step(s: &mut Spring1, target: f32, dt: f32) -> bool {
+    let dt = dt * crate::anim::rapidez(); // a velocidade das animações
     let w_ = 2.0 * std::f32::consts::PI / 0.38;
     let acc = -w_ * w_ * (s.x - target) - 2.0 * w_ * s.v;
     s.v += acc * dt;
@@ -1628,7 +1646,7 @@ unsafe fn draw_card(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal,
         text(dc, br, &nt.title, &tt, rf(tx0, top0, r.right - PAD_R, top0 + TITLE_H), col(0.0, 0.0, 0.0, 0.92), LEAD, false);
         if let (Some(l), _) = body(nt) {
             br.SetColor(&col(0.0, 0.0, 0.0, 0.78));
-            dc.DrawTextLayout(pt(tx0, top0 + TITLE_H), &l, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            dc.DrawTextLayout(pt(tx0, top0 + TITLE_H), &l, br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
         return;
     }
@@ -1669,7 +1687,7 @@ unsafe fn draw_card(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal,
     text(dc, br, &nt.title, &tt, rf(tx, row_top, time_left - 6.0, row_top + TITLE_H), p.text, LEAD, false);
     if let (Some(l), _) = body(nt) {
         br.SetColor(&p.text);
-        dc.DrawTextLayout(pt(tx, row_top + TITLE_H), &l, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        dc.DrawTextLayout(pt(tx, row_top + TITLE_H), &l, br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     }
 }
 /// campo de resposta do banner: fundo, contorno (azul quando digitando), texto/dica e botão Responder
@@ -1866,6 +1884,7 @@ fn paint_calendar_leo(dc: &ID2D1DeviceContext, w_: f32, h: f32, _: bool) {
         if let Ok(rg) = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(pg, 9.0, 9.0)) {
             let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(rg.cast().unwrap())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
             dc.PushLayer(&lp, None);
+            drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask)); // o D2D guarda a própria referência
             leo_grad_fill(dc, rf(pg.left, pg.top, pg.right, pg.top + band), 0.0, &[(0.0, col(0.93, 0.36, 0.33, 1.0)), (0.5, col(0.82, 0.13, 0.12, 1.0)), (1.0, col(0.70, 0.06, 0.06, 1.0))], false);
             dc.PopLayer();
         }
@@ -2296,7 +2315,7 @@ fn frame() {
     let slide_busy;
     // Tahoe (seção 53): abre deslizando em ~0,30 s (out-expo) e fecha em ~0,20 s; Reduzir Movimento: na hora
     let th = liquid::on();
-    if th && comum::liquido::ligado() && !anim::reduce_motion() {
+    if comum::liquido::em_tudo() && !anim::reduce_motion() {
         // o painel entra na mola de posição do popup (0,36 / 0,80) e sai na de fechar (0,30 / 0,95)
         if !st.liq_vivo {
             st.liq_slide = comum::liquido::Spring::new(st.slide);
@@ -2483,7 +2502,7 @@ fn open_app(nt: &Note) -> bool {
         return true;
     }
     if let Some(a) = apps::list().iter_mut().find(|a| a.name.eq_ignore_ascii_case(&nt.app)) {
-        apps::launch(a, "");
+        apps::activate(a); // sem janela: o QQ e o WeChat voltam pelo ícone da bandeja, os outros abrem
         return true;
     }
     let alvo = app_do_aviso(nt);
@@ -2491,14 +2510,18 @@ fn open_app(nt: &Note) -> bool {
         log!("notificação: app de {} ({}) não achado na pasta Aplicativos; nada aberto", nt.app, nt.aumid);
         return false;
     }
+    let exe = exe_do_item(&alvo);
     if alvo != nt.aumid {
         log!("notificação: {} -> app {alvo}", nt.aumid);
-        let exe = exe_do_item(&alvo);
         let id = format!("aumid:{alvo}");
         if let Some(a) = apps::list().iter_mut().find(|a| !a.wins.is_empty() && (a.id.eq_ignore_ascii_case(&id) || (!exe.is_empty() && a.exe.eq_ignore_ascii_case(&exe)))) {
             apps::activate(a); // o app já está aberto: traz as janelas
             return true;
         }
+    }
+    // aberto só na bandeja e fora do Dock: abrir o atalho começava uma segunda instância
+    if apps::abrir_da_bandeja(&exe) {
+        return true;
     }
     let t = format!("shell:AppsFolder\\{alvo}");
     if !apps::activate_packaged(&t, "") {
@@ -3239,8 +3262,10 @@ fn checar_avisos() {
             DATA_REV.fetch_add(1, Ordering::Relaxed);
         }
         wnd_post(WM_NC_DATA, 0);
+        let alarme = alarme_do_relogio(&nt);
         banner_show_note(nt);
-        if !crate::central::foco_ligado() && !crate::principal::nao_incomodar(Default::default()) {
+        // o alarme toca sempre: calado, ele ainda era dado como tocado e o de uma vez só se desligava
+        if alarme || (!crate::central::foco_ligado() && !crate::principal::nao_incomodar(Default::default())) {
             shell::sound("notificacao");
         }
     }
@@ -3249,10 +3274,13 @@ fn local_tm(secs: i64) -> SYSTEMTIME {
     // segundos Unix → FILETIME (100 ns desde 1601) → hora local
     ft_to_st((secs + 11_644_473_600) * 10_000_000)
 }
+fn alarme_do_relogio(nt: &Note) -> bool {
+    nt.id >= AVISO_ID && nt.aumid.ends_with(nomes::EXE_CLOCK)
+}
 fn banner_show_note(nt: Note) {
     let st = n();
-    // Foco / Não Perturbe ou jogo/vídeo em tela cheia: sem banner (a notificação fica na Central)
-    if crate::central::foco_ligado() || crate::principal::nao_incomodar(Default::default()) {
+    // Foco / Não Perturbe ou jogo/vídeo em tela cheia: sem banner (a notificação fica na Central); o alarme passa pelo Foco
+    if (crate::central::foco_ligado() && !alarme_do_relogio(&nt)) || crate::principal::nao_incomodar(Default::default()) {
         log!("notificação: banner calado (foco ou tela cheia)");
         return;
     }
@@ -3379,7 +3407,8 @@ fn rep_focar(h: HWND, i: usize) {
     }
     banner_paint();
 }
-/// Responder: o Windows não entrega a resposta ao app que mandou o toast, então o texto vai para a
+/// Responder: o texto vai para o campo do toast do Windows (que está fora da tela) e o botão de enviar dele é
+/// apertado (toast_resposta.rs): o app recebe a resposta de verdade. Se o toast já sumiu, como antes: o texto vai para a
 /// área de transferência, o app abre e a notificação sai (igual a um clique nela)
 fn rep_enviar(i: usize) {
     let texto = n().rep_text.trim().to_string();
@@ -3387,13 +3416,22 @@ fn rep_enviar(i: usize) {
         return;
     }
     let nt = n().bans[i].n.clone();
-    let owner = n().bwnd;
+    let toast = n().toast.0 as isize;
     rep_cancel();
-    comum::util::clipboard_set_text(owner, &texto);
     banner_out(i);
-    if open_app(&nt) {
-        remove_ids(&[nt.id]);
-    }
+    std::thread::spawn(move || {
+        let ok = crate::toast_resposta::responder(toast, &nt.title, &texto);
+        shell::na_interface(Box::new(move || {
+            if ok {
+                remove_ids(&[nt.id]);
+                return;
+            }
+            comum::util::clipboard_set_text(n().bwnd, &texto);
+            if open_app(&nt) {
+                remove_ids(&[nt.id]);
+            }
+        }));
+    });
 }
 
 unsafe extern "system" fn banner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {

@@ -19,7 +19,6 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
@@ -135,6 +134,7 @@ pub fn init() -> bool {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        crate::liquido::ritmo_fino(); // as molas a ~60 quadros por segundo, não a 32 (o tique de 15,6 ms)
         s().d2d = D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok();
         s().dw = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
         if s().d2d.is_none() || s().dw.is_none() {
@@ -255,6 +255,10 @@ pub fn text(t: &str, f: &IDWriteTextFormat, r: RectF, c: Cor) {
     }
     unsafe {
         br().SetColor(&c);
+        // um ícone da Segoe vira o SF Symbol do macOS (ou o desenho próprio do WacOS)
+        if crate::simbolo::texto_icone(rt(), t, f, r, &br().cast().unwrap()) {
+            return;
+        }
         // CLIP | ENABLE_COLOR_FONT (emojis em cor)
         rt().DrawText(&w(t), f, &r, br(), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
     }
@@ -309,6 +313,10 @@ pub fn stroke_rect(r: RectF, c: Cor, rad: f32, larg: f32) {
 }
 
 // ---- macOS 27: barra de ferramentas unificada
+/// a distância do campo de busca da barra à borda direita da janela. Os botões redondos ficam a 8 (medido no
+/// Finder), mas a ponta reta de um campo largo a 8 pt corria rente à borda, ao lado do canto redondo da janela, e o
+/// campo parecia empurrado para fora da barra
+pub const CAMPO_BARRA_DIR: f32 = 12.0;
 pub fn bar() -> f32 {
     s().bar
 }
@@ -324,6 +332,19 @@ fn quer_barra() -> bool {
 }
 pub fn bar_button(r: RectF) {
     s().bar_buttons.push(r);
+}
+/// WM_SETTEXT numa janela sem a barra do Windows: o DefWindowProc pintava a barra clássica (com o nome novo) por cima do
+/// topo do app, por um quadro, a cada troca de título (issue #281). Sem o WS_VISIBLE durante a troca ele só guarda o texto
+pub unsafe fn troca_titulo(h: HWND, padrao: impl FnOnce() -> LRESULT) -> LRESULT {
+    let estilo = crate::util::get_wlp(h, GWL_STYLE);
+    let visivel = WS_VISIBLE.0 as isize;
+    if estilo & visivel == 0 {
+        return padrao();
+    }
+    crate::util::set_wlp(h, GWL_STYLE, estilo & !visivel);
+    let r = padrao();
+    crate::util::set_wlp(h, GWL_STYLE, crate::util::get_wlp(h, GWL_STYLE) | visivel);
+    r
 }
 pub extern "system" fn unified_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
@@ -362,6 +383,9 @@ pub extern "system" fn unified_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usi
             }
             return LRESULT(HTCAPTION as isize);
         }
+        if m == WM_SETTEXT {
+            return troca_titulo(h, || DefSubclassProc(h, m, w, l));
+        }
         DefSubclassProc(h, m, w, l)
     }
 }
@@ -393,8 +417,10 @@ pub fn glass_field(r: RectF, dark: bool) {
             return;
         }
         let rad = (r.bottom - r.top) / 2.0;
-        // "Animações líquidas": o campo é vidro do rust-glass (sem o toque: o campo recebe o texto)
-        if crate::liquido::ligado() && crate::kit::vidro_liquido(rt(), r, rad, dark, crate::liquido::Material::REGULAR, false) {
+        // "Animações líquidas": o campo fica sobre a barra (ou o painel) de vidro: preenchimento e fio fino, como os
+        // botões (kit::botao_em_vidro). Vidro sobre vidro acendia o aro de baixo e a ponta direita
+        if crate::liquido::ligado() {
+            crate::kit::campo_em_vidro(rt(), r, rad, dark);
             return;
         }
         br().SetColor(&col(0.0, 0.0, 0.0, if dark { 0.12 } else { 0.03 }));
@@ -448,6 +474,10 @@ pub fn icon_search(c: Ponto, cor: Cor, s_: f32) {
 pub fn foto_path() -> Option<String> {
     s().foto_path.get_or_insert_with(|| arg_valor("--foto")).clone()
 }
+/// --foto-escala=N (1 a 4): a foto com N pixels por ponto, como numa tela Retina (o padrão é a da tela)
+fn foto_escala() -> f32 {
+    arg_valor("--foto-escala").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(1.0, 4.0)
+}
 pub fn modo_foto() -> bool {
     foto_path().is_some()
 }
@@ -467,9 +497,10 @@ fn foto_target() {
         if r.right <= 0 || r.bottom <= 0 {
             return;
         }
-        let dpi = GetDpiForWindow(st.wnd) as f32;
+        let e = foto_escala();
+        let dpi = GetDpiForWindow(st.wnd) as f32 * e;
         let Some(w_) = wic() else { return };
-        let Ok(bmp) = w_.CreateBitmap(r.right as u32, r.bottom as u32, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad) else { return };
+        let Ok(bmp) = w_.CreateBitmap((r.right as f32 * e).round() as u32, (r.bottom as f32 * e).round() as u32, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad) else { return };
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -775,6 +806,79 @@ pub fn read_store(path: &std::path::Path, allow_missing: bool) -> std::io::Resul
 }
 
 #[cfg(test)]
+mod titulo_tests {
+    use super::*;
+
+    static GUARDA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    const FUNDO: u32 = 0x0000FF00;
+
+    static INTEIRA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// a moldura das janelas com a barra unificada (sem a parte de cima, o resto igual) ou a do Terminal (INTEIRA: nenhuma)
+    extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if m == WM_NCCALCSIZE && w.0 != 0 {
+                if INTEIRA.load(std::sync::atomic::Ordering::Relaxed) {
+                    return LRESULT(0);
+                }
+                let top = (*(l.0 as *const NCCALCSIZE_PARAMS)).rgrc[0].top;
+                let r = DefWindowProcW(h, m, w, l);
+                (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0].top = top;
+                return r;
+            }
+            if m == WM_SETTEXT && GUARDA.load(std::sync::atomic::Ordering::Relaxed) {
+                return troca_titulo(h, || DefWindowProcW(h, m, w, l));
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+    }
+    /// quantos pontos do topo deixaram de ser do app depois da troca do título
+    unsafe fn pintados(h: HWND, titulo: &str) -> usize {
+        let dc = GetDC(h);
+        let mut r = RECT::default();
+        let _ = GetClientRect(h, &mut r);
+        let b = CreateSolidBrush(COLORREF(FUNDO));
+        FillRect(dc, &r, b);
+        let _ = DeleteObject(b);
+        let _ = SetWindowTextW(h, pc(&wz(titulo)));
+        let _ = GdiFlush();
+        let n = (0..r.right).step_by(4).filter(|x| GetPixel(dc, *x, 12).0 != FUNDO).count();
+        ReleaseDC(h, dc);
+        n
+    }
+
+    #[test]
+    fn changing_the_title_does_not_paint_the_classic_caption() {
+        unsafe {
+            let hi = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+            let classe = wz("WacOSTesteTitulo");
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: pc(&classe), ..Default::default() };
+            RegisterClassW(&wc);
+            // transparente: não aparece na tela de quem roda o teste
+            let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, pc(&classe), w!("a"), WS_OVERLAPPEDWINDOW, 50, 50, 500, 200, None, None, hi, None).unwrap();
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            for inteira in [false, true] {
+                INTEIRA.store(inteira, std::sync::atomic::Ordering::Relaxed);
+                let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                GUARDA.store(false, std::sync::atomic::Ordering::Relaxed);
+                println!("inteira={inteira}, sem a guarda: {} pontos", pintados(h, "sem.png"));
+                GUARDA.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(pintados(h, "novo.png"), 0);
+            }
+            assert!(IsWindowVisible(h).as_bool());
+            let mut t = [0u16; 32];
+            let n = GetWindowTextW(h, &mut t) as usize;
+            assert_eq!(String::from_utf16_lossy(&t[..n]), "novo.png");
+            // escondida continua escondida
+            let _ = ShowWindow(h, SW_HIDE);
+            let _ = SetWindowTextW(h, w!("outro.png"));
+            assert!(!IsWindowVisible(h).as_bool());
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+#[cfg(test)]
 mod store_tests {
     use super::read_store;
 
@@ -1018,7 +1122,7 @@ pub fn split(s_: &str) -> Vec<String> {
 const UNIX_EM_FT: i64 = 116444736000000000; // 1970-01-01 em FILETIME (100 ns)
 
 pub fn now_min() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 / 60).unwrap_or(0)
+    crate::util::agora_unix() / 60 // na foto, o agora fixo (util::foto_agora_utc)
 }
 pub fn to_min(st: &SYSTEMTIME) -> i64 {
     unsafe {
@@ -1060,7 +1164,7 @@ pub fn local_days(m: i64, days: i64) -> SYSTEMTIME {
     SYSTEMTIME { wHour: local.wHour, wMinute: local.wMinute, ..from_min(to_min(&noon) + days * 1440) }
 }
 pub fn local_now() -> SYSTEMTIME {
-    unsafe { GetLocalTime() }
+    crate::util::agora_local()
 }
 pub fn month_name(m: i32) -> String {
     const PT: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
@@ -1144,6 +1248,7 @@ extern "system" fn lembrar_sub(h: HWND, m: u32, w_: WPARAM, l: LPARAM, id: usize
     }
 }
 pub fn lembrar(h: HWND) {
+    crate::ampliacao::maximizar_animado_na_thread(); // as janelas principais feitas à mão (Safari) passam por aqui
     let mut maxed = false;
     let v = read_lines(&lembrar_arquivo(h));
     if let Some(l) = v.first() {
@@ -1193,7 +1298,11 @@ pub fn create_main(cls: &str, titulo: &str, proc_: Proc, w_: i32, h: i32) -> Opt
         let _ = GetCursorPos(&mut cpos);
         let _ = GetMonitorInfoW(MonitorFromPoint(cpos, MONITOR_DEFAULTTOPRIMARY), &mut mi);
         let k = GetDpiForSystem() as f32 / 96.0;
-        let (ww, hh) = ((w_ as f32 * k) as i32, (h as f32 * k) as i32);
+        let (mut ww, mut hh) = ((w_ as f32 * k) as i32, (h as f32 * k) as i32);
+        // --foto-tamanho=LxA: a foto com a janela desse tamanho (em pontos) no lugar do de fábrica
+        if let Some((a, b)) = arg_valor("--foto-tamanho").as_deref().and_then(|v| v.split_once('x')).and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?))).filter(|_| modo_foto()) {
+            (ww, hh) = ((a * k) as i32, (b * k) as i32);
+        }
         let mac = !modo_foto() && barramac::ligar();
         let hw = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -1211,6 +1320,7 @@ pub fn create_main(cls: &str, titulo: &str, proc_: Proc, w_: i32, h: i32) -> Opt
         )
         .ok()?;
         s().wnd = hw;
+        crate::ampliacao::maximizar_animado_na_thread(); // maximizar/restaurar animado pelo Shell
         let d = BOOL::from(dark());
         let _ = DwmSetWindowAttribute(hw, DWMWINDOWATTRIBUTE(20), &d as *const _ as *const c_void, 4);
         if mac && quer_barra() {
@@ -1305,20 +1415,18 @@ pub fn set_app_setting(key: &str, v: &str) {
                 return;
             }
         }
+        // com a trava dos ajustes e sem gravar se a leitura falhar: antes, um erro ao ler deixava o arquivo só com esta chave
         let path = data_path("ajustes.txt");
-        let want = format!("{key}=");
-        let mut lines = read_lines(&path);
-        let mut done = false;
-        for l in lines.iter_mut() {
-            if l.starts_with(&want) {
-                *l = kv.clone();
-                done = true;
+        for _ in 0..3 {
+            if crate::ajustes::atualizar(&path, |m| {
+                m.insert(key.to_string(), v.to_string());
+            })
+            .is_ok()
+            {
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        if !done {
-            lines.push(kv);
-        }
-        write_lines(&path, &lines);
         if let Some(sh) = sh {
             let _ = PostMessageW(sh, reg_msg("ShellAjustesMudaram"), WPARAM(0), LPARAM(0));
         }
@@ -1479,6 +1587,9 @@ pub fn text_opt(t: &str, f: &IDWriteTextFormat, r: RectF, c: Cor, op: D2D1_DRAW_
     }
     unsafe {
         br().SetColor(&c);
+        if crate::simbolo::texto_icone(rt(), t, f, r, &br().cast().unwrap()) {
+            return;
+        }
         rt().DrawText(&w(t), f, &r, br(), op, DWRITE_MEASURING_MODE_NATURAL);
     }
 }

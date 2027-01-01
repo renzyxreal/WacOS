@@ -31,6 +31,7 @@ const MAX_PREVIAS: usize = 8;
 const T_SHOW: usize = 1;
 const T_SHOWNOW: usize = 2;
 const WM_SHOWNOW: u32 = WM_APP + 31; // o vidro já está na tela: mostra as janelas
+const WM_SEL_LIQ: u32 = WM_APP + 32; // um quadro da bolha do escolhido (ui::frame_clock)
 const MAX_RECENT_WINDOWS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,10 +415,19 @@ fn paint_leopard() {
         dc.FillRoundedRectangle(&comum::rr(rf(0.0, 0.0, pw, ph), r, r), &br);
         br.SetColor(&col(1.0, 1.0, 1.0, 0.22));
         dc.DrawRoundedRectangle(&comum::rr(rf(0.5, 0.5, pw - 0.5, ph - 0.5), r - 0.5, r - 0.5), &br, 1.0, None);
+        // "Animações líquidas": o quadrado cinza do escolhido anda e estica na mola BLOB do rust-glass (sem o vidro)
+        let liq = comum::liquido::ligado() && shell::setting("alttab_liquido", "0") == "1" && !anim::reduce_motion() && st.sel < st.list.len();
+        if liq {
+            let (t, _) = sel_liquida(st.sel, m.pitch, m.tile, m.pad_top);
+            br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
+            dc.FillRoundedRectangle(&comum::rr(t, 10.0, 10.0), &br);
+            br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
+            dc.DrawRoundedRectangle(&comum::rr(rf(t.left + 0.5, t.top + 0.5, t.right - 0.5, t.bottom - 0.5), 9.5, 9.5), &br, 1.0, None);
+        }
         for i in 0..st.list.len() {
             let x = apps_row_left() + i as f32 * m.pitch;
             let tile = rf(x, m.pad_top, x + m.tile, m.pad_top + m.tile);
-            if i == st.sel {
+            if i == st.sel && !liq {
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
                 dc.FillRoundedRectangle(&comum::rr(tile, 10.0, 10.0), &br);
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
@@ -473,16 +483,19 @@ fn sel_liquida(sel: usize, pitch: f32, tile: f32, top: f32) -> (RectF, comum::li
         (e.0.pos.value, f)
     });
     unsafe {
-        if f.movendo {
-            SetTimer(s().wnd, T_LIQ, 16, None);
-        } else {
-            let _ = KillTimer(s().wnd, T_LIQ);
-        }
+        // no ritmo da tela (o timer de 16 ms caía em 31 ms: a bolha andava aos trancos)
+        crate::ui::frame_clock(s().wnd, WM_SEL_LIQ, f.movendo);
     }
-    (comum::liquido::thumb_rect(comum::liquido::v2(x0 + pos, top + tile / 2.0), &f, 1.0), f)
+    // a bolha levantada (1,07 × o quadrado + 4) e esticada pela mola (até ~16 % mais larga ao sair, mais alta ao frear)
+    // passava da borda do painel no primeiro e no último app (margem de 13,5 a 19 pt) e era cortada pela janela; fica
+    // dentro do painel, a 3 pt da borda (embaixo não: ali vem o nome e, às vezes, a fileira de janelas)
+    let r = comum::liquido::thumb_rect(comum::liquido::v2(x0 + pos, top + tile / 2.0), &f, 1.0);
+    let lim = rf(3.0f32.min(x0), 3.0f32.min(top), (panel_w() - 3.0).max(x0 + pitch * (sel as f32) + tile), 1e6);
+    (comum::liquido::caber_em(r, lim), f)
 }
 /// o seletor fechou: a bolha começa de novo no lugar na próxima vez
 fn sel_liquida_zera() {
+    crate::ui::frame_clock(s().wnd, WM_SEL_LIQ, false);
     SEL_LIQ.with(|e| *e.borrow_mut() = Default::default());
 }
 fn paint() {
@@ -522,12 +535,18 @@ fn paint() {
         }
         // "Animações líquidas": o escolhido anda como a bolha da TabBar do rust-glass (pula para a lente na troca, estica
         // na viagem e assenta sem tremer); a lente BLOB vem depois dos ícones, dobrando-os
-        let liq = tahoe && comum::liquido::ligado();
+        // (o movimento em todos os temas; o vidro da lente só no Tahoe/Golden Gate)
+        let liq = comum::liquido::ligado() && shell::setting("alttab_liquido", "0") == "1" && !anim::reduce_motion();
         let bolha = if liq && st.sel < st.list.len() { Some(sel_liquida(st.sel, m.pitch, m.tile, m.pad_top)) } else { None };
         if let Some((r_, _)) = bolha {
-            let tr_ = (r_.bottom - r_.top).min(r_.right - r_.left) * 0.26;
-            br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.34) } else { col(0.0, 0.0, 0.0, 0.14) });
-            dc.FillRoundedRectangle(&comum::rr(r_, tr_, tr_), &br);
+            if tahoe {
+                let tr_ = (r_.bottom - r_.top).min(r_.right - r_.left) * 0.26;
+                br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.34) } else { col(0.0, 0.0, 0.0, 0.14) });
+                dc.FillRoundedRectangle(&comum::rr(r_, tr_, tr_), &br);
+            } else {
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.22) });
+                dc.FillRoundedRectangle(&comum::rr(r_, 5.0, 5.0), &br);
+            }
         }
         for i in 0..st.list.len() {
             let x = apps_row_left() + i as f32 * m.pitch;
@@ -553,7 +572,7 @@ fn paint() {
                 chevron(&dc, &br, tile, st.janelas, dark);
             }
         }
-        if let Some((r_, f)) = bolha {
+        if let Some((r_, f)) = bolha.filter(|_| tahoe) {
             let lift = f.lift.clamp(0.0, 1.0);
             if lift > 0.003 {
                 let round = comum::liquido::Corner::Stretched { base: f.base, power: comum::liquido::lerp(2.18, 2.3, lift) };
@@ -579,6 +598,10 @@ fn paint() {
         backdrop::set(st.back, wpx as f32, hpx as f32, r * st.k * sc(), tint);
     }
 }
+thread_local! {
+    /// quando o Alt+Tab começou (anim::now), para medir o 1º quadro
+    static ABERTO_EM: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
 fn show_now() {
     let st = s();
     unsafe {
@@ -590,9 +613,28 @@ fn show_now() {
             let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         let _ = SetWindowPos(st.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // o 1º quadro na tela: a próxima atualização do compositor depois de mostrar (medido numa thread, sem segurar
+        // a interface)
+        let t0 = ABERTO_EM.with(|a| a.replace(0.0));
+        if t0 > 0.0 {
+            let mostrou = anim::now();
+            std::thread::spawn(move || {
+                let _ = comum::windows::Win32::Graphics::Dwm::DwmFlush();
+                let fim = anim::now();
+                log!("alt-tab: 1º quadro {:.0} ms (mostrado em {:.0} ms, +{:.0} ms até a tela)", fim - t0, mostrou - t0, fim - mostrou);
+            });
+        }
     }
 }
 static CURSOR_REF: Global<POINT> = Global::new(POINT { x: 0, y: 0 });
+static CURSOR_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const CURSOR_DEADZONE_PX: i32 = 8;
+
+fn cursor_moved_past_deadzone(origin: POINT, now: POINT, deadzone: i32) -> bool {
+    let dx = (now.x - origin.x).abs();
+    let dy = (now.y - origin.y).abs();
+    dx > deadzone || dy > deadzone
+}
 /// a tela onde o seletor abre: a do ponteiro, ou a principal quando travado nos ajustes
 fn selector_monitor() -> HMONITOR {
     unsafe {
@@ -618,6 +660,7 @@ fn show() {
         let mut c = POINT::default();
         let _ = GetCursorPos(&mut c);
         *CURSOR_REF.get() = c; // issue #324: só mexer o mouse muda a seleção
+        CURSOR_ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
         let tela = selector_monitor();
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(tela, &mut mi);
@@ -640,13 +683,10 @@ fn show() {
             // a área reservada passa a ser a deste monitor/tamanho (a próxima abertura já acha tudo capturado)
             crate::backdrop::rg::manter_area(st.back.0 as isize, Some(RECT { left: x, top: y, right: x + wpx, bottom: y + hpx }));
         }
-        // mostra só depois que o vidro redesenhado chegou à tela (senão a janela antiga aparecia por um quadro)
-        if st.glass {
-            backdrop::after_commit(st.wnd, WM_SHOWNOW);
-            SetTimer(st.wnd, T_SHOWNOW, 50, None);
-        } else {
-            show_now();
-        }
+        // O fundo já foi montado agora (montar_area_agora) e o vidro desenhado neste mesmo passo: mostra já, no mesmo
+        // quadro do compositor em que o vidro novo entra (a Composição confirma tudo no fim deste passo da thread).
+        // Antes esperava a confirmação assíncrona (1 a 3 quadros, até 50 ms) e o Alt+Tab abria com um tranco
+        show_now();
     }
 }
 /// o painel mudou de tamanho (a linha de janelas abriu/fechou): recentra e redesenha
@@ -841,6 +881,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             paint();
             return LRESULT(0);
         }
+        WM_SEL_LIQ => {
+            if !s().visible {
+                // fechado no meio da corrida: o relógio ficava ligado (o log viu "msg 32800 ligado há 7 s") e mandava
+                // um quadro por atualização da tela para nada
+                crate::ui::frame_clock(h, WM_SEL_LIQ, false);
+                return LRESULT(0);
+            }
+            paint(); // a bolha do escolhido andando
+            return LRESULT(0);
+        }
         WM_TIMER => {
             if w_.0 == T_LIQ {
                 paint(); // a bolha do escolhido andando
@@ -866,12 +916,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            // issue #324: o Windows manda WM_MOUSEMOVE para a janela que aparece debaixo de um cursor parado (jogo que
-            // prende o mouse no centro): sem mexer o mouse, a seleção do teclado não é trocada pelo ícone embaixo dele
+            // issue #324 / #1297: ignore synthetic WM_MOUSEMOVE and tiny jitter until the cursor actually moves past the deadzone.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let r = CURSOR_REF.get();
-            if p.x == r.x && p.y == r.y {
+            if !CURSOR_ARMED.load(std::sync::atomic::Ordering::Relaxed) {
+                if !cursor_moved_past_deadzone(*r, p, CURSOR_DEADZONE_PX) {
+                    return LRESULT(0);
+                }
+                CURSOR_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else if p.x == r.x && p.y == r.y {
                 return LRESULT(0);
             }
             *r = p;
@@ -970,6 +1024,7 @@ pub fn is_active() -> bool {
 pub fn step(dir: i32) {
     if !s().active {
         let t0 = anim::now();
+        ABERTO_EM.with(|a| a.set(t0));
         collect();
         log!("seletor: lista em {:.1} ms", anim::now() - t0);
         let st = s();
@@ -1053,8 +1108,8 @@ pub fn key(vk: u32) {
             }
             st.sel = st.sel.min(st.list.len() - 1);
             fechar_janelas();
-            st.visible = false; // o painel encolhe: mostra de novo, recentrado
-            show();
+            // o painel encolhe e fica no meio. O show() aqui punha o vidro por cima dos ícones, com a janela já na tela
+            reposition();
         }
         x if x == 'H' as u32 => {
             if let Some(a) = selected_id().and_then(|i| apps::find_by_id(&i)) {
@@ -1097,6 +1152,15 @@ mod focus_tests {
         ordem_recente(&mut ws, &rec);
         // c foi a última usada, depois a; b (sem histórico) fica na ordem antiga
         assert_eq!(ws.iter().map(|w| w.title.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+    }
+    #[test]
+    fn cursor_deadzone_ignores_tiny_jitter_until_moved() {
+        let origin = POINT { x: 500, y: 400 };
+        assert!(!cursor_moved_past_deadzone(origin, POINT { x: 500, y: 400 }, CURSOR_DEADZONE_PX));
+        assert!(!cursor_moved_past_deadzone(origin, POINT { x: 504, y: 403 }, CURSOR_DEADZONE_PX));
+        assert!(!cursor_moved_past_deadzone(origin, POINT { x: 508, y: 408 }, CURSOR_DEADZONE_PX));
+        assert!(cursor_moved_past_deadzone(origin, POINT { x: 509, y: 400 }, CURSOR_DEADZONE_PX));
+        assert!(cursor_moved_past_deadzone(origin, POINT { x: 500, y: 391 }, CURSOR_DEADZONE_PX));
     }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)

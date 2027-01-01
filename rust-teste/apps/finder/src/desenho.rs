@@ -109,6 +109,10 @@ pub fn strokes(rt: &ID2D1RenderTarget, b: &ID2D1Brush, segs: &[(Ponto, Ponto)], 
 }
 pub fn draw_glyph(rt: &ID2D1RenderTarget, g: u16, r: RectF, b: &ID2D1Brush, tf: Option<&IDWriteTextFormat>) {
     unsafe {
+        // o SF Symbol do macOS no lugar do glifo da Segoe (barra de ferramentas, menus, lista)
+        if comum::simbolo::texto_icone(rt, &String::from_utf16_lossy(&[g]), tf.unwrap_or(&s().f.glyph), r, b) {
+            return;
+        }
         rt.DrawText(&[g], tf.unwrap_or(&s().f.glyph), &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
     }
 }
@@ -1070,6 +1074,7 @@ struct SegLiq {
     quadro: Option<(RectF, comum::liquido::ThumbFrame)>,
     glow: comum::liquido::Spring,
     glow_at: comum::liquido::V2,
+    glow_rel: comum::liquido::Relogio,
 }
 /// os ícones dos modos dentro da bolha: na cor de destaque e maiores com ela levantada (a máscara da TabBar)
 unsafe fn icones_dentro(rt: &ID2D1RenderTarget, drop: RectF, cells: &[RectF], bb: &ID2D1Brush, lift: f32) {
@@ -1131,7 +1136,8 @@ unsafe fn seg_lente(rt: &ID2D1RenderTarget, _b: &ID2D1SolidColorBrush, pal: &Pal
             let k = comum::windows::Win32::UI::HiDpi::GetDpiForWindow(s().hwnd) as f32 / 96.0;
             st.glow_at = V2 { x: (p.x as f32 / k).clamp(bar.left, bar.right), y: (p.y as f32 / k).clamp(bar.top, bar.bottom) };
         }
-        let dt = 1.0 / 60.0;
+        // o tempo de verdade entre as pinturas: com 1/60 fixo a luz acendia 2,4× mais rápido numa tela de 144 Hz
+        let dt = st.glow_rel.dt();
         let mexe = st.glow.step(held as u32 as f32, if held { Tuning::new(0.16, 1.0) } else { Tuning::new(0.5, 1.0) }, dt);
         if mexe {
             crate::invalidate();
@@ -1334,7 +1340,9 @@ pub unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             cap(tool_rect(TB_V_ICONS), 0.0, 18.0);
         }
         cap(tool_rect(TB_GROUP), 0.0, 18.0);
-        cap(u(tool_rect(TB_SHARE), tool_rect(TB_ACTION)), 0.0, 18.0); // Compartilhar, Etiquetas e ⋯ juntos
+        // Compartilhar, Etiquetas e ⋯ juntos (na janela estreita só o ⋯)
+        let sh = tool_rect(TB_SHARE);
+        cap(if sh.right > sh.left { u(sh, tool_rect(TB_ACTION)) } else { tool_rect(TB_ACTION) }, 0.0, 18.0);
         if !search_expanded() {
             cap(tool_rect(TB_SEARCH), 0.0, if crate::golden() { 18.0 } else { 19.0 });
         }

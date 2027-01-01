@@ -16,7 +16,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::Com::*;
@@ -106,7 +106,7 @@ struct S {
     hud_bri: bool,
     bri: f32,
     // fontes
-    tf: Option<[IDWriteTextFormat; 5]>,
+    tf: Option<[IDWriteTextFormat; 4]>,
     /// modo foto: onde ficam o menu e o aviso (px)
     foto: bool,
 }
@@ -287,12 +287,18 @@ pub fn brilho_aviso(pct: i32) {
 }
 /// a janela do aviso (recebe WM_VOL_FORA); lida pela thread do áudio
 static VOL_AVISO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// já há um "volume mudado fora" na fila: o volume mudando rápido (a roda do teclado, um app subindo aos poucos) manda
+/// dezenas de avisos por segundo, e cada um relia a saída de som na thread da interface; o aviso de volume engasgava.
+/// Agora fica um só na fila, que lê o valor mais novo
+static VOL_FORA_NA_FILA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn posta_vol_fora(w: usize) {
     let h = VOL_AVISO.load(std::sync::atomic::Ordering::Relaxed);
-    if h != 0 {
-        unsafe {
-            let _ = PostMessageW(HWND(h as *mut _), WM_VOL_FORA, WPARAM(w), LPARAM(0));
-        }
+    if h == 0 || (w == 0 && VOL_FORA_NA_FILA.swap(true, std::sync::atomic::Ordering::AcqRel)) {
+        return;
+    }
+    let postou = unsafe { PostMessageW(HWND(h as *mut _), WM_VOL_FORA, WPARAM(w), LPARAM(0)) }.is_ok();
+    if w == 0 && !postou {
+        VOL_FORA_NA_FILA.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 // No Windows 11 o aviso XAML pode aparecer em EVENT_OBJECT_SHOW sem
@@ -335,10 +341,52 @@ fn dono_osd(exe: &str) -> bool {
 fn posicao_osd(r: RECT, m: RECT, dpi: u32) -> bool {
     let k = dpi.max(96) as i32;
     let (w, h) = (r.right - r.left, r.bottom - r.top);
+    // Windows 10: o aviso (NativeHWNDHost do explorer) fica no canto de cima à esquerda, em pé (só a barra) ou
+    // mais largo (com os controles da mídia)
+    if aviso_win10(r, m, k) {
+        return true;
+    }
     w >= 150 * k / 96 && w <= 360 * k / 96 && h >= 30 * k / 96 && h <= 100 * k / 96
         && w >= h * 2
         && ((r.left + r.right) / 2 - (m.left + m.right) / 2).abs() < 48 * k / 96
         && r.top > m.top + (m.bottom - m.top) * 2 / 3 && r.bottom <= m.bottom + 8 * k / 96
+}
+
+fn aviso_win10(r: RECT, m: RECT, k: i32) -> bool {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    !comum::squircle::win11()
+        && r.left - m.left <= 120 * k / 96
+        && r.top - m.top <= 140 * k / 96
+        && (40 * k / 96..=420 * k / 96).contains(&w)
+        && (80 * k / 96..=260 * k / 96).contains(&h)
+}
+
+/// Windows 10: minimiza o aviso de volume/brilho do explorer já na partida, se ele já existe (os nossos avisos o
+/// substituem); assim nem a primeira tecla de brilho o mostra. Minimizado, o Windows não o mostra mais
+pub(crate) fn minimiza_osd_win10() {
+    if comum::squircle::win11() || shell::setting("aviso_volume_fora", "1") == "0" {
+        return;
+    }
+    unsafe {
+        let mut anterior = HWND::default();
+        for _ in 0..32 {
+            let Ok(h) = FindWindowExW(None, anterior, w!("NativeHWNDHost"), PCWSTR::null()) else { break };
+            if h.0.is_null() || h == anterior {
+                break;
+            }
+            anterior = h;
+            let mut r = RECT::default();
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            if GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(mon, &mut mi).as_bool() && aviso_win10(r, mi.rcMonitor, GetDpiForWindow(h).max(96) as i32)
+                && FindWindowExW(h, None, w!("DirectUIHWND"), PCWSTR::null()).is_ok_and(|f| !f.0.is_null())
+                && dono_osd(&apps::exe_of_window(h)) && !IsIconic(h).as_bool()
+            {
+                let _ = ShowWindowAsync(h, SW_MINIMIZE);
+                log!("som: aviso do Windows 10 minimizado na partida");
+            }
+        }
+    }
 }
 
 // No limite o WMI não sinaliza outra mudança. Sem esse sinal aceitamos apenas o
@@ -400,6 +448,13 @@ unsafe fn ocultar_osd(h: HWND, limite: bool) -> bool {
     }
     if !classe_osd(&classe) || !dono_osd(&apps::exe_of_window(h)) {
         return false;
+    }
+    // Windows 10: o aviso do canto de cima minimizado não volta mais (é o que fazem os utilitários que o escondem); só
+    // escondido, ele aparecia por um instante a cada tecla de brilho antes de sumir
+    if classe == "NativeHWNDHost" && aviso_win10(r, mi.rcMonitor, GetDpiForWindow(h).max(96) as i32) {
+        let _ = ShowWindowAsync(h, SW_MINIMIZE);
+        log!("som: aviso do Windows 10 minimizado");
+        return true;
     }
     if ShowWindowAsync(h, SW_HIDE).as_bool() {
         log!("som: aviso do Windows escondido ({} {}x{})", classe, r.right - r.left, r.bottom - r.top);
@@ -636,8 +691,8 @@ fn set_volume(v: f32) {
     }
     st.vol = v;
     st.mute = v <= 0.001;
+    // O ícone do volume já se atualiza sem reler o status da barra.
     menubar::volume_agora(st.vol, st.mute);
-    menubar::sound_changed(false);
 }
 fn set_mute(m: bool) {
     if let Some(e) = endpoint() {
@@ -739,6 +794,12 @@ fn level_symbol(v: f32, mute: bool) -> &'static str {
 unsafe extern "system" fn back_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     if m == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);
+    }
+    if m == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    if m == WM_MOUSEWHEEL && menubar::try_wheel_at(w_, l) {
+        return LRESULT(0);
     }
     DefWindowProcW(h, m, w_, l)
 }
@@ -843,7 +904,7 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, r: R
     br.SetColor(&c);
     dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
-fn tfs() -> &'static [IDWriteTextFormat; 5] {
+fn tfs() -> &'static [IDWriteTextFormat; 4] {
     s().tf.get_or_insert_with(|| {
         let mk = |size: f32, wt: DWRITE_FONT_WEIGHT| {
             let tf = ui::fmt(size, wt);
@@ -853,7 +914,7 @@ fn tfs() -> &'static [IDWriteTextFormat; 5] {
             }
             tf
         };
-        [mk(13.0, DWRITE_FONT_WEIGHT_BOLD), mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(13.0, DWRITE_FONT_WEIGHT_NORMAL), mk(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)]
+        [mk(13.0, DWRITE_FONT_WEIGHT_BOLD), mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(13.0, DWRITE_FONT_WEIGHT_NORMAL), mk(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)]
     })
 }
 pub(crate) fn layer(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>) {
@@ -871,7 +932,7 @@ const KNOB_H: f32 = 16.0; // Tahoe: pílula branca em repouso
 const LENS_K: f32 = 1.6; // Tahoe: a lente cresce ~60% enquanto arrasta
 const ROWS_Y_TAHOE: f32 = 84.0;
 // Sequoia: medidas da captura do menu Som do macOS Sequoia (círculo de 26 pt = 3,33 px/pt na captura): 300 de largura,
-// trilho de 21 de altura a 14 das bordas com o topo a 38, separador a 70, "Saída" com o centro a 86,5, a primeira linha
+// trilho de 21 de altura a 14 das bordas com o topo a 38, separador a 70, "Saída" (12 semibold) com o centro a 86,5, a primeira linha
 // com o centro 44 abaixo do separador e o separador seguinte 21,6 abaixo do centro da última linha
 fn seq_lay() -> bool {
     !liquid::on()
@@ -962,9 +1023,13 @@ fn sep_y3() -> f32 {
 fn menu_h() -> f32 {
     sep_y3() + 33.0
 }
+/// o raio dos menus da barra (Som, Foco, Wi-Fi, Tempo, Bateria); no Sequoia, 7 como no macOS 15 (medido nos menus do Som e
+/// do Foco, que têm o mesmo canto)
 pub(crate) fn menu_r() -> f32 {
     if liquid::on() {
         14.0
+    } else if !liquid::leopard() && !liquid::system1() && comum::tema::sequoia() {
+        7.0
     } else {
         10.0
     }
@@ -1082,9 +1147,11 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
     }
     st.hits.clear();
     let tx = 14.0;
-    let ty = if seq_lay() { 9.0 } else { 8.0 };
+    let ty = if seq_lay() { 9.7 } else { 8.0 };
     text(dc, &br, &tr("Som"), rf(tx, ty, mw_ - 14.0, ty + 24.0), &tf[0], p.text);
-    let hf = if seq_lay() { &tf[4] } else { &tf[1] };
+    let hf = &tf[1];
+    // Sequoia: os títulos das seções e as linhas com as cores dos menus do Wi-Fi e do Foco
+    let (cor_tit, cor_sep) = if seq_lay() { (col(p.text.r, p.text.g, p.text.b, p.text.a * 0.70), if dark { col(1.0, 1.0, 1.0, 0.19) } else { col(0.0, 0.0, 0.0, 0.125) }) } else { (p.text2, p.sep) };
     slider(dc, &br, &p, if st.mute { 0.0 } else { st.vol });
     let px = 1.0 / sc_menu();
     // Sequoia: os separadores vão de uma margem do texto à outra (14), como o controle, e ficam inteiros num pixel; o
@@ -1094,12 +1161,12 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
     let k = sc_menu();
     let sep = |y: f32, sx: f32| {
         let y = if seq_lay() { (y * k).round() / k } else { y };
-        br.SetColor(&p.sep);
+        br.SetColor(&cor_sep);
         dc.FillRectangle(&rf(sx, y, mw_ - sx, y + px), &br);
     };
     sep(sep1(), sx);
     let hc = sep1() + hdr_dy();
-    text(dc, &br, &tr("Saída"), rf(tx, hc - 10.0, mw_ - 14.0, hc + 10.0), hf, p.text2);
+    text(dc, &br, &tr("Saída"), rf(tx, hc - 10.0, mw_ - 14.0, hc + 10.0), hf, cor_tit);
     for (i, o) in st.outs.iter().enumerate() {
         let y = ROWS_Y() + ROW_H * i as f32;
         let cy = y + ROW_H / 2.0;
@@ -1121,7 +1188,7 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
         // Entrada (com Alt): o separador, o título e uma linha por microfone, como a "Saída"
         let y0 = ins_y();
         sep(y0, sx);
-        text(dc, &br, &tr("Entrada"), rf(tx, y0 + hdr_dy() - 10.0, mw_ - 14.0, y0 + hdr_dy() + 10.0), hf, p.text2);
+        text(dc, &br, &tr("Entrada"), rf(tx, y0 + hdr_dy() - 10.0, mw_ - 14.0, y0 + hdr_dy() + 10.0), hf, cor_tit);
         for (i, o) in st.ins.iter().enumerate() {
             let y = y0 + rows_dy() + ROW_H * i as f32;
             let cy = y + ROW_H / 2.0;
@@ -1146,7 +1213,7 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
         // Apps: um controle de volume para cada app que está tocando som
         // Sequoia: o título e as linhas com o mesmo espaço depois do separador que "Saída" e "Entrada"
         let hc = s2 + if seq_lay() { hdr_dy() } else { 13.0 };
-        text(dc, &br, &tr("Apps"), rf(tx, hc - 10.0, mw_ - 14.0, hc + 10.0), hf, p.text2);
+        text(dc, &br, &tr("Apps"), rf(tx, hc - 10.0, mw_ - 14.0, hc + 10.0), hf, cor_tit);
         for (i, a) in st.apps.iter().enumerate() {
             let y = s2 + apps_dy() + APP_H * i as f32;
             let cy = y + APP_H / 2.0;
@@ -1187,7 +1254,7 @@ fn paint_menu() {
     // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
     // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
     // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
-    let mo = anim::panel_in(anim::now() - st.open_at);
+    let mo = anim::painel_barra(anim::now() - st.open_at);
     let Some(dc) = ui::gpu_begin(&mut st.m.s, wpx, hpx, k) else { return };
     unsafe { paint_menu_on(&dc, mo.fade) };
     ui::gpu_end(&mut st.m.s);
@@ -1246,6 +1313,33 @@ fn close_menu() {
     backdrop::fade(st.m.back, 0.0, 1.0, 0.0, 0.0);
     menubar::sound_changed(false); // o destaque do ícone sai
 }
+/// Issue #1417: a roda do mouse em qualquer lugar mexia no volume até clicar na mesa. A janela do menu de som fica
+/// escondida, mas continua com o foco do teclado depois de fechar (fechar pelo ícone da barra, que não ativa nada), e a
+/// roda vai para a janela com o foco. Agora a roda só mexe no volume com o painel aberto e o ponteiro em cima dele.
+pub(crate) fn roda_no_painel(aberto: bool, janela: RECT, p: POINT) -> bool {
+    aberto && p.x >= janela.left && p.x < janela.right && p.y >= janela.top && p.y < janela.bottom
+}
+pub(crate) unsafe fn roda_e_do_painel(h: HWND, aberto: bool, l: LPARAM) -> bool {
+    let mut r = RECT::default();
+    aberto && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && roda_no_painel(aberto, r, POINT { x: get_x_lparam(l), y: get_y_lparam(l) })
+}
+/// a roda que não é do painel vai para a janela de outro programa embaixo do ponteiro (senão ela sumiria aqui)
+pub(crate) unsafe fn roda_adiante(h: HWND, w_: WPARAM, l: LPARAM) -> LRESULT {
+    let alvo = WindowFromPoint(POINT { x: get_x_lparam(l), y: get_y_lparam(l) });
+    if !alvo.0.is_null() && GetWindowThreadProcessId(alvo, None) != GetWindowThreadProcessId(h, None) {
+        let _ = PostMessageW(alvo, WM_MOUSEWHEEL, w_, l);
+        return LRESULT(0);
+    }
+    DefWindowProcW(h, WM_MOUSEWHEEL, w_, l)
+}
+#[test]
+fn roda_so_no_painel_aberto() {
+    let r = RECT { left: 100, top: 30, right: 400, bottom: 330 };
+    assert!(roda_no_painel(true, r, POINT { x: 150, y: 40 }));
+    assert!(!roda_no_painel(false, r, POINT { x: 150, y: 40 })); // fechado (a janela escondida com o foco)
+    assert!(!roda_no_painel(true, r, POINT { x: 900, y: 500 })); // aberto, ponteiro em outro app
+    assert!(!roda_no_painel(true, r, POINT { x: 400, y: 40 }));
+}
 fn drag_to(x: f32) {
     let st = s();
     let v = value_at(x);
@@ -1257,7 +1351,7 @@ fn drag_to(x: f32) {
     }
     st.last_kx = kx;
     set_volume(v);
-    paint_menu();
+    // Como na Central, desenha o valor mais recente no quadro da tela, não a cada WM_MOUSEMOVE.
     animate();
 }
 fn hit_at(x: f32, y: f32) -> Option<HitId> {
@@ -1294,7 +1388,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             ui::frame_ack(h, WM_SOM_FRAME);
             let moving = step_knob();
             paint_menu();
-            if !moving && anim::panel_in(anim::now() - st.open_at).done {
+            if !moving && anim::painel_barra(anim::now() - st.open_at).done {
                 ui::frame_clock(h, WM_SOM_FRAME, false);
             }
             LRESULT(0)
@@ -1422,6 +1516,9 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
+            if !roda_e_do_painel(h, st.open, l) {
+                return roda_adiante(h, w_, l);
+            }
             let d = ((w_.0 >> 16) as u16 as i16) as f32;
             set_volume(if st.mute { 0.0 } else { st.vol } + d / 120.0 / 32.0);
             paint_menu();
@@ -1787,6 +1884,14 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEWHEEL => {
+            if menubar::try_wheel_at(w_, l) {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(h, m, w_, l)
+            }
+        }
         WM_OSD_WINDOWS => {
             conferir_osd(h, true, HWND(l.0 as *mut _));
             LRESULT(0)
@@ -1824,6 +1929,9 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_VOL_FORA => {
             // issue #172: volume mudado fora do Shell (fone, teclado externo)
+            if w_.0 == 0 {
+                VOL_FORA_NA_FILA.store(false, std::sync::atomic::Ordering::Release);
+            }
             if w_.0 == 1 {
                 registra_volume();
                 read(false);
@@ -1895,6 +2003,7 @@ pub fn create(hi: HINSTANCE) -> bool {
     if !shell::foto() {
         // issue #172: o aviso também para o volume mudado por fora; a troca da saída padrão passa o aviso para a nova
         VOL_AVISO.store(st.h.wnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        minimiza_osd_win10();
         read(false);
         let obj: IUnknown = VolCb.into();
         if let (Ok(cb), Ok(nc)) = (obj.cast::<Endpoints::IAudioEndpointVolumeCallback>(), obj.cast::<IMMNotificationClient>()) {
