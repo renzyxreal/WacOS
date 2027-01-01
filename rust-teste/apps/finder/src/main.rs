@@ -889,6 +889,21 @@ fn update_band(view_pt: Ponto) {
     }
     invalidate();
 }
+/// Distância percorrida em cada tick de 16 ms. A faixa ampla e a aceleração quadrática
+/// permitem iniciar a rolagem junto à borda e ganhar velocidade ao empurrar o cursor.
+fn band_autoscroll_delta(y: f32, top: f32, bottom: f32) -> f32 {
+    const EDGE: f32 = 48.0;
+    const MAX_PER_TICK: f32 = 14.0;
+    if y < top + EDGE {
+        let t = ((top + EDGE - y) / EDGE).clamp(0.0, 1.0);
+        -MAX_PER_TICK * t * t
+    } else if y > bottom - EDGE {
+        let t = ((y - (bottom - EDGE)) / EDGE).clamp(0.0, 1.0);
+        MAX_PER_TICK * t * t
+    } else {
+        0.0
+    }
+}
 /// rolagem animada (roda com "dentes"): anda a cada quadro, pelo tempo real
 fn step_scroll() -> bool {
     if !s().scroll_anim {
@@ -1494,6 +1509,8 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(h, &mut ps);
             let mut more = step_scroll();
+            // as molas de rolagem (barra lateral, lista, galeria, Quick Look) no ritmo da tela, não do timer
+            more |= comum::liquido::rolagem_no_quadro();
             s().thumb_fading = false;
             paint();
             more |= s().thumb_fading;
@@ -1726,7 +1743,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         }
         quicklook::WM_APP_QLTEXT => {
             // texto do Quick Look lido pela thread (load_ql_text, issue #117)
-            quicklook::ql_text_chegou(l);
+            quicklook::ql_text_chegou(w, l);
             return LRESULT(0);
         }
         WM_APP_THUMB => {
@@ -1804,10 +1821,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             return LRESULT(0);
         }
         WM_RELEASE_RESERVE => {
-            if release_spare(em_reserva(), IsWindowVisible(h).as_bool()) {
-                RESERVA.store(false, Ordering::Relaxed);
-                PostQuitMessage(0);
-            }
+            retire_spare(h);
             return LRESULT(0);
         }
         WM_APP_LIST => {
@@ -1861,6 +1875,8 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             return LRESULT(0);
         }
         WM_DESTROY => {
+            RESERVA.store(false, Ordering::Relaxed);
+            thumbs::stop();
             busca::bump_search_gen();
             listing::cancel();
             listing::cancel_tag_view();
@@ -2018,8 +2034,8 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
     } else if s().drag == Drag::Band {
         update_band(p);
         let c = content_rect();
-        if p.y < c.top + 12.0 || p.y > c.bottom - 12.0 {
-            set_timer(T_AUTOSCROLL, 30);
+        if p.y < c.top + 48.0 || p.y > c.bottom - 48.0 {
+            set_timer(T_AUTOSCROLL, 16);
         } else {
             kill_timer(T_AUTOSCROLL);
         }
@@ -2077,6 +2093,7 @@ fn clique_outra_coluna(p: Ponto, so_item: bool) -> bool {
     false
 }
 unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
+    comum::dica::quer(h, ""); // o clique esconde a dica, como no Mac: ela ficava por cima do que abria (issue #1103)
     let p = to_dip(l);
     if power::overlay_click(p) || painel::go_click(p) || quicklook::ql_click(p) || cover::cover_flow_click(p) || opcoes::view_opts_click(p) || escolher::picker_click(p) {
         return;
@@ -2276,6 +2293,11 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
 }
 unsafe fn on_lbutton_up(h: HWND, w: WPARAM, l: LPARAM) {
     let p = to_dip(l);
+    // confirma a seleção com a posição final do cursor: o último WM_MOUSEMOVE pode ter ficado
+    // preso no timer de autoscroll, então o retângulo é recalculado antes de fechar o arraste
+    if s().drag == Drag::Band {
+        update_band(p);
+    }
     if s().press_light >= 0 {
         let k = s().press_light;
         s().press_light = -1;
@@ -2513,12 +2535,15 @@ unsafe fn on_timer(h: HWND, id: usize) {
             invalidate();
         }
         T_AUTOSCROLL => {
+            if s().drag != Drag::Band {
+                let _ = KillTimer(h, T_AUTOSCROLL);
+                return;
+            }
             let p = cursor_dip();
             let cr = content_rect();
-            if p.y < cr.top + 12.0 {
-                scroll_by(-14.0, false);
-            } else if p.y > cr.bottom - 12.0 {
-                scroll_by(14.0, false);
+            let delta = band_autoscroll_delta(p.y, cr.top, cr.bottom);
+            if delta != 0.0 {
+                scroll_by(delta, false);
             }
             update_band(p);
         }
@@ -2649,6 +2674,15 @@ struct Launch {
 const RESERVA_TITLE: &str = "\u{200B}ArquivosReserva";
 const COPY_LAUNCH: usize = 0x4152_5156; // 'ARQV'
 static RESERVA: AtomicBool = AtomicBool::new(false);
+// Do not save an unused reserve's layout via WM_CLOSE. Destroy its window
+// on the owning thread so WM_DESTROY revokes drag/drop before OLE shuts down.
+unsafe fn retire_spare(h: HWND) {
+    if release_spare(em_reserva(), IsWindowVisible(h).as_bool()) {
+        RESERVA.store(false, Ordering::Relaxed);
+        let _ = DestroyWindow(h);
+    }
+}
+
 fn release_spare(reserve: bool, visible: bool) -> bool {
     reserve && !visible
 }
@@ -2659,6 +2693,48 @@ fn release_never_closes_a_claimed_or_visible_finder() {
     assert!(!release_spare(true, true));
     assert!(!release_spare(false, false));
     assert!(!release_spare(false, true));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a Windows desktop"]
+fn reserve_shutdown_destroys_only_an_unclaimed_window() {
+    let _guard = estado::TEST_UI.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(app2d::init());
+    let (fonts, ui, icons, body) = create_formats();
+    estado::init(fonts, ui, icons, body);
+    unsafe {
+        let hi: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            hInstance: hi,
+            lpfnWndProc: Some(wnd_proc),
+            lpszClassName: w!("FinderTestSpareExit"),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassExW(&wc), 0);
+        let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, w!(""), WS_OVERLAPPEDWINDOW, 0, 0, 960, 640, None, None, hi, None).unwrap();
+        s().hwnd = h;
+        app2d::s().wnd = h;
+        let workers = thumbs::start(h, WM_APP_THUMB);
+        RESERVA.store(false, Ordering::Relaxed);
+        SendMessageW(h, WM_RELEASE_RESERVE, WPARAM(0), LPARAM(0));
+        assert!(IsWindow(h).as_bool(), "stale release closed a claimed window");
+        RESERVA.store(true, Ordering::Relaxed);
+        SendMessageW(h, WM_RELEASE_RESERVE, WPARAM(0), LPARAM(0));
+        let destroyed = !IsWindow(h).as_bool();
+        let stopped = workers.wait(2000);
+        if !destroyed {
+            DestroyWindow(h).unwrap();
+        }
+        let mut msg = MSG::default();
+        assert!(PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
+        s().hwnd = HWND::default();
+        app2d::s().wnd = HWND::default();
+        assert!(destroyed, "reserve skipped WM_DESTROY before quitting");
+        assert!(stopped, "thumbnail workers still waiting after WM_DESTROY");
+        assert!(!em_reserva());
+    }
 }
 
 pub fn em_reserva() -> bool {
@@ -2701,7 +2777,7 @@ unsafe fn on_launch_request(cd: &COPYDATASTRUCT) -> LRESULT {
         comum::idioma::reload();
         if comum::idioma::current() != antes {
             eprintln!("reserva: o idioma mudou desde que ela abriu; saindo para o Shell preparar outra");
-            PostQuitMessage(0);
+            retire_spare(s().hwnd);
             return LRESULT(0);
         }
     }
@@ -3585,7 +3661,7 @@ fn main() {
         apply_window_theme();
         SetTimer(h, T_TAHOE, 1500, None);
         let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        thumbs::start(h, WM_APP_THUMB);
+        let workers = thumbs::start(h, WM_APP_THUMB);
         media::init(h, WM_APP_MEDIA);
         lateral::build_sidebar();
         let drop = drop::DropTarget::new(h);
@@ -3611,13 +3687,21 @@ fn main() {
             SetTimer(h, T_WARMUP, 300, None); // menus pré-carregados logo depois de abrir (em outra thread)
         }
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if archive_browser::translate_message(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // Shell can also post WM_QUIT directly to the unused reserve.
+        if em_reserva() {
+            retire_spare(h);
+        }
+        workers.shutdown();
+        pasta::release_images();
+        s().pack_bmps.clear();
+        std::mem::drop(GFX.get().take());
         drop_ole(drop);
         comum::modernos::encerrar();
         if ole_iniciado {
@@ -3648,4 +3732,24 @@ fn dica_ferramenta(k: i32) -> String {
         _ => return String::new(),
     };
     comum::tr(t)
+}
+
+#[cfg(test)]
+mod band_autoscroll_tests {
+    use super::band_autoscroll_delta;
+
+    #[test]
+    fn autoscroll_accelerates_toward_both_edges_and_stops_in_the_middle() {
+        assert_eq!(band_autoscroll_delta(300.0, 100.0, 500.0), 0.0);
+        assert_eq!(band_autoscroll_delta(152.0, 100.0, 500.0), 0.0);
+        assert_eq!(band_autoscroll_delta(100.0, 100.0, 500.0), -14.0);
+        assert_eq!(band_autoscroll_delta(500.0, 100.0, 500.0), 14.0);
+        let slow_up = band_autoscroll_delta(128.0, 100.0, 500.0);
+        let fast_up = band_autoscroll_delta(112.0, 100.0, 500.0);
+        let slow_down = band_autoscroll_delta(472.0, 100.0, 500.0);
+        let fast_down = band_autoscroll_delta(488.0, 100.0, 500.0);
+        assert!(slow_up < 0.0 && fast_up < slow_up);
+        assert!(slow_down > 0.0 && fast_down > slow_down);
+        assert_eq!(fast_up.abs(), fast_down.abs());
+    }
 }

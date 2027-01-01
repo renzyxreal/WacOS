@@ -1,16 +1,16 @@
 {
-  "tag_name": "build-72",
-  "name": "build-72",
-  "published_at": "2026-12-20T05:23:49Z",
+  "tag_name": "build-74",
+  "name": "build-74",
+  "published_at": "2026-12-27T01:59:29Z",
   "html_url": "https://gitlab.com/renzyx/WacOS/-/tree/downloads",
-  "commit": "9bdcd1705b52df9088c9f08cc88317fa5211be2c",
-  "body": "- 114 community pull requests from 16 contributors, more than 70 bug fixes.\n- Liquid spring animations, with speed and scope options.\n- New System 1 theme, dynamic wallpapers and Photo Booth.\n- Mac alerts for every Windows box; Screen Mirroring; SF Symbols in every app.\n- Animations follow your screen's refresh rate; Dock flicker fixed.\n- Alt+Tab opens instantly; no freezes when the disk is busy.\n- Maximized windows fill the screen again; maximize animated in every app.\n- Safari comes in a later build.",
+  "commit": "dbe4bf2089af90a6e262ee8c44163d9e9a879add",
+  "body": "- 53 community bug-fix pull requests from 14 contributors; a stability build.\n- Borderless fullscreen games no longer sit under the menu bar.\n- Finder stays usable while copying; no startup freeze with Wallpaper Engine.\n- Rebooting no longer brings back an old WacOS version.\n- Mouse wheel no longer changes the volume everywhere.\n- Tray-only apps no longer open a second copy from the Dock.\n- Dock glass opacity works; lighter Launchpad.\n- Safari comes in a later build.",
   "assets": [
     {
-      "name": "WacOS-build-72.zip",
-      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-72.zip",
-      "digest": "sha256:3fef4d5538a50e6f7b7d46170506a14821a928cece3e89d47a845ae6d423cafb",
-      "size": 224795205
+      "name": "WacOS-build-74.zip",
+      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-74.zip",
+      "digest": "sha256:4cfba02f8bd5963f474c80afcb88d0c619b8d44b48182f59c9cfd31900d0e032",
+      "size": 227389752
     }
   ]
 }

@@ -55,6 +55,7 @@ const T_BLINK: usize = 1;
 const T_SAVE: usize = 2;
 const T_FRONT: usize = 3;
 const T_IA: usize = 4;
+const T_RELER: usize = 5;
 const WM_APP_IA: u32 = WM_APP + 8;
 const WM_APP_TRAZER: u32 = WM_APP + 7;
 const CARD_W: f32 = 168.0;
@@ -1984,9 +1985,36 @@ fn reveal_sel() {
 fn alive(n: *mut Note) -> bool {
     store().notes.iter().any(|x| &**x as *const Note == n)
 }
+fn reler_aberta() -> bool {
+    let mudou = note(editor::current()).is_some_and(recarrega);
+    if mudou {
+        editor::recarregada();
+    }
+    mudou
+}
+/// o que as outras janelas do Notas gravaram, também na nota aberta
+fn reler() {
+    let aberta = reler_aberta();
+    if !a().quick && (sync(editor::current()) || aberta) {
+        build_rows();
+        if !a().sel.is_null() && !a().visible.contains(&a().sel) && !alive(a().sel) {
+            a().sel = std::ptr::null_mut();
+            editor::set_note(std::ptr::null_mut());
+        }
+        editor::invalidate();
+        refresh();
+    }
+    if aberta {
+        invalidate();
+    }
+}
 /// notas vazias somem quando você sai delas (como no Mac)
 fn drop_if_empty(n: *mut Note) {
-    if n.is_null() || n == a().sel || !alive(n) || !note(n).unwrap().empty() {
+    if n.is_null() || n == a().sel || !alive(n) {
+        return;
+    }
+    recarrega(note(n).unwrap()); // vazia aqui, mas talvez escrita na outra janela
+    if !note(n).unwrap().empty() {
         return;
     }
     if editor::current() == n {
@@ -2179,7 +2207,7 @@ fn delete_folder_cmd(id: &str) {
     let id = id.to_string();
     a().sheet = Sheet {
         on: true,
-        title: format!("{}{}”?", tr("Apagar a pasta “"), f.name),
+        title: format!("{}{}{}?", tr("Apagar a pasta “"), f.name, tr("”")),
         msg: tr("As notas desta pasta vão para Apagadas Recentemente."),
         ok: tr("Apagar"),
         act: Some(Rc::new(move || {
@@ -2851,14 +2879,10 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if !a().active {
                     a().fmt_open = false;
                     save_all_dirty();
-                } else if !a().quick && sync(editor::current()) {
-                    build_rows();
-                    if !a().sel.is_null() && !a().visible.contains(&a().sel) && !alive(a().sel) {
-                        a().sel = std::ptr::null_mut();
-                        editor::set_note(std::ptr::null_mut());
-                    }
-                    editor::invalidate();
-                    refresh();
+                } else {
+                    reler();
+                    // a janela que acabou de sair da frente grava ao mesmo tempo: confere de novo logo depois
+                    SetTimer(h, T_RELER, 400, None);
                 }
                 invalidate();
             }
@@ -2879,6 +2903,10 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
                 T_IA => invalidate(),
+                T_RELER => {
+                    let _ = KillTimer(h, T_RELER);
+                    reler();
+                }
                 T_BLINK => {
                     if editor::focused() {
                         editor::toggle_blink();
@@ -3366,10 +3394,21 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     _ => {}
                 }
             }
+            // sair da conta ou desligar: grava o que o temporizador ainda não gravou
+            WM_QUERYENDSESSION => {
+                if a().focus == Focus::Rename {
+                    commit_rename();
+                }
+                reler_aberta();
+                save_all_dirty();
+                save_state();
+                return LRESULT(1);
+            }
             WM_CLOSE => {
                 if a().focus == Focus::Rename {
                     commit_rename();
                 }
+                reler_aberta();
                 if let Some(n) = note(a().sel) {
                     if n.empty() {
                         let p = a().sel;
@@ -3379,6 +3418,12 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
                 save_all_dirty();
+                // a 1ª tentativa avisa e deixa a janela aberta; a 2ª fecha mesmo assim (um disco que nunca volta não prende o app)
+                static AVISOU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if store().notes.iter().any(|n| n.dirty) && !AVISOU.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    app2d::message_box(&tr("Não foi possível salvar o documento."), &tr("Notas"), MB_OK | MB_ICONERROR);
+                    return LRESULT(0);
+                }
                 save_state();
                 let _ = DestroyWindow(h);
             }

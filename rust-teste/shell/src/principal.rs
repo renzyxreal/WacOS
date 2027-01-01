@@ -101,6 +101,9 @@ static SWAP_LEFT_MODS: AtomicBool = AtomicBool::new(false);
 static MAC_SPACE_KEYS: AtomicBool = AtomicBool::new(false);
 static STOP_OTHER_MAPS: AtomicBool = AtomicBool::new(false);
 static REMAP_BLOCKED: AtomicBool = AtomicBool::new(false);
+static KBM_PAUSED_BY_US: AtomicBool = AtomicBool::new(false);
+static KBM_EXE_PATH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+const KBM_TERMINATE_EVENT: PCWSTR = w!("Local\\TerminateKBMSharedEvent-a787c967-55b6-47de-94d9-56f39fed839e");
 static SWAPPED_ALT: AtomicBool = AtomicBool::new(false);
 static SWAPPED_CTRL: AtomicBool = AtomicBool::new(false);
 static REMAP_SPACE_HELD: AtomicBool = AtomicBool::new(false);
@@ -116,15 +119,113 @@ static SIRI_PRONTA: AtomicBool = AtomicBool::new(false);
 static GANCHO_VISTO: AtomicU32 = AtomicU32::new(0);
 /// a tecla Windows física chega como F13 (Scancode Map ligado em Ajustes > Teclado)
 static TECLA_F13: AtomicBool = AtomicBool::new(false);
+fn process_image_path(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if ok && len > 0 {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        }
+    }
+}
+fn restore_powertoys_kbm() {
+    if !KBM_PAUSED_BY_US.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{OpenEventW, ResetEvent, EVENT_MODIFY_STATE};
+    unsafe {
+        let mut minha = 0u32;
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut minha).is_err() {
+            return;
+        }
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+        let mut kbm_running = false;
+        let mut powertoys_pid = 0u32;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                let n = String::from_utf16_lossy(&e.szExeFile[..e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0)]).to_lowercase();
+                if n == "powertoys.keyboardmanagerengine.exe" || n == "powertoys.exe" {
+                    let mut outra = 0u32;
+                    if ProcessIdToSessionId(e.th32ProcessID, &mut outra).is_ok() && outra == minha {
+                        if n == "powertoys.keyboardmanagerengine.exe" {
+                            kbm_running = true;
+                        } else if powertoys_pid == 0 {
+                            powertoys_pid = e.th32ProcessID;
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        if kbm_running || powertoys_pid == 0 {
+            return;
+        }
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, KBM_TERMINATE_EVENT) {
+            let _ = ResetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+        let pt_dir = process_image_path(powertoys_pid).and_then(|p| Path::new(&p).parent().map(Path::to_path_buf));
+        let saved = KBM_EXE_PATH.lock().ok().and_then(|g| g.clone());
+        let mut exe: Option<PathBuf> = saved.map(PathBuf::from).filter(|p| p.exists());
+        if exe.is_none() {
+            if let Some(ref dir) = pt_dir {
+                for rel in [
+                    "KeyboardManagerEngine\\PowerToys.KeyboardManagerEngine.exe",
+                    "modules\\KeyboardManager\\KeyboardManagerEngine\\PowerToys.KeyboardManagerEngine.exe",
+                ] {
+                    let cand = dir.join(rel);
+                    if cand.exists() {
+                        exe = Some(cand);
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(exe) = exe else {
+            return;
+        };
+        let work_dir = pt_dir
+            .or_else(|| exe.parent().and_then(|p| p.parent()).map(Path::to_path_buf))
+            .or_else(|| exe.parent().map(Path::to_path_buf));
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg(powertoys_pid.to_string()).creation_flags(0x0800_0000);
+        if let Some(dir) = work_dir {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(_) => log!("PowerToys Keyboard Manager restaurado (PowerToys PID {})", powertoys_pid),
+            Err(err) => log!("falha ao restaurar PowerToys Keyboard Manager: {}", err),
+        }
+    }
+}
 fn update_keyboard_remap() {
     crate::teclas::recarregar(); // issue #568: os atalhos escolhidos em Ajustes > Teclado
     TECLA_F13.store(shell::setting("tecla_win_f13", "0") == "1", Ordering::Relaxed);
-    SWAP_LEFT_MODS.store(shell::setting("trocar_alt_ctrl_esquerdos", "0") == "1", Ordering::Relaxed);
-    MAC_SPACE_KEYS.store(shell::setting("atalhos_espaco_mac", "0") == "1", Ordering::Relaxed);
+    let swap = shell::setting("trocar_alt_ctrl_esquerdos", "0") == "1";
+    let space = shell::setting("atalhos_espaco_mac", "0") == "1";
+    SWAP_LEFT_MODS.store(swap, Ordering::Relaxed);
+    MAC_SPACE_KEYS.store(space, Ordering::Relaxed);
     let stop = shell::setting("parar_mapeamentos_externos", "0") == "1";
     STOP_OTHER_MAPS.store(stop, Ordering::Relaxed);
-    if !stop {
+    if !stop || (!swap && !space) {
         REMAP_BLOCKED.store(false, Ordering::Relaxed);
+        restore_powertoys_kbm();
         return;
     }
     use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -150,10 +251,17 @@ fn update_keyboard_remap() {
                     if ProcessIdToSessionId(e.th32ProcessID, &mut outra).is_ok() && outra == minha {
                         bloqueado = true;
                         if kbm {
+                            if let Some(path) = process_image_path(e.th32ProcessID) {
+                                if let Ok(mut g) = KBM_EXE_PATH.lock() {
+                                    *g = Some(path);
+                                }
+                            }
                             // o evento de saída do próprio módulo: os outros PowerToys continuam
                             use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
-                            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\TerminateKBMSharedEvent-a787c967-55b6-47de-94d9-56f39fed839e")) {
-                                let _ = SetEvent(ev);
+                            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, KBM_TERMINATE_EVENT) {
+                                if SetEvent(ev).is_ok() {
+                                    KBM_PAUSED_BY_US.store(true, Ordering::Relaxed);
+                                }
                                 let _ = CloseHandle(ev);
                             }
                         }
@@ -331,6 +439,10 @@ fn le_atalho_spot() -> i32 {
         "ctrl" => 2,
         _ => 0,
     }
+}
+/// issue #350: o Win+U só é nosso com "Abrir o Ajustes do WacOS no lugar das Configurações do Windows" ligado
+fn win_u_nosso(vk: u32, modificador: bool, ligado: impl Fn() -> bool) -> bool {
+    vk == 'U' as u32 && !modificador && ligado()
 }
 unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     GANCHO_VISTO.store(GetTickCount(), Ordering::Relaxed);
@@ -601,6 +713,15 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         post(WM_APP_SWITCH, if shift { usize::MAX } else { 1 }, 0);
         return LRESULT(1);
     }
+    // Q segurado: a repetição da tecla encerrava um app atrás do outro. Um aperto, um app
+    static Q_PRESA: AtomicBool = AtomicBool::new(false);
+    if vk == 'Q' as u32 {
+        if !down {
+            Q_PRESA.store(false, Ordering::Relaxed);
+        } else if ALT_TAB.load(Ordering::Relaxed) && Q_PRESA.swap(true, Ordering::Relaxed) {
+            return LRESULT(1);
+        }
+    }
     if ALT_TAB.load(Ordering::Relaxed) && down && ['Q' as u32, 'H' as u32, VK_ESCAPE.0 as u32, VK_LEFT.0 as u32, VK_RIGHT.0 as u32, VK_UP.0 as u32, VK_DOWN.0 as u32].contains(&vk) {
         if is(VK_ESCAPE) {
             ALT_TAB.store(false, Ordering::Relaxed);
@@ -630,7 +751,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         return LRESULT(1);
     }
-    if is(VK_ESCAPE) && down && ctrl && shift && !alt && MONITOR_PADRAO.load(Ordering::Relaxed) {
+    if is(VK_ESCAPE) && down && ctrl && shift && !alt && MONITOR_PADRAO.load(Ordering::Relaxed) && !crate::teclas::trocada("monitor") {
         post(WM_APP_MONITOR, 0, 0); // Ctrl+Shift+Esc: o nosso Monitor de Atividade (monitor_padrao=0: o do Windows)
         return LRESULT(1);
     }
@@ -638,7 +759,8 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         post(WM_APP_MONITOR, 1, 0); // Ctrl+Alt+Esc: Forçar Encerrar
         return LRESULT(1);
     }
-    if is(VK_SPACE) && st.win_down && (!st.win_combo || st.win_eaten) && sa == 0 {
+    // issue #1147: com outro atalho escolhido nos Ajustes (teclas::trocada), o padrão da ação passa para o Windows
+    if is(VK_SPACE) && st.win_down && (!st.win_combo || st.win_eaten) && sa == 0 && !crate::teclas::trocada("spotlight") {
         // Win+Espaço: o Spotlight (Cmd+Espaço no Mac)
         if down && !st.space_held {
             post(WM_APP_SPOTLIGHT, 0, 0);
@@ -647,7 +769,10 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         eat(st);
         return LRESULT(1);
     }
-    if is(VK_TAB) && st.win_down && (!st.win_combo || st.win_eaten) {
+    if is(VK_TAB) && st.win_down && down && crate::teclas::trocada("mission") {
+        VISAO_DO_WINDOWS_AT.store(GetTickCount().max(1), Ordering::Relaxed); // iniciar_evento deixa esta Visão de Tarefas aberta
+    }
+    if is(VK_TAB) && st.win_down && (!st.win_combo || st.win_eaten) && !crate::teclas::trocada("mission") {
         // Win+Tab: o Mission Control
         if down && !st.tab_held {
             post(WM_APP_MISSION, 0, 0);
@@ -663,7 +788,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         eat(st);
         return LRESULT(1);
     }
-    if st.win_down && down && !st.win_combo && vk == 'S' as u32 && !shift && !ctrl && !alt && SIRI_PRONTA.load(Ordering::Relaxed) {
+    if st.win_down && down && !st.win_combo && vk == 'S' as u32 && !shift && !ctrl && !alt && SIRI_PRONTA.load(Ordering::Relaxed) && !crate::teclas::trocada("siri") {
         eat(st);
         post(WM_APP_SIRI, 0, 0); // Win+S: a Siri
         return LRESULT(1);
@@ -692,7 +817,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         eat(st);
         return LRESULT(1);
     }
-    if st.win_down && down && !st.win_combo && vk == 'J' as u32 && !shift && !ctrl && !alt && crate::ilha::ia_on() {
+    if st.win_down && down && !st.win_combo && vk == 'J' as u32 && !shift && !ctrl && !alt && crate::ilha::ia_on() && !crate::teclas::trocada("ilha_ia") {
         eat(st);
         crate::ilha::assistente(); // Win+J: a IA da Ilha ouve (pedido de 01/12/2026, "estilo Jarvis"); de novo enquanto ouve, desiste
         return LRESULT(1);
@@ -706,12 +831,21 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         eat(st);
         return LRESULT(1);
     }
-    if st.win_down && down && !st.win_combo && vk == 'I' as u32 {
+    if st.win_down && down && !st.win_combo && vk == 'I' as u32 && !crate::teclas::trocada("ajustes") {
         eat(st);
         post(WM_APP_SETTINGS, 0, 0); // Win+I: o nosso Ajustes do Sistema
         return LRESULT(1);
     }
-    if st.win_down && down && (vk == 'A' as u32 || vk == 'N' as u32) && !shift && !ctrl && !alt {
+    if st.win_down && down && win_u_nosso(vk, shift || ctrl || alt, crate::configuracoes::ligado) {
+        // issue #350: com o Ajustes no lugar do Configurações, o Win+U ainda abria o do Windows, que piscava até ser
+        // trocado. A repetição da tecla segurada também fica aqui
+        if !st.win_combo {
+            post(WM_APP_SETTINGS, 1, 0);
+        }
+        eat(st);
+        return LRESULT(1);
+    }
+    if st.win_down && down && (vk == 'A' as u32 || vk == 'N' as u32) && !shift && !ctrl && !alt && !crate::teclas::trocada(if vk == 'A' as u32 { "central" } else { "notificacoes" }) {
         // issue #173: Win+A abre a nossa Central de Controle e Win+N a Central de Notificações (no lugar das
         // Configurações Rápidas e da central do Windows 11). A repetição da tecla segurada também é engolida: com o
         // "!win_combo" do C++ ela passava para o Windows e abria a central dele junto (teste ao vivo, 27/11/2026)
@@ -746,7 +880,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             return LRESULT(1);
         }
     }
-    if st.win_down && down && vk == 'Q' as u32 && ctrl && !alt {
+    if st.win_down && down && vk == 'Q' as u32 && ctrl && !alt && !crate::teclas::trocada("bloquear") {
         // Ctrl+Win+Q: bloquear (Control+Command+Q do Mac)
         if !st.win_combo {
             eat(st);
@@ -818,7 +952,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         return LRESULT(1);
     }
-    if st.win_down && down && shift && !alt && ['3' as u32, '4' as u32, '5' as u32, 'S' as u32].contains(&vk) && CAPTURA_EXE.load(Ordering::Relaxed) {
+    if st.win_down && down && shift && !alt && ['3' as u32, '4' as u32, '5' as u32, 'S' as u32].contains(&vk) && CAPTURA_EXE.load(Ordering::Relaxed) && !(vk == '5' as u32 && crate::teclas::trocada("captura")) {
         // Win+Shift+3/4/5 e Win+Shift+S: a nossa Captura de Tela; com Ctrl, só área de transferência
         if st.cap_key != vk {
             st.cap_key = vk;
@@ -833,46 +967,75 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         post(WM_APP_WINKEY, 'S' as usize, 0); // Win+Shift+S sem a nossa Captura e sem o Explorador
         return LRESULT(1);
     }
-    // Win+E (Finder) e Win+D (mostrar a mesa) são sempre nossos
-    if st.win_down && down && vk == 'E' as u32 && !shift && !ctrl && !alt {
+    // Win+E (Finder) e Win+D (mostrar a mesa) são nossos (menos com outro atalho escolhido)
+    if st.win_down && down && vk == 'E' as u32 && !shift && !ctrl && !alt && !crate::teclas::trocada("finder") {
         st.finder_held = true;
         eat(st);
         post(WM_APP_WINKEY, vk as usize, 0);
         return LRESULT(1);
     }
-    if st.win_down && down && !st.win_combo && vk == 'D' as u32 && !shift && !ctrl {
+    if st.win_down && down && !st.win_combo && vk == 'D' as u32 && !shift && !ctrl && !crate::teclas::trocada("mesa") {
         eat(st);
         post(WM_APP_WINKEY, vk as usize, 0);
         return LRESULT(1);
     }
-    if st.win_down && down && !st.win_combo && vk == 'X' as u32 && !shift && !ctrl && !alt && crate::winx::ligado() {
-        eat(st);
-        post(WM_APP_WINKEY, vk as usize, 0); // Win+X: o menu do Mac (winx.rs, winx_mac=1)
-        return LRESULT(1);
-    }
-    if st.win_down && down && !st.win_combo && vk == 'P' as u32 && !shift && !ctrl && !alt && crate::projetar::ligado() {
-        eat(st);
-        post(WM_APP_WINKEY, vk as usize, 0); // Win+P: projetar no menu do Mac (projetar.rs, projetar_mac=1)
-        return LRESULT(1);
+    if st.win_down && down && !shift && !ctrl && !alt {
+        // Win+X: o menu do Mac (winx.rs, winx_mac=1); Win+P: projetar no menu do Mac (projetar.rs, projetar_mac=1)
+        match menu_do_win(vk, st.win_combo, crate::winx::ligado, crate::projetar::ligado) {
+            MenuDoWin::Abre => {
+                eat(st);
+                post(WM_APP_WINKEY, vk as usize, 0);
+                return LRESULT(1);
+            }
+            MenuDoWin::Engole => {
+                eat(st);
+                return LRESULT(1);
+            }
+            MenuDoWin::Passa => {}
+        }
     }
     if st.win_down && down && !st.win_combo && mesa::standalone() && vk == 'R' as u32 {
         eat(st);
         post(WM_APP_WINKEY, vk as usize, 0); // sem o Explorador ninguém trata o Win+R
         return LRESULT(1);
     }
-    if st.win_down && down && (!st.win_combo || st.win_segurado) {
+    let falta_win = win_falta_ao_windows(st.win_segurado, st.win_engolido, st.win_eaten);
+    if st.win_down && down && (!st.win_combo || falta_win) {
         // combinação do Windows: a tecla Win já foi para ele; esta segue também
         st.win_combo = true;
         st.win_passed = true;
-        if st.win_segurado {
+        if falta_win {
             // o Win segurado vai agora ao Windows, antes desta tecla (Win+V, Win+L, Win+.), na ordem certa
             st.win_segurado = false;
+            st.win_engolido = false; // o soltar também vai para ele
             inject(st.win_vk, false);
             inject(vk, false);
             return LRESULT(1);
         }
     }
     next()
+}
+/// O Windows ainda não viu este Win descer e a combinação é dele: o Win segurado na mesa, ou o engolido com o
+/// Launchpad/Spotlight aberto (issue #1327: o Win+Shift+S chegava lá só como "S" e era digitado na busca). Se um atalho
+/// nosso já usou este Win, ele continua só nosso
+fn win_falta_ao_windows(segurado: bool, engolido: bool, usado_por_nos: bool) -> bool {
+    segurado || (engolido && !usado_por_nos)
+}
+#[derive(Debug, PartialEq, Eq)]
+enum MenuDoWin {
+    Abre,
+    Engole,
+    Passa,
+}
+/// issues #162 e #118: Win+X e Win+P com o nosso menu ligado. A repetição da tecla, e o segundo toque com o Win ainda
+/// segurado, são engolidos: passando, o Windows abria o menu dele por cima do nosso
+fn menu_do_win(vk: u32, win_combo: bool, winx: impl Fn() -> bool, projetar: impl Fn() -> bool) -> MenuDoWin {
+    let nosso = (vk == 'X' as u32 && winx()) || (vk == 'P' as u32 && projetar());
+    match (nosso, win_combo) {
+        (false, _) => MenuDoWin::Passa,
+        (true, false) => MenuDoWin::Abre,
+        (true, true) => MenuDoWin::Engole,
+    }
 }
 /// issue #568: a ação de um atalho escolhido pelo usuário (código = índice em teclas::ACOES + 1). Só avisos postados:
 /// o gancho não pode demorar
@@ -1003,6 +1166,12 @@ fn frente_elevada() -> core::result::Result<Option<String>, i32> {
 /// apertada que chega aqui sem ter passado pelo gancho = gancho fora; ele é posto de novo e o log diz o porquê.
 static WIN_SOZINHO: AtomicBool = AtomicBool::new(false);
 static ULTIMO_WIN: AtomicU32 = AtomicU32::new(0);
+/// issue #1147: quando o Win+Tab foi para o Windows (o Mission Control tem outro atalho); 0 = nunca
+static VISAO_DO_WINDOWS_AT: AtomicU32 = AtomicU32::new(0);
+/// a Visão de Tarefas que abre em `agora` veio desse Win+Tab (e não do gesto do touchpad)?
+fn visao_pedida(pedida_em: u32, agora: u32) -> bool {
+    pedida_em != 0 && agora.wrapping_sub(pedida_em) <= 1500
+}
 /// o Launchpad/Spotlight estava aberto quando o Win desceu: esse Win era para fechar, não para abrir de novo
 static PAINEL_NO_WIN: AtomicBool = AtomicBool::new(false);
 /// pedido de 02/12/2026 ("remova o atalho do próprio Windows para abrir o Iniciar"): com a tecla Windows do WacOS, o
@@ -1051,7 +1220,7 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     // Visão de Tarefas do Windows (Win+Tab / gesto de 3 dedos para cima): XamlExplorerHostIslandWindow em tela inteira.
     // Fecha ela imediatamente e abre o Mission Control do WacOS (evita sobreposição e engasgo do fundo)
     // O Alt+Tab do Windows usa a mesma janela: com ele em uso (voltando para um jogo) não é a Visão de Tarefas
-    if shell::class_name(h) == "XamlExplorerHostIslandWindow" && !crate::jogo::na_frente() && !ALT_TAB_WIN.load(Ordering::Relaxed) {
+    if shell::class_name(h) == "XamlExplorerHostIslandWindow" && !crate::jogo::na_frente() && !ALT_TAB_WIN.load(Ordering::Relaxed) && !visao_pedida(VISAO_DO_WINDOWS_AT.load(Ordering::Relaxed), GetTickCount()) {
         let mut wr = RECT::default();
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if GetWindowRect(h, &mut wr).is_ok()
@@ -1243,12 +1412,13 @@ unsafe extern "system" fn vigia_teclado_filho_proc(h: HWND, m: u32, w_: WPARAM, 
     if m != WM_INPUT {
         return DefWindowProcW(h, m, w_, l);
     }
-    let mut buf = [0u8; 64];
-    let mut n = buf.len() as u32;
+    let mut buf = [0u64; 8];
+    let mut n = std::mem::size_of_val(&buf) as u32;
     let hdr = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+    let need_kb = hdr + std::mem::size_of::<comum::windows::Win32::UI::Input::RAWKEYBOARD>() as u32;
     if GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(buf.as_mut_ptr() as *mut _), &mut n, hdr) != u32::MAX && n >= hdr {
-        let ri = &*(buf.as_ptr() as *const RAWINPUT);
-        if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
+        let ri = std::ptr::read_unaligned(buf.as_ptr() as *const RAWINPUT);
+        if ri.header.dwType == RIM_TYPEKEYBOARD.0 && n >= need_kb {
             let kb = ri.data.keyboard;
             if kb.VKey != 0xFF && kb.VKey != 0xE8 {
                 let solta = kb.Flags as u32 & RI_KEY_BREAK != 0;
@@ -1437,22 +1607,54 @@ fn sync_barra_secundaria() {
     }
     log!("barra do Windows nos outros monitores: {} pelo Ajustes", if agora { "à vista" } else { "escondida" });
 }
+/// as barras do Windows abertas, pela classe. O EnumWindows lia a classe de todas as janelas (centenas) a cada segundo
+fn barras_do_windows() -> Vec<HWND> {
+    let mut v = Vec::new();
+    for classe in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut h = HWND::default();
+        while let Ok(x) = unsafe { FindWindowExW(None, h, classe, None) } {
+            if x.0.is_null() || v.contains(&x) {
+                break;
+            }
+            v.push(x);
+            h = x;
+        }
+    }
+    v
+}
+#[cfg(test)]
+#[test]
+fn finds_the_same_taskbars_as_a_full_window_scan() {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let c = shell::class_name(h);
+        if c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" {
+            (*(l.0 as *mut Vec<isize>)).push(h.0 as isize);
+        }
+        TRUE
+    }
+    let mut todas: Vec<isize> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut todas as *mut _ as isize));
+    }
+    let mut achadas: Vec<isize> = barras_do_windows().iter().map(|h| h.0 as isize).collect();
+    todas.sort();
+    achadas.sort();
+    assert_eq!(achadas, todas);
+}
 fn hide_taskbars() {
-    unsafe extern "system" fn cb(h: HWND, _: LPARAM) -> BOOL {
+    for h in barras_do_windows() {
         if esconder_barra(h) {
             // sem esperar o Explorador: travado ou subindo, ele segurava o Shell aqui
-            if IsWindowVisible(h).as_bool() {
-                let _ = ShowWindowAsync(h, SW_HIDE);
+            unsafe {
+                if IsWindowVisible(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_HIDE);
+                }
             }
             let mut v = HIDDEN_BARS.lock().unwrap();
             if !v.contains(&(h.0 as isize)) {
                 v.push(h.0 as isize);
             }
         }
-        TRUE
-    }
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(0));
     }
 }
 /// a barra que o Explorador mostra de novo some na hora (issue #40)
@@ -1837,13 +2039,20 @@ fn restore() {
     crate::paineis::stop();
     progresso::stop();
     bloqueio::stop();
-    crate::bloqueio_midia::stop();
+    // numa queda o trinco da ponte de mídia pode estar preso (ou a queda foi na thread dela): esperar por ela aqui
+    // travava o tratador de queda, e a barra do Windows não voltava
+    if !CRASHED.load(Ordering::Relaxed) {
+        crate::bloqueio_midia::stop();
+    }
     mesa::stop(!CRASHED.load(Ordering::Relaxed) && !SESSION_ENDING.load(Ordering::Relaxed)); // sem Explorador: ele volta
     revelar::stop();
     ponteiro::stop();
     palco::stop();
     genio::stop();
     notificacoes::stop();
+    if !SESSION_ENDING.load(Ordering::Relaxed) {
+        restore_powertoys_kbm();
+    }
     show_taskbars();
     secondary_taskbars_restore();
     unsafe {
@@ -1891,6 +2100,22 @@ pub fn quit(why: &str) {
         return;
     }
     if why != "reiniciar" {
+        // sair é na hora: o vigia da mesa fica sabendo agora (não reabre o Shell se a saída travar) e, se a saída
+        // normal passar de 3 s, a barra do Windows volta e o processo acaba
+        mesa::sinalizar_saida();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(3000));
+            log!("saída demorou mais de 3 s: encerrando agora");
+            // numa thread à parte: se ela também prender (a trava da lista das barras), o processo acaba mesmo assim
+            std::thread::spawn(|| {
+                show_taskbars();
+                mesa::explorer_na_saida_forcada();
+            });
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), 0);
+            }
+        });
         comum::cantos_dwm::pedir_parada(0); // o WacOSCantos devolve o raio do Windows e sai (sem esperar)
         sai_por_inteiro();
         crate::sem_windows::devolver_tudo(); // os valores do registro de antes (telas do Windows, DontShowUI)
@@ -1953,6 +2178,8 @@ fn screenshot(kind: i32, clip: bool) {
     shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_SCREENSHOT), &args, "", SW_SHOWNORMAL);
     log!("Captura de Tela aberta agora ({args})");
 }
+mod finder_exit;
+
 /// o Finder reserva: um Finder já inicializado e escondido (abrir uma pasta aparece na hora)
 fn ensure_reserve() {
     static LAST: AtomicU32 = AtomicU32::new(0);
@@ -1970,7 +2197,8 @@ fn ensure_reserve() {
     let exe = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
     std::thread::spawn(move || {
         use std::os::windows::process::CommandExt;
-        if std::process::Command::new(&exe).arg("--reserva").creation_flags(0x0800_0000).spawn().is_ok() {
+        if let Ok(child) = std::process::Command::new(&exe).arg("--reserva").creation_flags(0x0800_0000).spawn() {
+            finder_exit::track(child);
             log!("Finder reserva preparado");
         }
     });
@@ -2101,9 +2329,11 @@ fn telas_cheias_lembradas() -> Vec<isize> {
     FS_JANELAS.lock().map(|l| l.clone()).unwrap_or_default()
 }
 /// atualiza a lista com a janela da frente (`fg`, 0 = nenhuma). Sai quem deixou a tela cheia e quem tinha a tela cheia
-/// no monitor onde outra janela veio para a frente
-fn telas_cheias(lista: &mut Vec<isize>, fg: isize, cheia: impl Fn(isize) -> bool, mon: impl Fn(isize) -> isize) {
-    let mut ocupados: Vec<isize> = if fg != 0 { vec![mon(fg)] } else { Vec::new() };
+/// no monitor onde outra janela de app veio para a frente. Janelas do próprio Shell (Dock, barra) não derrubam a tela
+/// cheia do monitor onde receberam o foco (#1246)
+fn telas_cheias(lista: &mut Vec<isize>, fg: isize, cheia: impl Fn(isize) -> bool, mon: impl Fn(isize) -> isize, eh_shell: impl Fn(isize) -> bool) {
+    let fg_app = fg != 0 && !eh_shell(fg);
+    let mut ocupados: Vec<isize> = if fg_app { vec![mon(fg)] } else { Vec::new() };
     let mut fica = Vec::new();
     for &h in lista.iter().rev() {
         if h != fg && cheia(h) && !ocupados.contains(&mon(h)) {
@@ -2112,7 +2342,7 @@ fn telas_cheias(lista: &mut Vec<isize>, fg: isize, cheia: impl Fn(isize) -> bool
         }
     }
     fica.reverse();
-    if fg != 0 && cheia(fg) {
+    if fg_app && cheia(fg) {
         fica.push(fg);
     }
     *lista = fica;
@@ -2125,6 +2355,9 @@ fn monitor_de(h: isize) -> isize {
 }
 fn ainda_cheia(h: isize) -> bool {
     unsafe { IsWindow(janela(h)).as_bool() && is_fullscreen(janela(h)) }
+}
+fn eh_shell(h: isize) -> bool {
+    apps::is_shell_window(janela(h))
 }
 /// um app em tela cheia na frente (em algum monitor)
 pub fn tela_cheia() -> bool {
@@ -2143,7 +2376,7 @@ pub(crate) fn check_fullscreen() {
         if locked {
             lista.clear(); // a lista guardada fica: a do outro monitor continua lembrada depois de destravar
         } else {
-            telas_cheias(&mut lista, fg.0 as isize, ainda_cheia, monitor_de);
+            telas_cheias(&mut lista, fg.0 as isize, ainda_cheia, monitor_de, eh_shell);
             if let Ok(mut l) = FS_JANELAS.lock() {
                 l.clone_from(&lista);
             }
@@ -2335,7 +2568,7 @@ fn cicla_janelas_do_app(para_tras: bool) {
 }
 /// ajustes que mudam o que a IA pode fazer ou de onde vem a atualização (GitLab #4, item D)
 fn ajuste_sensivel(k: &str) -> bool {
-    let k = k.to_ascii_lowercase();
+    let k = k.trim().to_ascii_lowercase();
     matches!(k.as_str(), "ilha_ia_agente" | "ilha_ia_agente_api" | "siri_provedor" | "siri_web" | "siri_modelo") || k.starts_with("atualiza")
 }
 /// o WM_COPYDATA veio de uma janela de um exe da pasta do WacOS (o wParam é a janela de quem mandou: Ajustes, app2d)
@@ -2596,12 +2829,9 @@ fn ajustes_mudaram() {
     if theme_now() != u.liquid {
         // tema trocado: outro pacote de ícones
         u.liquid = theme_now();
-        for a in apps::list().iter_mut() {
-            a.icon.clear();
-            (a.iw, a.ih, a.mac) = (0, 0, false);
-        }
-        dock::icons_changed();
-        seletor::icons_changed();
+        // reload_icons também esquece os ícones já tentados: sem isso o Dock não relia os ícones dos exes (Chrome,
+        // Unreal) depois da troca de tema e ficavam espaços vazios
+        apps::reload_icons();
         log!("tema mudou: ícones do Dock e do seletor recarregados");
     }
     if theme_now() != u.theme {
@@ -2805,6 +3035,16 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
     if atualizacao::handle(m) {
         return LRESULT(0);
     }
+    // o Wi-Fi ligado/desligado no Ajustes: wParam 0 = acabou de pedir, 1 = o Windows terminou; lParam bit 0 = o pedido,
+    // bit 1 = como o rádio ficou
+    if m == reg_msg("ShellWifiMudou") {
+        if w_.0 == 0 {
+            menubar::wifi_pedido(l.0 & 1 != 0);
+        } else {
+            menubar::wifi_pronto(l.0 & 1 != 0, l.0 & 2 != 0);
+        }
+        return LRESULT(0);
+    }
     if m == reg_msg("ShellReiniciarVidro") {
         backdrop::restart();
         return LRESULT(1);
@@ -2951,7 +3191,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 // 'SJST': o Ajustes manda "chave=valor" (ele pode estar num contêiner com outro %APPDATA%)
                 if let Some(kv) = copydata_text(cd, 65536) {
                     if let Some((k, v)) = kv.split_once('=') {
-                        if !k.is_empty() && k.len() < 128 && !kv.contains('\n') {
+                        if !k.is_empty() && k.len() < 128 && k == k.trim() && !kv.contains(['\n', '\r', '\0']) {
                             if ajuste_sensivel(k) && !remetente_wacos(w_) {
                                 // GitLab #4 (D): o modo agente, o serviço da IA e as atualizações só pelos apps do WacOS
                                 log!("SJST: {k} recusado (quem mandou não é um app do WacOS)");
@@ -3003,7 +3243,8 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         if p.is_empty() {
             quicklook::close();
         } else {
-            quicklook::toggle(&p);
+            // o Finder fica com o foco: as setas dele trocam o arquivo e o espaço fecha (issue #174)
+            quicklook::toggle_with(&p, false);
         }
         return LRESULT(0);
     }
@@ -3034,7 +3275,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                         let agora = anim::now();
                         // dock_pulo_mac: o pedido dura até o app ir para a frente; um novo HSHELL_FLASH não recomeça a contagem
                         let pulo_mac = shell::setting("dock_pulo_mac", "0") == "1";
-                        if shell::setting("pulo_notificacao", "1") == "1" && (a.attention_at == 0.0 || (!pulo_mac && agora - a.attention_at > 30000.0)) {
+                        if shell::setting("pulo_notificacao", "1") == "1" && apps::comeca_atencao(a.attention_at, agora, pulo_mac, apps::em_uso(&a.id)) {
                             a.attention_at = agora;
                             dock::start_bounce();
                         }
@@ -3085,6 +3326,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     }
                     static TICKS: AtomicU32 = AtomicU32::new(0);
                     let tick = TICKS.fetch_add(1, Ordering::Relaxed);
+                    janelas::recolher32();
                     if tick % 60 == 0 {
                         auto_appearance();
                         dynamic_wallpaper();
@@ -3117,6 +3359,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     if !CONFERINDO.swap(true, Ordering::SeqCst) {
                         let reserva = shell::setting("finder_reserva", "1") == "1";
                         std::thread::spawn(move || {
+                            finder_exit::check();
                             if reserva {
                                 ensure_reserve();
                             } else if let Ok(spare) = FindWindowW(w!("ArquivosJanela"), w!("\u{200B}ArquivosReserva")) {
@@ -3139,7 +3382,8 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_APP_SETTINGS => {
-            shell::open_settings("");
+            // 1 = Win+U: a Acessibilidade (issue #350)
+            shell::open_settings(if w_.0 == 1 { "ms-settings:easeofaccess" } else { "" });
             return LRESULT(0);
         }
         WM_WORKSPACE_ARROW => {
@@ -3449,6 +3693,11 @@ pub fn rodar(args: &[String]) -> i32 {
             return 1;
         }
         shell::load_settings();
+        // só no Shell de verdade, nunca nos processos vigias: no main() cada um deles subia estas threads também, contando o
+        // Tempo de Uso de novo por cima do mesmo arquivo. E baixar_simbolos=0 só vale com os ajustes já lidos
+        crate::tempo_tela::iniciar();
+        crate::semwin::agendar();
+        crate::sf_baixar::iniciar();
         backdrop::reload();
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1" || liquid::system1_ajuste(), Ordering::Relaxed); // System 1: sem animação
         anim::WORKSPACE_ANIMS.store(shell::setting("animar_espacos", "1").trim() != "0", Ordering::Relaxed);
@@ -3669,7 +3918,28 @@ pub fn rodar(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::key_thread_needed;
+    use super::{key_thread_needed, visao_pedida};
+
+    #[test]
+    fn win_tab_devolvido_ao_windows_deixa_a_visao_de_tarefas_aberta() {
+        assert!(!visao_pedida(0, 500)); // nunca pedida: o gesto continua abrindo o Mission Control
+        assert!(visao_pedida(10_000, 10_300));
+        assert!(!visao_pedida(10_000, 12_000));
+        assert!(visao_pedida(u32::MAX - 100, 200)); // o GetTickCount deu a volta
+    }
+
+    #[test]
+    fn held_win_x_and_win_p_never_reach_windows() {
+        use super::{menu_do_win, MenuDoWin};
+        let (sim, nao) = (|| true, || false);
+        for vk in ['X' as u32, 'P' as u32] {
+            assert_eq!(menu_do_win(vk, false, sim, sim), MenuDoWin::Abre);
+            assert_eq!(menu_do_win(vk, true, sim, sim), MenuDoWin::Engole);
+            assert_eq!(menu_do_win(vk, true, nao, nao), MenuDoWin::Passa);
+        }
+        assert_eq!(menu_do_win('P' as u32, false, sim, nao), MenuDoWin::Passa);
+        assert_eq!(menu_do_win('L' as u32, false, sim, sim), MenuDoWin::Passa);
+    }
 
     #[test]
     fn only_single_display_fullscreen_games_defer_the_fallback_scan() {
@@ -3711,6 +3981,15 @@ mod tests {
     }
 
     #[test]
+    fn windows_gets_the_win_key_it_never_saw() {
+        use super::win_falta_ao_windows;
+        assert!(win_falta_ao_windows(true, false, false)); // segurado na mesa
+        assert!(win_falta_ao_windows(false, true, false)); // Win+Shift+S com o Spotlight aberto
+        assert!(!win_falta_ao_windows(false, true, true)); // depois de um atalho nosso (Win+E)
+        assert!(!win_falta_ao_windows(false, false, false)); // o Windows já o viu descer
+    }
+
+    #[test]
     fn args_do_vigia_do_teclado() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(super::args_vigia_teclado(&a(&["--teclado-vigia", "1234", "5678"])), Some((1234, 5678)));
@@ -3720,6 +3999,15 @@ mod tests {
         assert!(!super::vigia_teclado(&a(&["--mesa-vigia", "1234"])));
         // argumentos ruins: o modo é reconhecido e sai na hora, sem virar um Shell
         assert!(super::vigia_teclado(&a(&["--teclado-vigia", "x"])));
+    }
+
+    #[test]
+    fn win_u_is_ours_only_when_replacing_windows_settings() {
+        use super::win_u_nosso;
+        assert!(win_u_nosso('U' as u32, false, || true));
+        assert!(!win_u_nosso('U' as u32, false, || false)); // ajuste desligado: o Windows trata
+        assert!(!win_u_nosso('U' as u32, true, || true)); // Win+Ctrl+U etc.
+        assert!(!win_u_nosso('I' as u32, false, || true));
     }
 }
 
@@ -3764,7 +4052,7 @@ mod testes_tela_cheia {
 
     // janelas 1 e 2 no monitor 10, janela 3 no monitor 20
     fn rodar(lista: &mut Vec<isize>, fg: isize, cheias: &[isize]) {
-        telas_cheias(lista, fg, |h| cheias.contains(&h), |h| if h == 3 { 20 } else { 10 });
+        telas_cheias(lista, fg, |h| cheias.contains(&h), |h| if h == 3 { 20 } else { 10 }, |_| false);
     }
 
     #[test]
@@ -3791,5 +4079,20 @@ mod testes_tela_cheia {
         assert_eq!(l, [3]);
         rodar(&mut l, 3, &[]); // saiu da tela cheia
         assert!(l.is_empty());
+    }
+
+    #[test]
+    fn foco_no_shell_mantem_a_tela_cheia_no_mesmo_monitor() {
+        let mut l = vec![3, 1];
+        // janela 99 é do próprio Shell (ex.: Dock) no monitor 10
+        telas_cheias(&mut l, 99, |h| h == 1 || h == 3 || h == 99, |h| if h == 3 { 20 } else { 10 }, |h| h == 99);
+        assert_eq!(l, [3, 1]);
+    }
+
+    #[test]
+    fn ajuste_sensivel_trims_and_ignores_case() {
+        assert!(ajuste_sensivel(" ilha_ia_agente "));
+        assert!(ajuste_sensivel("Atualiza_Url"));
+        assert!(!ajuste_sensivel("tema"));
     }
 }
