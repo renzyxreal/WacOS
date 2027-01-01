@@ -1758,6 +1758,10 @@ fn esconde_anexos(h: HWND) {
     }
 }
 fn start(h: HWND, slot: RECT, restore: bool) {
+    // Finalize any active GPU Genie before overwriting `st.a` with the new target window.
+    if crate::genio_gpu::is_active() {
+        crate::genio_gpu::finish();
+    }
     let st = s();
     // a faixa só some depois da foto (comp_start): escondida antes, a foto saía sem ela e o gênio mostrava a
     // barra de título do próprio app (iCloud, 14/12/2026). No motor antigo ela some logo abaixo, antes das faixas
@@ -1893,13 +1897,19 @@ fn paused() -> bool {
 /// gesto de 3 dedos para baixo / Win+M: várias janelas diferentes minimizando em rajada (<180 ms) — pausa o gênio para
 /// não travar nem atropelar as animações
 fn burst_minimize(h: HWND) -> bool {
-    let st = s();
-    let now = anim::now();
-    let rapid = h != st.last_min_hwnd
-        && ((st.running && !st.a.restore && st.a.target != h && now - st.a.t0 < 250.0)
-            || (st.last_min_at > 0.0 && now - st.last_min_at < 180.0));
+    let (rapid, running) = {
+        let st = s();
+        let now = anim::now();
+        let rapid = h != st.last_min_hwnd
+            && ((st.running && !st.a.restore && st.a.target != h && now - st.a.t0 < 250.0)
+                || (st.last_min_at > 0.0 && now - st.last_min_at < 180.0));
+        (rapid, st.running)
+    };
     if rapid {
-        if st.running {
+        if crate::genio_gpu::is_active() {
+            crate::genio_gpu::finish();
+        }
+        if running {
             if c().active {
                 finish_comp();
             } else {
