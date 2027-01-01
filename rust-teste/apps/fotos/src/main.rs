@@ -46,6 +46,7 @@ struct Thumb {
     bmp: Option<ID2D1Bitmap>,
     px: Option<(u32, u32, Vec<u8>)>, // chegou da thread; vira bitmap no próximo desenho
     asked: bool,
+    retry_after: u64,
     used: u64,
 }
 #[derive(Clone, Copy)]
@@ -428,6 +429,12 @@ fn sel_path() -> String {
     }
 }
 fn glyph(g: &str, r: RectF, c: Cor) {
+    // o SF Symbol do macOS quando a SF Pro está no PC; senão o glifo da Segoe
+    if let (Some(cp), Ok(b)) = (g.encode_utf16().next(), unsafe { app2d::rt().CreateSolidColorBrush(&c, None) }) {
+        if unsafe { comum::simbolo::segoe(app2d::rt(), cp, ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0), tf("icon").GetFontSize(), &b.cast().unwrap()) } {
+            return;
+        }
+    }
     text(g, tf("icon"), r, c);
 }
 
@@ -440,9 +447,13 @@ fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF 
     if t.bmp.is_none() {
         if let Some((tw, th, px)) = t.px.take() {
             t.bmp = unsafe { bitmap_bgra(app2d::rt(), tw, th, &px) };
+            if t.bmp.is_none() {
+                t.asked = false;
+                t.retry_after = now + 5000;
+            }
         }
     }
-    if t.bmp.is_none() && !t.asked {
+    if t.bmp.is_none() && !t.asked && now >= t.retry_after {
         t.asked = true;
         ask_thumb(&path);
     }
@@ -513,7 +524,9 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     clear(if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) });
     layout();
     let (tb, x0) = (a().tb, a().sb);
-    a().scroll = a().scroll.clamp(0.0, (a().total - (sz.height - tb)).max(0.0));
+    if !comum::liquido::rolando(&a().scroll) {
+        a().scroll = a().scroll.clamp(0.0, (a().total - (sz.height - tb)).max(0.0)); // (a mola com elástico cuida enquanto anda)
+    }
     push_clip(rf(x0, tb, sz.width, sz.height));
     let now = unsafe { GetTickCount64() };
     let mut last_bottom = tb;
@@ -687,7 +700,9 @@ fn paint() {
     clear(if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) });
     layout();
     let (tb, sb) = (a().tb, a().sb);
-    a().scroll = a().scroll.clamp(0.0, (a().total - (sz.height - tb)).max(0.0));
+    if !comum::liquido::rolando(&a().scroll) {
+        a().scroll = a().scroll.clamp(0.0, (a().total - (sz.height - tb)).max(0.0)); // (a mola com elástico cuida enquanto anda)
+    }
     push_clip(rf(sb, tb, sz.width, sz.height));
     let now = unsafe { GetTickCount64() };
     for c in a().cells.clone() {
@@ -727,7 +742,9 @@ fn paint() {
     }
     end_paint();
     if a().thumbs.len() > 900 {
-        a().thumbs.retain(|_, t| t.bmp.is_none() || now - t.used <= 20000);
+        let mut ages: Vec<_> = a().thumbs.values().map(|t| t.used).collect();
+        let cutoff = *ages.select_nth_unstable_by(899, |a, b| b.cmp(a)).1;
+        a().thumbs.retain(|_, t| t.used >= cutoff && now.saturating_sub(t.used) <= 20000);
     }
 }
 
@@ -1136,15 +1153,19 @@ fn trash() {
         return;
     }
     let dbl: Vec<u16> = p.encode_utf16().chain([0, 0]).collect();
-    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION).0 as u16, ..Default::default() };
-    if unsafe { SHFileOperationW(&mut op) } == 0 {
+    // o que não cabe na Lixeira seria apagado de vez: aí o Windows pergunta, como o Finder
+    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING).0 as u16, ..Default::default() };
+    if unsafe { SHFileOperationW(&mut op) } == 0 && !op.fAnyOperationsAborted.as_bool() {
         a().all.retain(|i| i.path != p);
     }
     filter();
     invalidate();
 }
 fn zoom(f: f32) {
-    a().cell = (a().cell * f).clamp(60.0, 420.0);
+    // "Animações líquidas": a grade cresce/encolhe numa mola do rust-glass
+    let novo = (a().cell * f).clamp(60.0, 420.0);
+    let d = novo - a().cell;
+    comum::liquido::rolar_campo(&mut a().cell, d, 420.0, wnd());
     invalidate();
 }
 fn verb(v: &str) {
@@ -1159,14 +1180,8 @@ fn verb(v: &str) {
     }
 }
 fn mostrar_no_finder() {
-    let p = wz(&sel_path());
-    unsafe {
-        let pidl = ILCreateFromPathW(pc(&p));
-        if !pidl.is_null() {
-            let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
-            ILFree(Some(pidl));
-        }
-    }
+    // direto no Finder (SHOpenFolderAndSelectItems dependia da thread da mesa do Explorador)
+    comum::mostrar_no_finder(&sel_path());
 }
 fn sidebar_toggle() {
     a().sb_hidden = !a().sb_hidden;
@@ -1190,7 +1205,12 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
             3 => zoom(1.0 / 1.2),
             4 => zoom(1.2),
             5 => toggle_fav(),
-            6 => verb("windows.modernshare"),
+            6 => {
+                let p = sel_path();
+                if !p.is_empty() {
+                    let _ = comum::compartilhar::mostrar(wnd(), &[p]);
+                }
+            }
             7 => verb("properties"),
             8 => edit_open(&sel_path()),
             10 => {
@@ -1274,8 +1294,12 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_THUMB => {
                 let d = *Box::from_raw(l.0 as *mut ThumbData);
-                if let (Some(img), Some(t)) = (d.img, a().thumbs.get_mut(&d.path)) {
-                    t.px = Some(img);
+                if let Some(t) = a().thumbs.get_mut(&d.path) {
+                    if d.img.is_none() {
+                        t.asked = false;
+                        t.retry_after = GetTickCount64() + 5000;
+                    }
+                    t.px = d.img;
                     invalidate();
                 }
             }
@@ -1284,7 +1308,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if loword(w_.0) & 0x0008 != 0 {
                     zoom(if d > 0.0 { 1.12 } else { 1.0 / 1.12 });
                 } else {
-                    a().scroll -= d * 120.0;
+                    // rolagem com mola (Animações líquidas); o limite continua no desenho
+                    let mx = (a().total - (size().height - a().tb)).max(0.0);
+                    comum::liquido::rolar_campo(&mut a().scroll, -d * 120.0, mx, h);
                     invalidate();
                 }
             }

@@ -32,6 +32,41 @@ pub struct TrayIcon {
     pub trocas: u8,
     pub trocas_desde: u32,
 }
+/// os pixels do ícone (cor e máscara) num número: o mesmo desenho dá o mesmo número, com qualquer handle
+fn icone_hash(h: HICON) -> u64 {
+    unsafe {
+        let mut ii = ICONINFO::default();
+        if GetIconInfo(h, &mut ii).is_err() {
+            return h.0 as u64;
+        }
+        let mut hs = 0xcbf2_9ce4_8422_2325u64;
+        for b in [ii.hbmColor, ii.hbmMask] {
+            if b.0.is_null() {
+                continue;
+            }
+            let mut bm = BITMAP::default();
+            GetObjectW(b, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void));
+            let (w, hh) = (bm.bmWidth, bm.bmHeight.abs());
+            if w > 0 && hh > 0 && w <= 256 && hh <= 512 {
+                let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+                let mut v = vec![0u8; (w * hh * 4) as usize];
+                let dc = GetDC(None);
+                let ok = GetDIBits(dc, b, 0, hh as u32, Some(v.as_mut_ptr() as *mut c_void), &bi as *const _ as *mut _, DIB_RGB_COLORS) > 0;
+                ReleaseDC(None, dc);
+                hs ^= (w as u64) << 32 | hh as u64;
+                hs = hs.wrapping_mul(0x100_0000_01b3);
+                if ok {
+                    for x in v.chunks_exact(8) {
+                        hs ^= u64::from_le_bytes([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]);
+                        hs = hs.wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            let _ = DeleteObject(b);
+        }
+        hs
+    }
+}
 /// ícone todo transparente (o "apagado" de quem pisca o ícone da bandeja)
 fn icone_vazio(h: HICON) -> bool {
     unsafe {
@@ -150,6 +185,18 @@ fn find(n: &NotifyIconData32) -> Option<usize> {
 pub fn is_privacy(t: &TrayIcon) -> bool {
     t.guid.data1 == 0x7820AE82
 }
+/// ícones de sistema do Explorador (volume 0x7820AE73, bateria 0x7820AE75): com a bandeja própria
+/// do Shell os cliques nestes não chegam ao Explorador — ficam como ícones mortos — e duplicam os
+/// símbolos que o Shell já desenha. "Ocultar ícones do sistema" (barra_ocultar_sistema, ligado por
+/// padrão) remove estes da barra por completo: não entram na lista visível nem na contagem de
+/// escondidos, então também não aparecem na seta/gaveta da direita. É uma opção própria, distinta
+/// de "não fixado na barra" (is_shown) e da gaveta de ícones que não couberam.
+pub fn is_system_status(t: &TrayIcon) -> bool {
+    matches!(t.guid.data1, 0x7820AE73 | 0x7820AE75)
+}
+pub fn hidden_by_option(t: &TrayIcon) -> bool {
+    is_system_status(t) && shell::setting("barra_ocultar_sistema", "1") == "1"
+}
 /// pelo texto do ícone (em qualquer idioma do Windows que conhecemos): 1 microfone, 2 câmera
 pub fn privacy_bits() -> i32 {
     let mut bits = 0;
@@ -188,6 +235,11 @@ fn apply(c: &mut TrayIcon, n: &NotifyIconData32) {
                 if !novo.0.is_null() {
                     let _ = DestroyIcon(novo);
                 }
+            } else if !c.icon.0.is_null() && !novo.0.is_null() && icone_hash(novo) == icone_hash(c.icon) {
+                // o mesmo desenho de novo (o app manda NIM_MODIFY com o ícone a cada segundo só para mudar a dica): fica
+                // com a cópia que já temos. A cópia nova tinha outro handle e a barra de menus inteira era redesenhada
+                // na thread da interface a cada segundo (~40 ms, 18/12)
+                let _ = DestroyIcon(novo);
             } else {
                 if !c.icon.0.is_null() {
                     let _ = DestroyIcon(c.icon);
@@ -651,6 +703,61 @@ fn retorno_no_explorador(hwnd: HWND, uid: u32) -> u32 {
         let _ = CloseHandle(proc_);
         achado
     }
+}
+/// O clique no Dock num app que está só na bandeja (o WeChat, o QQ e outros "fechar = minimizar para a bandeja": o processo
+/// roda, mas sem nenhuma janela visível). Antes o Dock abria o .exe de novo; o QQ NT e o WeChat 4 aceitam várias
+/// instâncias, então abria um segundo app que avisava "já conectado". Agora o clique vai ao ícone da bandeja do próprio
+/// processo, como o clique no ícone da barra de menus, e a janela que já existe volta. `exe`: o caminho do app (ou só o
+/// nome do .exe). true = havia um ícone desse processo e ele recebeu o clique.
+pub fn abrir_pelo_icone(exe: &str) -> bool {
+    let Some((achado, por_nome, alvo_nome)) = achar_icone(exe) else { return false };
+    let Some((i, _)) = achado.or(por_nome) else { return false };
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    log!("dock: {} só na bandeja; abrindo pelo ícone dela (sem abrir outra instância)", alvo_nome);
+    click(i, WM_LBUTTONUP, p);
+    true
+}
+/// o processo dono do ícone da bandeja do app, sem clicar nele; só pelo caminho inteiro do .exe (o nome sozinho, como
+/// "launcher.exe", pode ser de outro app)
+pub fn icone_do_exe(exe: &str) -> Option<u32> {
+    achar_icone(exe)?.0.map(|(_, pid)| pid)
+}
+/// o ícone do processo do app: (pelo caminho inteiro, só pelo nome do .exe, o nome), cada um (índice, pid)
+#[allow(clippy::type_complexity)]
+fn achar_icone(exe: &str) -> Option<(Option<(usize, u32)>, Option<(usize, u32)>, String)> {
+    let alvo = exe.trim().trim_matches('"').replace('/', "\\").to_lowercase();
+    if alvo.is_empty() {
+        return None;
+    }
+    let nome = |p: &str| p.rsplit('\\').next().unwrap_or(p).to_string();
+    let alvo_nome = nome(&alvo);
+    let mut por_nome: Option<(usize, u32)> = None;
+    let mut achado: Option<(usize, u32)> = None;
+    for (i, c) in s().icons.iter().enumerate() {
+        if c.hidden || !unsafe { IsWindow(c.hwnd).as_bool() } {
+            continue;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(c.hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            continue;
+        }
+        let dono = crate::apps::exe_of_pid(pid).to_lowercase();
+        if dono.is_empty() || dono.ends_with("\\explorer.exe") {
+            continue;
+        }
+        if dono == alvo {
+            achado = Some((i, pid));
+            break;
+        }
+        if por_nome.is_none() && nome(&dono) == alvo_nome {
+            por_nome = Some((i, pid));
+        }
+    }
+    Some((achado, por_nome, alvo_nome))
 }
 pub fn click(i: usize, button: u32, p: POINT) {
     let Some(c) = s().icons.get(i).cloned() else { return };

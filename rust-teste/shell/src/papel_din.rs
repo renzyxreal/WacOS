@@ -306,6 +306,12 @@ pub fn motor_processo(args: &[String]) -> i32 {
         use comum::windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // o laço que entrega os quadros na hora certa: na classe "Playback" do agendador multimídia (MMCSS), como os
+        // tocadores de vídeo; sem ela, acima do normal. Com o PC ocupado a thread acordava atrasada e o vídeo engasgava
+        let mut tarefa = 0u32;
+        if AvSetMmThreadCharacteristicsW(w!("Playback"), &mut tarefa).is_err() {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
     }
     NO_MOTOR.store(true, Ordering::Relaxed);
     SHELL_PID.store(cfg.shell, Ordering::Relaxed);
@@ -718,10 +724,16 @@ unsafe extern "system" fn tique_timer(_: HWND, _: u32, _: usize, _: u32) {
     tique();
 }
 /// o que o papel deve fazer agora
-fn desejado(c: &Config, falhou: bool) -> Estado {
+fn desejado(c: &Config, falhou: bool, tipo: Option<Tipo>) -> Estado {
     if falhou || c.pausado || (c.pausar_economia && crate::leve::economia()) {
         Estado::Dormindo
-    } else if (c.pausar_cobertura && (crate::jogo::vidro_pausado() || coberta())) || crate::leve::tela_apagada() {
+    } else if crate::leve::tela_apagada()
+        || (c.pausar_cobertura
+            && (crate::jogo::vidro_pausado()
+                || (!crate::revelar::active() && coberta() && (tipo != Some(Tipo::Web) || parado().is_some()))))
+    {
+        // Antes de ocultar uma página por cobertura, deixe o motor produzir o
+        // primeiro quadro parado se o papel não veio com uma prévia.
         Estado::Pausado
     } else {
         Estado::Tocando
@@ -769,7 +781,7 @@ pub fn tique() {
         ajustar_timer(0);
         return;
     }
-    let d = desejado(&c, st.falhou);
+    let d = desejado(&c, st.falhou, tipo);
     if st.ultimo_desejado != Some(d) {
         log!("papel dinâmico: {}", match d {
             Estado::Tocando => "tocar",
@@ -861,6 +873,14 @@ fn heic_tique(c: &Config) {
 /// (thread da interface) depois que uma thread terminou algo (metadados do HEIC, imagem gravada)
 pub fn tique_depois() {
     tique();
+}
+/// (thread da interface) a mesa vai aparecer (Win+D, clique no vazio da mesa): o papel volta a tocar já, sem esperar o
+/// próximo tique (até 1 s com o motor dormindo). As janelas ainda estão saindo: com a mesa revelada ela não conta como
+/// coberta
+pub fn mesa_vai_aparecer() {
+    if ctrl().cfg.as_ref().is_some_and(|c| !c.caminho.is_empty()) {
+        tique();
+    }
 }
 
 // ------------------------------------------------------------------ cobertura
@@ -1108,6 +1128,10 @@ pub fn teste(caminho: &str, saida: &str) -> i32 {
     let pausa_cpu = (cpu3 - cpu2) as f64 / 10_000.0 / 1.5;
     anota!("3. coberta: o controle mandou {:?}; em 1,5 s a captura recebeu {} quadros; CPU do motor {pausa_cpu:.1} ms/s", ctrl().enviado, c3 - c2);
     ok &= ctrl().enviado == Estado::Pausado && c3 - c2 <= 1;
+    if tipo == Tipo::Web {
+        anota!("   página pausada: mostrando {}; quadro parado {:?}", mostrando(), parado());
+        ok &= !mostrando() && parado().is_some();
+    }
     unsafe {
         let _ = DestroyWindow(cobre);
     }
@@ -1117,7 +1141,7 @@ pub fn teste(caminho: &str, saida: &str) -> i32 {
     bomba(1000);
     let c5 = capturas.load(Ordering::Relaxed);
     anota!("4. descoberta: {:?}; a captura voltou a receber {} quadros/s", ctrl().enviado, c5 - c4);
-    ok &= ctrl().enviado == Estado::Tocando && c5 - c4 >= 5;
+    ok &= ctrl().enviado == Estado::Tocando && mostrando() && c5 - c4 >= 5;
     drop(sessao);
     // 5. "Pausar" no Ajustes: o motor sai
     let mut c = base.clone();

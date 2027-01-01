@@ -32,6 +32,7 @@ $itens = @(
     'WacOSForceQuit|Force Quit Applications|Activity Monitor.png',
     'WacOSContacts|Contacts|Contacts.png',
     'WacOSPhotos|Photos|Photos.png',
+    'WacOSPhotoBooth|Photo Booth|Photo Booth.png',
     'WacOSTimeMachine|Time Machine|Time Machine.png',
     'WacOSTitleBars|WacOS Title Bars|',
     'WacOSSetup|WacOS Setup|repo:docs\logo-256.png',
@@ -145,7 +146,7 @@ BEGIN
     BLOCK "$bloco"
     BEGIN
       VALUE "CompanyName", "WacOS"
-      VALUE "Comments", "https://github.com/renzyxx/WacOS"
+      VALUE "Comments", "https://github.com/renzyxreal/WacOS"
       VALUE "LegalCopyright", "Copyright (c) 2026 renzyxx. All rights reserved."
       VALUE "FileDescription", "$descricao"
       VALUE "FileVersion", "1.0.0.0"
