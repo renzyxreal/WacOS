@@ -22,7 +22,8 @@ use comum::windows::Win32::System::WinRT::Composition::*;
 use comum::windows::Win32::System::WinRT::Graphics::Direct2D::*;
 use comum::windows::Win32::System::WinRT::*;
 use comum::windows::Win32::UI::HiDpi::GetDpiForWindow;
-use comum::windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use comum::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use comum::windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGED};
 use comum::windows::UI::Color;
 use comum::windows::UI::Composition::Desktop::DesktopWindowTarget;
 use comum::windows::UI::Composition::*;
@@ -234,6 +235,16 @@ struct Entry {
     surf_w: i32,
     surf_h: i32,
     last_rect: RECT,
+    /// the part of the window its glass uses (px of the window); None = all of it. The Dock's window spans the whole
+    /// edge of the screen and only this part has to be captured
+    usada: Option<RECT>,
+    /// real glass: the copy of the screen with the widgets used in the last drawing (0 = the usual screen)
+    sobre_gen: u64,
+    /// real glass: the scale of the window's opening animation and the point it grows from (px of the window). The glass
+    /// is drawn at that size, so that the background behind it stays where it is (rg::pose)
+    escala: (f32, f32, f32),
+    /// vidro real: quando o vidro foi redesenhado porque a janela andou (rg::andou)
+    andou_em: f64,
     /// vidro real: a montagem do fundo usada no último desenho (0 = desenhar de novo)
     rg_gen: u64,
     ws_glass_cache: Vec<(GlassCacheKey, ID2D1Bitmap1)>,
@@ -903,10 +914,17 @@ pub fn attach(h: HWND) -> bool {
             surf_w: 0,
             surf_h: 0,
             last_rect: RECT::default(),
+            usada: None,
+            sobre_gen: 0,
+            escala: (1.0, 0.0, 0.0),
+            andou_em: 0.0,
             rg_gen: 0,
             ws_glass_cache: Vec::new(),
         };
         s.entries.insert(h.0 as isize, e);
+        unsafe {
+            let _ = SetWindowSubclass(h, Some(vidro_andou), SUB_ANDOU, 0);
+        }
         if STYLE.get().real && !rg::active() {
             rg::set_active(true); // o ajuste foi lido antes do primeiro vidro existir
         }
@@ -917,8 +935,28 @@ pub fn attach(h: HWND) -> bool {
     }
     r.is_ok()
 }
+const SUB_ANDOU: usize = 0x56_41;
+/// The glass shows what is behind it, so it has to be redrawn when its own window moves. The move hook of the real glass
+/// skips this process (shell::sem_proprio), and a dragged widget only got new glass from the 250 ms safety timer
+unsafe extern "system" fn vidro_andou(h: HWND, m: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
+    if m == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(h, Some(vidro_andou), id);
+    }
+    let r = DefSubclassProc(h, m, w, l);
+    if m == WM_WINDOWPOSCHANGED && l.0 != 0 && so_andou((*(l.0 as *const WINDOWPOS)).flags) {
+        rg::andou(h);
+    }
+    r
+}
+/// only the position changed: whoever resizes or shows the window draws its glass right after
+fn so_andou(f: SET_WINDOW_POS_FLAGS) -> bool {
+    !f.contains(SWP_NOMOVE) && f.contains(SWP_NOSIZE) && f.0 & (SWP_SHOWWINDOW.0 | SWP_HIDEWINDOW.0) == 0
+}
 /// a janela vai ser destruída: solta o vidro dela
 pub fn detach(h: HWND) {
+    unsafe {
+        let _ = RemoveWindowSubclass(h, Some(vidro_andou), SUB_ANDOU);
+    }
     st().entries.remove(&(h.0 as isize));
 }
 fn entry(h: HWND) -> Option<&'static mut Entry> {
@@ -1029,6 +1067,17 @@ pub fn fade(h: HWND, opacity: f32, scale: f32, cx: f32, cy: f32) {
     let _ = e.root.SetOpacity(opacity.clamp(0.0, 1.0));
     let _ = e.root.SetCenterPoint(Vector3 { X: cx, Y: cy, Z: 0.0 });
     let _ = e.root.SetScale(Vector3 { X: scale, Y: scale, Z: 1.0 });
+    escala_do_vidro(e, scale, cx, cy);
+}
+/// the scale of the animation changed: the real glass is drawn again at the new size
+fn escala_do_vidro(e: &mut Entry, scale: f32, cx: f32, cy: f32) {
+    let nova = if scale == 1.0 { (1.0, 0.0, 0.0) } else { (scale.max(0.02), cx, cy) };
+    if e.escala != nova {
+        e.escala = nova;
+        if e.real && e.has_set {
+            rg::redraw(e);
+        }
+    }
 }
 fn ms(v: f32) -> TimeSpan {
     TimeSpan { Duration: (v.max(1.0) * 10_000.0) as i64 }
@@ -1040,6 +1089,7 @@ pub fn fade_anim(h: HWND, cx: f32, cy: f32, escala: &[f32], opac: &[f32], passo_
         return;
     }
     let Some(comp) = st().comp.clone() else { return };
+    escala_do_vidro(e, 1.0, 0.0, 0.0); // the DWM plays this one by itself: the glass can't be drawn at each size
     let r = (|| -> Result<()> {
         e.root.SetCenterPoint(Vector3 { X: cx, Y: cy, Z: 0.0 })?;
         let lin = comp.CreateLinearEasingFunction()?;
@@ -1289,6 +1339,12 @@ pub fn set_lentes(h: HWND, lentes: &[(RectF, f32)]) {
     e.lentes = lentes.to_vec();
     if e.real && e.has_set && rg::gpu::ligado() {
         rg::redraw(e);
+    }
+}
+/// says which part of the window the next pieces use (None = the whole window); call it before `set_pieces`
+pub fn set_usada(h: HWND, r: Option<RECT>) {
+    if let Some(e) = entry(h) {
+        e.usada = r;
     }
 }
 /// avisa (PostMessage(to, msg)) quando o que foi desenhado no vidro já chegou à tela (commit do compositor)
