@@ -226,6 +226,11 @@ pub struct Surface {
     pub scale: f32,
     /// modo foto: onde a janela estaria (px de tela)
     pub foto_pos: (f32, f32),
+    /// desenhar na CPU (D2D1_RENDER_TARGET_TYPE_SOFTWARE). O alvo de DC padrão desenha na GPU e, no EndDraw, lê o
+    /// resultado de volta para o DIB esperando a GPU terminar tudo o que está na fila (vidro real, jogo): numa
+    /// superfície redesenhada na thread da interface (a barra de menus) isso travava 40-100 ms e todas as animações
+    /// do Shell pulavam quadros. Uma faixa fina com texto e ícones sai rápido na CPU e nunca espera a GPU
+    pub software: bool,
 }
 pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderTarget> {
     let (w, h) = (w.max(1), h.max(1));
@@ -239,20 +244,40 @@ pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderT
         }
         if s.w != w || s.h != h || s.mem.is_invalid() {
             s.rt = None;
-            if !s.dib.is_invalid() {
-                let _ = DeleteObject(s.dib);
-            }
             if s.mem.is_invalid() {
                 s.mem = CreateCompatibleDC(None);
             }
+            if s.mem.is_invalid() {
+                return None;
+            }
             let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-            s.dib = CreateDIBSection(s.mem, &bi, DIB_RGB_COLORS, &mut s.bits, None, 0).unwrap_or_default();
-            SelectObject(s.mem, s.dib);
+            let mut new_bits = std::ptr::null_mut();
+            let Ok(new_dib) = CreateDIBSection(s.mem, &bi, DIB_RGB_COLORS, &mut new_bits, None, 0) else { return None };
+            if new_dib.is_invalid() || new_bits.is_null() {
+                if !new_dib.is_invalid() {
+                    let _ = DeleteObject(new_dib);
+                }
+                return None;
+            }
+            let old_dib = s.dib;
+            // Select the new bitmap before deleting the old one so GDI frees it instead of failing silently.
+            SelectObject(s.mem, new_dib);
+            if !old_dib.is_invalid() {
+                let _ = DeleteObject(old_dib);
+            }
+            s.dib = new_dib;
+            s.bits = new_bits;
             s.w = w;
             s.h = h;
         }
         if s.rt.is_none() {
-            let props = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: if s.software { D2D1_RENDER_TARGET_TYPE_SOFTWARE } else { D2D1_RENDER_TARGET_TYPE_DEFAULT },
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
             let rt = d2d().CreateDCRenderTarget(&props).ok()?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             s.rt = Some(rt);
@@ -298,11 +323,12 @@ pub fn end(s: &mut Surface, layered: bool, pos: POINT) {
 pub fn free(s: &mut Surface) {
     unsafe {
         s.rt = None;
-        if !s.dib.is_invalid() {
-            let _ = DeleteObject(s.dib);
-        }
+        // DeleteDC first so s.dib is no longer selected when DeleteObject runs.
         if !s.mem.is_invalid() {
             let _ = DeleteDC(s.mem);
+        }
+        if !s.dib.is_invalid() {
+            let _ = DeleteObject(s.dib);
         }
     }
     let h = s.hwnd;
@@ -1431,34 +1457,46 @@ mod frame_clock_tests {
 }
 // ---------------------------------------------------------------------------
 // estilo dos ícones do macOS 26 (Aparência > Estilo de ícones e widgets)
-const ACCENTS: [(&str, u32); 9] = [("azul", 0x007AFF), ("roxo", 0x953D96), ("rosa", 0xF74F9E), ("vermelho", 0xE0383E), ("laranja", 0xF7821B), ("amarelo", 0xFCB827), ("verde", 0x62BA46), ("grafite", 0x8C8C8C), ("lavanda", 0x98A8D9)];
-/// Ajustes > Aparência > Cor de destaque (destaque=); "multicor" = azul
+/// Ajustes > Aparência > Cor de destaque (destaque=); "multicor" = azul. No escuro, o tom do macOS 15 para o escuro
 pub fn accent() -> Cor {
     let d = shell::setting("destaque", "azul");
-    let c = ACCENTS.iter().find(|(n, _)| *n == d).map(|x| x.1).unwrap_or(0x007AFF);
+    let c = comum::ajustes::destaque_tema(&d, dark(), crate::liquid::golden()).unwrap_or(0x007AFF);
     col(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0)
 }
 /// a cor de destaque escolhida nos Ajustes; com o azul (ou multicor) fica o azul próprio de cada lugar
 pub fn destaque_ou(padrao: Cor) -> Cor {
     let d = shell::setting("destaque", "azul");
-    if ACCENTS.iter().skip(1).any(|(n, _)| *n == d) {
+    if d != "azul" && d != "multicor" && comum::ajustes::destaque_tema(&d, dark(), crate::liquid::golden()).is_some() {
         accent()
     } else {
         padrao
     }
 }
-/// icon_style e icon_style_key memorizados por (geração dos ajustes, modo escuro): eram 2 a 4 leituras de ajuste e um
-/// format! por ícone por quadro no Dock, no Launchpad e no Spotlight
-fn estilo_memo() -> (String, String) {
-    // o Liquid Glass vem do estilo do backdrop (relido depois do ajuste): entra na chave também
-    static M: Mutex<Option<(u64, bool, bool, String, String)>> = Mutex::new(None);
-    let (g, d, lq) = (shell::geracao(), dark(), crate::liquid::on());
-    if let Some(m) = M.lock().unwrap().as_ref().filter(|m| m.0 == g && m.1 == d && m.2 == lq) {
-        return (m.3.clone(), m.4.clone());
+/// o claro/escuro, o vidro pela GPU e a cor do Tingido de um ícone, lidos juntos na interface (a grade de Apps estiliza
+/// os ícones numa thread: lá não se lê ajuste nem tema)
+#[derive(Clone, Copy)]
+pub struct IconTheme {
+    pub dark: bool,
+    pub gpu: bool,
+    pub tint: u32,
+}
+/// icon_style, icon_style_key e o IconTheme memorizados por (geração dos ajustes, modo escuro, Liquid Glass, Golden Gate,
+/// vidro pela GPU): eram 2 a 4 leituras de ajuste e um format! por ícone por quadro no Dock, no Launchpad e no Spotlight
+pub fn estilo_memo() -> (String, String, IconTheme) {
+    // o tema do backdrop pode mudar depois da leitura dos ajustes: entra na chave também
+    type Memo = Option<((u64, bool, bool, bool, bool), (String, String, IconTheme))>;
+    static M: Mutex<Memo> = Mutex::new(None);
+    let (d, lq, gg, gpu) = (dark(), crate::liquid::on(), crate::liquid::golden(), crate::backdrop::vidro_gpu());
+    let id = (shell::geracao(), d, lq, gg, gpu);
+    if let Some((_, m)) = M.lock().unwrap().as_ref().filter(|m| m.0 == id) {
+        return m.clone();
     }
-    let (st, k) = (icon_style_calc(), icon_style_key_calc());
-    *M.lock().unwrap() = Some((g, d, lq, st.clone(), k.clone()));
-    (st, k)
+    let st = icon_style_calc();
+    let destaque = if st == "padrao" { String::new() } else { shell::setting("destaque", "azul") };
+    let (k, tema) = icon_style_key_calc(&st, &destaque, d, gg, gpu);
+    let m = (st, k, tema);
+    *M.lock().unwrap() = Some((id, m.clone()));
+    m
 }
 pub fn icon_style_key() -> String {
     estilo_memo().1
@@ -1466,15 +1504,27 @@ pub fn icon_style_key() -> String {
 pub fn icon_style() -> String {
     estilo_memo().0
 }
-/// estilo + cor de destaque (para os caches: trocar a cor refaz os ícones Tingidos)
-fn icon_style_key_calc() -> String {
-    let st = icon_style_calc();
+/// estilo + cor de destaque (para os caches: trocar a cor refaz os ícones Tingidos) e a cor do Tingido
+fn icon_style_key_calc(st: &str, destaque: &str, dark: bool, golden: bool, gpu: bool) -> (String, IconTheme) {
+    let mut tema = IconTheme { dark, gpu, tint: 0 };
     if st == "padrao" {
-        st
-    } else {
-        // "/g": com o vidro pela GPU o corpo do ícone de vidro fica quase transparente (a lente do shader faz o vidro)
-        format!("{st}/{}{}{}", shell::setting("destaque", "azul"), if dark() { "/e" } else { "/c" }, if crate::backdrop::vidro_gpu() { "/g" } else { "" })
+        return (st.into(), tema);
     }
+    let azul = if golden { comum::system_color_27(0x0A84FF, dark) } else { 0 };
+    tema.tint = if destaque == "azul" || destaque == "multicor" { azul } else { comum::ajustes::destaque_tema(destaque, dark, golden).unwrap_or(azul) };
+    // "/g": com o vidro pela GPU o corpo do ícone de vidro fica quase transparente (a lente do shader faz o vidro);
+    // "/gg": a paleta do Golden Gate é outra
+    let k = format!("{st}/{destaque}{}{}{}", if dark { "/e" } else { "/c" }, if gpu { "/g" } else { "" }, if golden { "/gg" } else { "" });
+    (k, tema)
+}
+#[test]
+fn chave_e_cor_do_icone_tingido_acompanham_o_tema() {
+    let (tahoe, _) = icon_style_key_calc("tingido", "amarelo", false, false, true);
+    let (golden, g) = icon_style_key_calc("tingido", "amarelo", false, true, true);
+    assert_ne!(tahoe, golden);
+    assert_eq!(g.tint, 0xFFC726);
+    assert_eq!(icon_style_key_calc("tingido", "multicor", true, false, false).1.tint, 0);
+    assert_eq!(icon_style_key_calc("padrao", "", true, true, true).0, "padrao");
 }
 /// padrao | escuro | transparente | tingido (só com o Liquid Glass)
 fn icon_style_calc() -> String {
@@ -1493,7 +1543,7 @@ fn lr(v: f32) -> u8 {
 }
 /// Transparente e Tingido: o ícone vira uma peça de Liquid Glass (corpo translúcido, desenho branco gravado, brilho
 /// especular na borda). Tudo nos pixels (BGRA pré-multiplicado).
-fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb: f32, dark: bool) {
+fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb: f32, tema: IconTheme) {
     let (w_, h_) = (w as usize, h as usize);
     let n = w_ * h_;
     // 1) cor de fundo do ícone: a média numa faixa a ~14 % da borda do desenho
@@ -1525,13 +1575,228 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
         k += 1;
     }
     let (br_, bg_, bb_) = if cnt > 0 { ((sr / cnt as f64) as f32, (sg / cnt as f64) as f32, (sb / cnt as f64) as f32) } else { (1.0, 1.0, 1.0) };
-    let bg_l = 0.2126 * br_ + 0.7152 * bg_ + 0.0722 * bb_;
     // o quanto a borda do ícone varia de cor: num fundo de várias cores (o Mapas: ruas, verde, bege) a média não é
     // "o fundo" e quase tudo virava desenho branco
-    let espalho = if amostras.is_empty() { 0.0 } else { amostras.iter().map(|&(r, g, b)| ((r - br_).powi(2) + (g - bg_).powi(2) + (b - bb_).powi(2)).sqrt()).sum::<f32>() / amostras.len() as f32 };
+    let mut espalho = if amostras.is_empty() { 0.0 } else { amostras.iter().map(|&(r, g, b)| ((r - br_).powi(2) + (g - bg_).powi(2) + (b - bb_).powi(2)).sqrt()).sum::<f32>() / amostras.len() as f32 };
+    // fundo de duas cores com uma que manda (as Notas: a faixa amarela no alto, o resto branco): a média ficava entre
+    // as duas e o ícone inteiro virava desenho leitoso. Com uma cor em ≥ 55 % da faixa, o fundo é ela (o resto vira
+    // desenho), e o Mapas (de muitas cores, nenhuma manda) segue com a média
+    let (br_, bg_, bb_) = match cor_dominante(&amostras) {
+        Some(c) if espalho > 0.06 => {
+            espalho = 0.0;
+            c
+        }
+        _ => (br_, bg_, bb_),
+    };
     // 2) distância até a borda do formato (chamfer, duas passadas)
+    let dentro: Vec<bool> = (0..n).map(|i| px[i * 4 + 3] >= 128).collect();
+    let dist = distancia_borda(w_, h_, &dentro);
+    let s = w as f32 / 128.0;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    // 3) a placa própria do ícone: um quadrado arredondado de cor quase lisa dentro do formato (o ícone do Windows
+    // dentro da cela cinza, Epic e afins). O desenho passa a ser o que foge da cor da placa, e a placa some
+    let placa = placa_propria(w_, h_, px, &dist, (br_, bg_, bb_));
+    let (fr, fg, fb) = placa.as_ref().map(|p| p.cor).unwrap_or((br_, bg_, bb_));
+    let fundo_l = 0.2126 * fr + 0.7152 * fg + 0.0722 * fb;
+    glass_icon_pintar(w, h, px, tinted, tr, tg, tb, tema, &dist, s, cx, cy, (fr, fg, fb), fundo_l, if placa.is_some() { 0.0 } else { espalho }, placa.as_ref());
+}
+/// a placa própria achada num ícone: a máscara (cheia, com os furos do desenho), a distância até a borda dela e a cor
+struct Placa {
+    mascara: Vec<bool>,
+    dist: Vec<f32>,
+    cor: (f32, f32, f32),
+}
+/// a cor de um pixel pré-multiplicado, sem o alfa (None se quase transparente)
+fn cor_px(px: &[u8], i: usize) -> Option<(f32, f32, f32)> {
+    let a = px[i * 4 + 3] as f32 / 255.0;
+    if a < 0.5 {
+        return None;
+    }
+    Some((px[i * 4 + 2] as f32 / 255.0 / a, px[i * 4 + 1] as f32 / 255.0 / a, px[i * 4] as f32 / 255.0 / a))
+}
+fn dist_cor(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt()
+}
+/// matiz (graus) e saturação de uma cor
+fn matiz_sat(r: f32, g: f32, b: f32) -> (f32, f32) {
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let c = mx - mn;
+    let sat = if mx > 1e-3 { c / mx } else { 0.0 };
+    if c < 1e-4 {
+        return (0.0, sat);
+    }
+    let h = if mx == r {
+        ((g - b) / c).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / c + 2.0
+    } else {
+        (r - g) / c + 4.0
+    };
+    (h * 60.0, sat)
+}
+/// a cor que manda numa lista de amostras: a média das que ficam perto da amostra com mais vizinhas, se elas forem
+/// ≥ 55 % do total
+fn cor_dominante(amostras: &[(f32, f32, f32)]) -> Option<(f32, f32, f32)> {
+    if amostras.len() < 8 {
+        return None;
+    }
+    // candidatos a centro com passo ímpar (as amostras vêm aos pares, de cima e de baixo, da esquerda e da direita:
+    // um passo par só pegava um dos lados); as vizinhas contam em todas
+    let passo = (amostras.len() / 300) | 1;
+    let v = amostras;
+    let (centro, n) = v.iter().step_by(passo).map(|&c| (c, v.iter().filter(|&&o| dist_cor(c, o) < 0.12).count())).max_by_key(|x| x.1)?;
+    if (n as f32) < v.len() as f32 * 0.55 {
+        return None;
+    }
+    let media = |v: &[&(f32, f32, f32)]| {
+        let k = v.len().max(1) as f32;
+        (v.iter().map(|c| c.0).sum::<f32>() / k, v.iter().map(|c| c.1).sum::<f32>() / k, v.iter().map(|c| c.2).sum::<f32>() / k)
+    };
+    let (perto, resto): (Vec<_>, Vec<_>) = v.iter().partition(|&&o| dist_cor(centro, o) < 0.12);
+    let m = media(&perto);
+    // o resto tem de ser outra cor de verdade (a faixa amarela das Notas), não a continuação de um degradê (o fundo
+    // do Proton VPN, do branco ao cinza): aí a média é o fundo certo
+    if resto.is_empty() || dist_cor(media(&resto), m) < 0.25 {
+        return None;
+    }
+    Some(m)
+}
+/// a faixa rente à borda de uma placa onde nada vira desenho: os ícones do pacote (Tahoe) trazem um fio claro de ~1 %
+/// gravado na borda da placa, e o ícone recortado tem o serrilhado da placa; os dois viravam um segundo contorno por
+/// dentro do vidro. 0 até 1,2 % do lado, sobe até 1 em 3 %
+fn fora_da_faixa(d: f32, w: f32) -> f32 {
+    let (b0, b1) = (w * 0.012, w * 0.03);
+    ((d - b0) / (b1 - b0).max(1e-3)).clamp(0.0, 1.0)
+}
+/// a placa própria de um ícone (dentro do formato): o que não é o fundo da borda nem alcançável a partir dela pelo
+/// fundo, numa peça só, quase quadrada, cheia como um quadrado arredondado (não um círculo nem uma engrenagem), com
+/// boa parte do formato e de cor quase lisa perto da borda. None se o ícone não tem placa (o desenho já está no fundo)
+fn placa_propria(w_: usize, h_: usize, px: &[u8], dist: &[f32], fundo: (f32, f32, f32)) -> Option<Placa> {
+    let n = w_ * h_;
+    if w_ < 16 || h_ < 16 {
+        return None;
+    }
+    let faixa = (w_ as f32 * 0.03).max(2.0);
+    let perto = |i: usize| cor_px(px, i).is_some_and(|c| dist_cor(c, fundo) < 0.12);
+    // o fundo de fora: da beirada do formato para dentro, pela faixa da borda e pelos pixels da cor do fundo
+    let mut fora = vec![false; n];
+    let mut fila: Vec<usize> = Vec::new();
+    for i in 0..n {
+        if dist[i] > 0.0 && dist[i] <= faixa {
+            fora[i] = true;
+            fila.push(i);
+        }
+    }
+    while let Some(i) = fila.pop() {
+        let (x, y) = (i % w_, i / w_);
+        for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w_, i + 1), (y > 0, i.wrapping_sub(w_)), (y + 1 < h_, i + w_)] {
+            if ok && !fora[j] && dist[j] > 0.0 && perto(j) {
+                fora[j] = true;
+                fila.push(j);
+            }
+        }
+    }
+    // a maior peça do que sobrou (pixels de outra cor)
+    let resto: Vec<bool> = (0..n).map(|i| dist[i] > 0.0 && !fora[i] && px[i * 4 + 3] >= 128 && !perto(i)).collect();
+    let mut rotulo = vec![0u32; n];
+    let (mut melhor, mut melhor_n, mut prox) = (0u32, 0usize, 1u32);
+    for s0 in 0..n {
+        if !resto[s0] || rotulo[s0] != 0 {
+            continue;
+        }
+        let mut cnt = 0;
+        rotulo[s0] = prox;
+        fila.push(s0);
+        while let Some(i) = fila.pop() {
+            cnt += 1;
+            let (x, y) = (i % w_, i / w_);
+            for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w_, i + 1), (y > 0, i.wrapping_sub(w_)), (y + 1 < h_, i + w_)] {
+                if ok && resto[j] && rotulo[j] == 0 {
+                    rotulo[j] = prox;
+                    fila.push(j);
+                }
+            }
+        }
+        if cnt > melhor_n {
+            (melhor, melhor_n) = (prox, cnt);
+        }
+        prox += 1;
+    }
+    let formato = dist.iter().filter(|&&d| d > 0.0).count();
+    if melhor == 0 || (melhor_n as f32) < formato as f32 * 0.30 {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (w_, h_, 0usize, 0usize);
+    for i in 0..n {
+        if rotulo[i] == melhor {
+            let (x, y) = (i % w_, i / w_);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+    if bw / bh < 0.8 || bw / bh > 1.25 {
+        return None;
+    }
+    // a peça cheia: tudo da caixa que não se liga à beirada da caixa por fora da peça (os furos do desenho entram)
+    let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
+    let mut vazio = vec![false; cw * ch];
+    for yy in 0..ch {
+        for xx in 0..cw {
+            if (xx == 0 || yy == 0 || xx + 1 == cw || yy + 1 == ch) && rotulo[(yy + y0) * w_ + xx + x0] != melhor {
+                vazio[yy * cw + xx] = true;
+                fila.push(yy * cw + xx);
+            }
+        }
+    }
+    while let Some(k) = fila.pop() {
+        let (xx, yy) = (k % cw, k / cw);
+        for (ok, j) in [(xx > 0, k.wrapping_sub(1)), (xx + 1 < cw, k + 1), (yy > 0, k.wrapping_sub(cw)), (yy + 1 < ch, k + cw)] {
+            if ok && !vazio[j] && rotulo[(j / cw + y0) * w_ + j % cw + x0] != melhor {
+                vazio[j] = true;
+                fila.push(j);
+            }
+        }
+    }
+    let cheia = vazio.iter().filter(|v| !**v).count();
+    // quadrado arredondado: ≥ 85 % da caixa (o círculo dá 78,5 %: engrenagem, logo redondo); e a própria peça cobre a
+    // maior parte de si (o anel de uma engrenagem não)
+    if (cheia as f32) < bw * bh * 0.85 || (melhor_n as f32) < cheia as f32 * 0.60 {
+        return None;
+    }
+    let mut mascara = vec![false; n];
+    for yy in 0..ch {
+        for xx in 0..cw {
+            if !vazio[yy * cw + xx] {
+                mascara[(yy + y0) * w_ + xx + x0] = true;
+            }
+        }
+    }
+    let pd = distancia_borda(w_, h_, &mascara);
+    // a cor da placa: logo para dentro da borda dela; quase lisa (≥ 75 % das amostras perto da média)
+    let amostras: Vec<(f32, f32, f32)> = (0..n).filter(|&i| rotulo[i] == melhor && pd[i] >= faixa && pd[i] <= 2.0 * faixa).filter_map(|i| cor_px(px, i)).collect();
+    if amostras.len() < 16 {
+        return None;
+    }
+    let media = |v: &[(f32, f32, f32)]| {
+        let k = v.len().max(1) as f32;
+        let s = v.iter().fold((0f32, 0f32, 0f32), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2));
+        (s.0 / k, s.1 / k, s.2 / k)
+    };
+    let m0 = media(&amostras);
+    let perto_m: Vec<(f32, f32, f32)> = amostras.iter().copied().filter(|&c| dist_cor(c, m0) < 0.12).collect();
+    if (perto_m.len() as f32) < amostras.len() as f32 * 0.75 {
+        return None;
+    }
+    let cor = media(&perto_m);
+    if dist_cor(cor, fundo) < 0.12 {
+        return None;
+    }
+    Some(Placa { mascara, dist: pd, cor })
+}
+/// distância (px) até a borda da máscara (chamfer, duas passadas); a beirada da imagem conta como borda
+fn distancia_borda(w_: usize, h_: usize, dentro: &[bool]) -> Vec<f32> {
     let inf = 1e9f32;
-    let mut dist: Vec<f32> = (0..n).map(|i| if px[i * 4 + 3] >= 128 { inf } else { 0.0 }).collect();
+    let mut dist: Vec<f32> = dentro.iter().map(|&d| if d { inf } else { 0.0 }).collect();
     for y in 0..h_ {
         for x in 0..w_ {
             let i = y * w_ + x;
@@ -1582,11 +1847,17 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             dist[i] = d;
         }
     }
-    let s = w as f32 / 128.0;
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    dist
+}
+/// o resto do glass_icon: corpo de vidro, desenho e fio de luz, com a cor de fundo (a da placa, se o ícone tem uma)
+#[allow(clippy::too_many_arguments)]
+fn glass_icon_pintar(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb: f32, tema: IconTheme, dist: &[f32], s: f32, cx: f32, cy: f32, fundo: (f32, f32, f32), bg_l: f32, espalho: f32, placa: Option<&Placa>) {
+    let (w_, n) = (w as usize, w as usize * h as usize);
+    let (br_, bg_, bb_) = fundo;
     // vidro pela GPU: o shader desenha a lente atrás do ícone; o corpo daqui vira só um véu e o desenho fica branco
     // translúcido, como o Clear do macOS 26 (com o corpo cheio os ícones ficavam escuros e pesados)
-    let lente = crate::backdrop::vidro_gpu() && !tinted;
+    let dark = tema.dark;
+    let lente = tema.gpu && !tinted;
     let body_a = if lente {
         if dark {
             0.05
@@ -1608,6 +1879,10 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
     // o desenho: o quanto cada pixel foge da cor de fundo do ícone
     let mut fm = vec![0f32; n];
     let mut lm = vec![0f32; n];
+    // a luz do desenho: num fundo claro o desenho escuro (o "1" do Calendário, as linhas das Notas e dos Lembretes)
+    // conta como claro; senão ficava cinza apagado no escuro, e no Clear do macOS 26 todo desenho é branco
+    let mut lg = vec![0f32; n];
+    let (fundo_mat, fundo_sat) = matiz_sat(br_, bg_, bb_);
     for i in 0..n {
         let p = &px[i * 4..i * 4 + 4];
         let a = p[3] as f32 / 255.0;
@@ -1616,8 +1891,18 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
         }
         let (b, g, r) = (p[0] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[2] as f32 / 255.0 / a);
         lm[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        lg[i] = if bg_l > 0.6 && lm[i] < bg_l { lm[i].max(1.0 - lm[i]) } else { lm[i] };
         let dc = ((r - br_).powi(2) + (g - bg_).powi(2) + (b - bb_).powi(2)).sqrt();
         fm[i] = ((dc - 0.10) / 0.30).clamp(0.0, 1.0);
+        // sombra e degradê da placa: o mesmo matiz do fundo colorido, só mais escuro ou mais claro (a sombra embaixo
+        // do balão das Mensagens, o alto mais claro do Música e do Finder); não é desenho, virava um borrão branco. O
+        // mais claro só conta se a saturação quase não cai: o desenho claro tingido (a nota do Música, o envelope do
+        // Mail) é a cor do fundo misturada com branco
+        let (mat, sat) = matiz_sat(r, g, b);
+        if fundo_sat > 0.30 && sat > 0.35 && (lm[i] < bg_l || sat > fundo_sat * 0.75) {
+            let dm = (mat - fundo_mat).abs().min(360.0 - (mat - fundo_mat).abs());
+            fm[i] *= ((dm - 15.0) / 15.0).clamp(0.0, 1.0);
+        }
         // Tingido: o que é claro no original vira branco de verdade (o fundo do ícone escuro vira o vidro colorido)
         if tinted && bg_l < 0.62 {
             fm[i] = fm[i].max(((lm[i] - 0.62) / 0.22).clamp(0.0, 1.0));
@@ -1648,6 +1933,16 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             fm = claro;
         }
     }
+    // a placa não vira desenho: fora dela nada, e rente à borda dela (ou à do formato, quando a placa é o próprio
+    // formato, como nos ícones do pacote) a faixa do fio gravado e do serrilhado fica de vidro liso. Senão a borda da
+    // placa aparecia como um segundo contorno dentro do vidro
+    for i in 0..n {
+        fm[i] *= match placa {
+            Some(p) if !p.mascara[i] => 0.0,
+            Some(p) => fora_da_faixa(p.dist[i], w as f32),
+            None => fora_da_faixa(dist[i], w as f32),
+        };
+    }
     if dark {
         // escuro: peça de vidro grafite com o desenho em cinza-claro em degradê vertical
         for i in 0..n {
@@ -1668,7 +1963,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
                 continue;
             }
             let (x, y) = ((i % w_) as f32, (i / w_) as f32);
-            let (yy, l, f, d) = (y / h as f32, lm[i], fm[i], dist[i]);
+            let (yy, l, f, d) = (y / h as f32, lg[i], fm[i], dist[i]);
             let (mut o_r, mut o_g, mut o_b, mut oa) = if lente { (1.0f32, 1.0f32, 1.0f32, body_a) } else { (0.06f32, 0.06f32, 0.065f32, 0.24f32) };
             if tinted {
                 o_r = tr * 0.30;
@@ -1726,7 +2021,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             px[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, v]);
             continue;
         }
-        let (l, f) = (lm[i], fm[i]);
+        let (l, f) = (lg[i], fm[i]);
         let (x, y) = (i % w_, i / w_);
         let shadow = if y >= sh { fm[i - sh * w_] * (1.0 - f) } else { 0.0 };
         let d = dist[i];
@@ -1767,22 +2062,21 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
 }
 /// Escuro: o fundo claro do ícone vira grafite; Transparente e Tingido: o ícone vira vidro (glass_icon)
 pub fn style_icon(w: u32, h: u32, px: &mut [u8], style: &str) {
-    style_icon_com(w, h, px, style, dark());
+    style_icon_com(w, h, px, style, estilo_memo().2);
 }
-/// o mesmo, com o claro/escuro já lido (a grade de Apps chama de uma thread)
-pub fn style_icon_com(w: u32, h: u32, px: &mut [u8], style: &str, dk: bool) {
+/// o mesmo, com o tema já lido na interface (a grade de Apps chama de uma thread)
+pub fn style_icon_com(w: u32, h: u32, px: &mut [u8], style: &str, tema: IconTheme) {
     if style == "padrao" || style.is_empty() || px.len() < (w * h * 4) as usize {
         return;
     }
-    let (mut tr, mut tg, mut tb) = (0.04f32, 0.52f32, 1.0f32); // azul do Mac
-    let d = shell::setting("destaque", "azul");
-    if let Some((_, c)) = ACCENTS.iter().skip(1).find(|(n, _)| *n == d) {
-        tr = ((c >> 16) & 255) as f32 / 255.0;
-        tg = ((c >> 8) & 255) as f32 / 255.0;
-        tb = (c & 255) as f32 / 255.0;
-    }
+    let (dk, c) = (tema.dark, tema.tint);
+    let (tr, tg, tb) = if c != 0 {
+        (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0)
+    } else {
+        (0.04f32, 0.52f32, 1.0f32) // azul do Mac
+    };
     if style == "transparente" || style == "tingido" {
-        glass_icon(w, h, px, style == "tingido", tr, tg, tb, dk);
+        glass_icon(w, h, px, style == "tingido", tr, tg, tb, tema);
         return;
     }
     // Escuro: só ícone de fundo claro tem o fundo trocado
@@ -1930,6 +2224,10 @@ pub unsafe fn text(rt: &ID2D1RenderTarget, s: &str, tf: &IDWriteTextFormat, r: R
     if s.is_empty() {
         return;
     }
+    // um ícone da Segoe (ui::format com icons=true) vira o SF Symbol do macOS ou o desenho próprio
+    if comum::simbolo::texto_icone(rt, s, tf, r, b) {
+        return;
+    }
     let ws = w(s);
     rt.DrawText(&ws, tf, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
@@ -1941,6 +2239,7 @@ pub fn bitmap(rt: &ID2D1RenderTarget, w: u32, h: u32, bgra: &[u8]) -> Option<ID2
 }
 // ---------------------------------------------------------------------------
 // imagens do shell
+#[derive(Clone)]
 pub struct Img {
     pub w: u32,
     pub h: u32,
@@ -2289,12 +2588,17 @@ pub fn pasta_do_pacote(familia: &str) -> Option<String> {
         Some(from_w(&p))
     }
 }
+fn logo_do_manifesto_attr<'a>(man: &'a str, app_id: &str) -> Option<&'a str> {
+    // o Square44x44Logo da <Application Id="..."> deste app (ou o primeiro do manifesto); o Id pode vir em minúsculas (#1271)
+    let man_low = man.to_ascii_lowercase();
+    let alvo = format!("id=\"{}\"", app_id.to_ascii_lowercase());
+    let bloco = man_low.find(&alvo).map(|i| &man[i..]).unwrap_or(man);
+    let k = bloco.to_ascii_lowercase().find("square44x44logo=\"")? + "square44x44logo=\"".len();
+    Some(&bloco[k..k + bloco[k..].find('"')?])
+}
 fn logo_do_manifesto(man: &str, app_id: &str, dir: &str, px: i32) -> Option<Img> {
     let dir = dir.to_string();
-    // o Square44x44Logo da <Application Id="..."> deste app (ou o primeiro do manifesto)
-    let bloco = man.find(&format!("Id=\"{app_id}\"")).map(|i| &man[i..]).unwrap_or(&man);
-    let k = bloco.find("Square44x44Logo=\"")? + "Square44x44Logo=\"".len();
-    let logo = &bloco[k..k + bloco[k..].find('"')?];
+    let logo = logo_do_manifesto_attr(man, app_id)?;
     let (pasta, nome) = match logo.rfind(['\\', '/']) {
         Some(i) => (format!("{dir}\\{}", &logo[..i].replace('/', "\\")), &logo[i + 1..]),
         None => (dir.clone(), logo),
@@ -2472,6 +2776,10 @@ pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
             let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
             let ws = w(t);
+            // o glifo da Segoe no papel do documento vira o SF Symbol do macOS (ou o desenho próprio)
+            if comum::simbolo::texto_icone(&rt.cast().unwrap(), t, &tf, bx, &br.cast().unwrap()) {
+                return;
+            }
             rt.DrawText(&ws, &tf, &bx, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         };
         if is(&["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "cab", "iso"]) {
@@ -3271,5 +3579,14 @@ mod normalize_tests {
         normalize_mac_icon(&mut img);
         let (_, y0, _, y1) = solid_bbox(&img);
         assert!(y0 <= 4 && y1 >= 251, "y0={y0}, y1={y1}");
+    }
+
+    #[test]
+    fn logo_do_manifesto_ignora_maiusculas_no_app_id() {
+        let man = r#"<Applications>
+            <Application Id="First.App"><uap:VisualElements Square44x44Logo="Assets\First.png" /></Application>
+            <Application Id="Microsoft.Windows.ImmersiveControlPanel"><uap:VisualElements Square44x44Logo="Assets\Settings.png" /></Application>
+        </Applications>"#;
+        assert_eq!(logo_do_manifesto_attr(man, "microsoft.windows.immersivecontrolpanel"), Some(r"Assets\Settings.png"));
     }
 }

@@ -81,7 +81,7 @@ pub fn step_spring(pos: f32, vel: f32, target: f32, dt: f32, omega: f32) -> (f32
         return (target, 0.0);
     }
     let dt = dt.clamp(0.0, 0.05);
-    if comum::liquido::ligado() && !crate::anim::reduce_motion() && omega > 0.0 {
+    if comum::liquido::em_tudo() && !crate::anim::reduce_motion() && omega > 0.0 {
         // "Animações líquidas": a mola do rust-glass com o mesmo período, amortecimento SMOOTH (0,86), herdando a
         // velocidade do dedo (deslizar entre Mesas, App Exposé, Mission Control)
         let mut m = comum::liquido::Spring::new(pos);
@@ -341,7 +341,7 @@ fn load_spaces_context(st: &mut S) {
             if RegGetValueW(HKEY_CURRENT_USER, pc(&wz(&sub)), w!("Name"), RRF_RT_REG_SZ, None, Some(name.as_mut_ptr() as *mut _), Some(&mut nb)).is_ok() && name[0] != 0 {
                 from_w(&name)
             } else {
-                format!("Desktop {}", idx + 1)
+                format!("{}{}", tr("Mesa "), idx + 1)
             }
         };
         st.space_guids.push(g);
@@ -349,7 +349,7 @@ fn load_spaces_context(st: &mut S) {
     }
     if st.space_guids.is_empty() {
         st.space_guids.push(GUID::zeroed());
-        st.space_names.push("Desktop 1".into());
+        st.space_names.push(tr("Mesa 1"));
     }
     st.can_prev = st.space_cur > 0;
     st.can_next = st.space_cur + 1 < st.space_guids.len();

@@ -100,12 +100,26 @@ fn phase() -> i32 {
     PHASE.load(Ordering::SeqCst)
 }
 /// Bloqueio real pelo Windows.
+static LOCK_FAILED: AtomicBool = AtomicBool::new(false);
+/// o último pedido de bloqueio falhou?
+pub fn lock_failed() -> bool {
+    LOCK_FAILED.load(Ordering::SeqCst)
+}
+/// Bloqueio real pelo Windows; se ele recusar, desconecta a sessão (tela de login). Se nada travar, avisa.
 fn lock_windows() {
+    LOCK_FAILED.store(false, Ordering::SeqCst);
     unsafe {
-        if LockWorkStation().is_err() {
-            let _ = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, false);
-        }
+        let Err(e) = LockWorkStation() else { return };
+        log!("bloqueio: LockWorkStation falhou ({e})");
+        let Err(e) = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, false) else { return };
+        log!("bloqueio: WTSDisconnectSession também falhou ({e}): a tela NÃO foi bloqueada");
     }
+    LOCK_FAILED.store(true, Ordering::SeqCst);
+    std::thread::spawn(|| unsafe {
+        let text = wz(&tr("O Windows não deixou bloquear a tela. Este computador continua desbloqueado."));
+        let title = wz(&tr("A tela não foi bloqueada"));
+        MessageBoxW(None, pc(&text), pc(&title), MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+    });
 }
 fn enabled() -> bool {
     shell::setting("bloqueio", "1") != "0"
@@ -397,6 +411,10 @@ fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 unsafe fn glyph(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, g: u16, size: f32, c: Ponto) {
+    // o SF Symbol do macOS quando a SF Pro está no PC (a tela de bloqueio do Mac usa os símbolos)
+    if comum::simbolo::segoe(&dc.cast().unwrap(), g, (c.x, c.y), size, &br.cast().unwrap()) {
+        return;
+    }
     if let Some(l) = lay(&String::from_utf16_lossy(&[g]), &ui::icon_family(), size, DWRITE_FONT_WEIGHT_NORMAL, 60.0, false) {
         let mut tm = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut tm);
@@ -584,9 +602,9 @@ fn battery_line() -> String {
     let txt = if secs != u32::MAX {
         let m = secs / 60;
         if m >= 60 {
-            format!("{}h {}m", m / 60, m % 60)
+            comum::tempodetela::horas_min(m / 60, m % 60)
         } else {
-            format!("{m}m")
+            comum::tempodetela::minutos(m)
         }
     } else {
         format!("{}%", ps.BatteryLifePercent)

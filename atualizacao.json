@@ -1,16 +1,16 @@
 {
-  "tag_name": "build-71",
-  "name": "build-71",
-  "published_at": "2026-12-16T08:13:41Z",
+  "tag_name": "build-74",
+  "name": "build-74",
+  "published_at": "2026-12-27T01:59:29Z",
   "html_url": "https://gitlab.com/renzyx/WacOS/-/tree/downloads",
-  "commit": "c1007f1695f326739a1525ab99bde6c9f113f584",
-  "body": "- 79 community pull requests from 26 contributors.\n- Screen Time in Settings, and export/import/reset of your preferences.\n- Default Apps, folder slideshow wallpaper and Siri's new wave effect.\n- Mac buttons back on Helium and Thorium; new VS Code and Rust Discord supported.\n- Spotlight no longer crashes on some app icons.\n- Alerts: Alt+F4 no longer leaves a blank box; long alerts fit the screen.\n- Dock background follows the icons; the side Dock is no longer cut.\n- Apps no longer freeze for seconds after an update.",
+  "commit": "dbe4bf2089af90a6e262ee8c44163d9e9a879add",
+  "body": "- 53 community bug-fix pull requests from 14 contributors; a stability build.\n- Borderless fullscreen games no longer sit under the menu bar.\n- Finder stays usable while copying; no startup freeze with Wallpaper Engine.\n- Rebooting no longer brings back an old WacOS version.\n- Mouse wheel no longer changes the volume everywhere.\n- Tray-only apps no longer open a second copy from the Dock.\n- Dock glass opacity works; lighter Launchpad.\n- Safari comes in a later build.",
   "assets": [
     {
-      "name": "WacOS-build-71.zip",
-      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-71.zip",
-      "digest": "sha256:a1c0dceeac3ab3d3e1ed2399a9f69e7ea74282a98f90439749457752400091c6",
-      "size": 217557421
+      "name": "WacOS-build-74.zip",
+      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-74.zip",
+      "digest": "sha256:4cfba02f8bd5963f474c80afcb88d0c619b8d44b48182f59c9cfd31900d0e032",
+      "size": 227389752
     }
   ]
 }

@@ -455,7 +455,7 @@ pub fn wifi() -> Page {
         p.groups.push(other);
     }
     if !cur.is_empty() {
-        p.groups.push(g0(vec![button(&format!("{}{}”", tr("Desconectar de “"), cur), "Desconectar", || {
+        p.groups.push(g0(vec![button(&format!("{}{}{}", tr("Desconectar de “"), cur, tr("”")), "Desconectar", || {
             sys::wifi_disconnect();
             rebuild();
         }, "")]));
@@ -535,10 +535,29 @@ pub fn bluetooth() -> Page {
         mine.rows.push(note("Nenhum dispositivo emparelhado."));
     }
     p.groups.push(mine);
-    p.groups.push(g(vec![button("Novo dispositivo", "Adicionar…", || {
-        let s = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
-        shell_open(&format!("{s}\\System32\\DevicePairingWizard.exe"), None);
-    }, "")], "Dispositivos Próximos", ""));
+    // Dispositivos Próximos, como no Mac: a busca roda enquanto a página está aberta (bt_parear.rs), sem o assistente
+    // "Adicionar um dispositivo" do Windows
+    crate::bt_parear::buscar();
+    let mut perto = g(vec![], "Dispositivos Próximos", "");
+    let pareando = crate::bt_parear::pareando();
+    for a in crate::bt_parear::achados() {
+        let (id, nm) = (a.id.clone(), a.nome.clone());
+        let rotulo = if pareando == a.id { "Conectando…" } else { "Conectar" };
+        perto.rows.push(button(&a.nome, rotulo, move || crate::bt_parear::parear(id.clone(), nm.clone()), ""));
+    }
+    let erro = crate::bt_parear::erro();
+    if !erro.is_empty() {
+        perto.rows.push(note(&erro));
+    }
+    if crate::bt_parear::buscando() {
+        perto.rows.push(note("Procurando…"));
+    } else if perto.rows.is_empty() {
+        perto.rows.push(button("Nenhum dispositivo encontrado. Coloque o acessório no modo de emparelhamento.", "Procurar de Novo", || {
+            crate::bt_parear::buscar();
+            rebuild();
+        }, ""));
+    }
+    p.groups.push(perto);
     p.groups.push(crate::w_rede::grupo_bt());
     p.groups.push(plain(buttons(vec![("Avançado…", f0(|| open_uri("ms-settings:bluetooth")))])));
     p
@@ -593,7 +612,6 @@ pub fn energia() -> Page {
     }
     p.groups.push(g0(vec![popup("Modo de Energia", &["Economia de Energia", "Equilibrado", "Melhor Desempenho"], sys::power_mode, sys::set_power_mode)]));
     p.groups.push(g0(vec![
-        popup_v("Desligar a tela quando inativo", minute_labels("Após "), || minute_index(sys::display_off_minutes()), |i| sys::set_display_off_minutes(MINUTES[i as usize])),
         popup_v("Repousar quando inativo", minute_labels("Após "), || minute_index(sys::sleep_minutes()), |i| sys::set_sleep_minutes(MINUTES[i as usize])),
     ]));
     // App Nap do Mac (shell\memoria.cpp): o Shell põe no modo eficiência do Windows quem está fora de vista
@@ -615,9 +633,9 @@ pub fn energia() -> Page {
     ]));
     // Modo Jogo do Mac (shell\jogo.cpp): jogo na frente → o Shell desliga o que mais pesa até o jogo fechar
     let (a, b) = set_toggle("modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "When a game starts up, WacOS disables the real glass, the mouse tracking effects, and Active Corners, and uses less processing power until the game closes. It also frees up WacOS video memory and pauses listening for the assistant's name. Games that are not recognized can be added to the games.txt file in the settings folder.")]));
+    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.")]));
     let (a, b) = set_toggle("aviso_modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Notify me when Game Mode is enabled.", a, b, "It displays \"Game Mode on\" at the top of the screen for a few seconds when a game is recognized.")]));
+    p.groups.push(g0(vec![toggle("Avisar quando o Modo Jogo ligar", a, b, "Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.")]));
     p.groups.extend(crate::w_energia::grupos()); // tampa, botão de ligar, hibernar e Economia de Bateria
     p.groups.push(plain(buttons(vec![("Opções de Energia…", f0(|| open_uri("ms-settings:powersleep")))])));
     p
@@ -671,7 +689,7 @@ pub fn sobre() -> Page {
     p
 }
 // ---- Atualização do WacOS pelo GitHub (tools\atualizar-github.ps1). Ao abrir a página o Ajustes confere sozinho,
-// numa thread, a versão instalada (bin\versao.txt), a mais nova publicada e os commits que faltam; o botão só
+// numa thread, a versão instalada (bin\versao.txt), a mais nova publicada e as notas da versão; o botão só
 // aparece quando há o que instalar e roda o mesmo script, que baixa e troca só o que mudou.
 #[derive(Clone, Default)]
 struct Upd {
@@ -826,19 +844,19 @@ pub fn atualizacao() -> Page {
         }),
     ];
     if tem {
-        let label = if u.faltam.is_empty() { tr("Há uma versão nova do WacOS.") } else { format!("{}{}", u.faltam.len(), tr(if u.faltam.len() == 1 { " mudança para instalar." } else { " mudanças para instalar." })) };
+        let label = tr("Há uma versão nova do WacOS.");
         rows.push(button(&label, "Atualizar Agora", || {
             // o instalador do WacOS (WacOSSetup.exe, na pasta da instalação): baixa, confere e instala, com janela própria
             let setup = format!("{}\\WacOSSetup.exe", upd_root());
-            if !std::path::Path::new(&upd_script()).exists() {
-                // issue #326: sem a instalação normal, a página da versão nova (o WacOS-Rust.zip está nela)
-                shell_open("https://github.com/renzyxreal/WacOS", None);
-                return;
-            }
             if std::path::Path::new(&setup).exists() {
                 if !shell_open(&setup, Some("--atualizar")) {
                     app2d::message_box(&tr("Não foi possível abrir o instalador do WacOS."), "WacOS", MB_OK | MB_ICONERROR);
                 }
+                return;
+            }
+            if !std::path::Path::new(&upd_script()).exists() {
+                // issue #326: sem a instalação normal, a página da versão nova (o WacOS-Rust.zip está nela)
+                shell_open("https://github.com/renzyxreal/WacOS", None);
                 return;
             }
             let mut c = wz(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"", upd_script()));
@@ -872,9 +890,9 @@ pub fn atualizacao() -> Page {
     if tem && !u.faltam.is_empty() {
         let mut ch: Vec<Row> = u.faltam.iter().take(15).map(|f| note(&format!("• {f}"))).collect();
         if u.faltam.len() > 15 {
-            ch.push(note(&format!("… +{}", u.faltam.len() - 15)));
+            ch.push(note("…"));
         }
-        p.groups.push(g(ch, "O que falta", ""));
+        p.groups.push(g(ch, &tr_pick("Notas da versão", "Release notes"), ""));
     }
     crate::w_update::adicionar(&mut p, &format!("{} ({})", i.windows, i.build));
     p
@@ -1560,7 +1578,7 @@ pub fn aparencia_golden() -> Page {
     // issue #33: a foto é lida uma vez, ao montar a página (não a cada quadro)
     let mut photo = std::env::var("USERPROFILE").map(|p| format!("{p}\\Pictures\\Wallpapers macOS\\macOS 27\\macos-27-golden-4096x2160-27635.jpg")).unwrap_or_default();
     if photo.is_empty() || !std::path::Path::new(&photo).exists() {
-        photo = sys::wallpaper();
+        photo = sys::wallpaper_rapido(); // sem COM ao Explorador ao montar a página
     }
     let mut prev = custom(196.0, move |c, rr| unsafe {
         text(c, "Liquid Glass", rf(rr.left + 10.0, rr.top + 9.5, rr.left + 160.0, rr.top + 29.5), &c.body, c.text);
@@ -1667,7 +1685,8 @@ pub fn aparencia_golden() -> Page {
                     c.rt.FillGeometry(&pg, &c.br, None);
                 }
             } else {
-                fill_ellipse(c, m, 11.75, gg_rgb(GG_COLS[k]));
+                let color = if crate::golden() { comum::accent_rgb(GG_KEYS[k], c.dark, true).unwrap_or(GG_COLS[k]) } else { GG_COLS[k] };
+                fill_ellipse(c, m, 11.75, gg_rgb(color));
             }
             if k == sel {
                 // anel na cor de destaque, com um respiro da cor da caixa
@@ -1752,7 +1771,7 @@ pub fn aparencia_golden() -> Page {
                 let on = (k == 1) == auto_on;
                 let m = pt(*x, cy);
                 if on {
-                    fill_ellipse(c, m, 7.0, c.accent);
+                    fill_ellipse(c, m, 7.0, crate::cor_controle(c));
                     fill_ellipse(c, m, 2.8, col(1.0, 1.0, 1.0, 1.0));
                 } else {
                     fill_ellipse(c, m, 7.0, if c.dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.08) });

@@ -275,10 +275,25 @@ fn decode_stream(wic: &IWICImagingFactory, st: &IStream) -> Option<(u32, u32, Ve
 struct Gif {
     w: u32,
     h: u32,
-    quadros: Vec<(Vec<u8>, u32)>,
-    i: usize,
+    decoder: IWICBitmapDecoder,
+    canvas: Vec<u8>,
+    next: u32,
+    count: u32,
 }
-static GIF: std::sync::Mutex<Option<Gif>> = std::sync::Mutex::new(None);
+// WIC decoder and its stream stay on the UI apartment.
+static GIF: Global<Option<Gif>> = Global::new(None);
+fn gif_bytes(w: u32, h: u32) -> Option<usize> {
+    let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (bytes > 0 && bytes <= 64 * 1024 * 1024).then_some(bytes)
+}
+
+#[test]
+fn gif_frame_budget() {
+    assert_eq!(gif_bytes(1920, 1080), Some(8294400));
+    assert_eq!(gif_bytes(u32::MAX, u32::MAX), None);
+    assert_eq!(gif_bytes(8192, 8192), None);
+}
+
 const T_GIF: usize = 8;
 fn meta_u32(q: &IWICMetadataQueryReader, k: &str) -> Option<u32> {
     let kw = wz(k);
@@ -303,66 +318,72 @@ fn decode_gif(wic: &IWICImagingFactory, st: &IStream) -> Option<Gif> {
             let fr = dec.GetFrame(0).ok()?;
             fr.GetSize(&mut w_, &mut h).ok()?;
         }
-        if w_ as u64 * h as u64 * n as u64 * 4 > 600 * 1024 * 1024 {
-            return None; // grande demais para guardar todos os quadros: fica o primeiro, como antes
-        }
-        let mut tela = vec![0u8; (w_ * h * 4) as usize];
-        let mut quadros = Vec::with_capacity(n as usize);
-        for k in 0..n {
-            let fr = dec.GetFrame(k).ok()?;
-            let q = fr.GetMetadataQueryReader().ok();
-            let m = |key: &str| q.as_ref().and_then(|q| meta_u32(q, key)).unwrap_or(0);
-            let (fx, fy, desc, atraso) = (m("/imgdesc/Left"), m("/imgdesc/Top"), m("/grctlext/Disposal"), m("/grctlext/Delay"));
-            let cv = wic.CreateFormatConverter().ok()?;
-            cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-            let (mut fw, mut fh) = (0, 0);
-            cv.GetSize(&mut fw, &mut fh).ok()?;
-            let mut px = vec![0u8; (fw * fh * 4) as usize];
-            cv.CopyPixels(std::ptr::null(), fw * 4, &mut px).ok()?;
-            let antes = if desc == 3 { Some(tela.clone()) } else { None };
-            for y in 0..fh {
-                let ty = fy + y;
-                if ty >= h {
+        Some(Gif { w: w_, h, decoder: dec, canvas: vec![0; gif_bytes(w_, h)?], next: 0, count: n })
+    }
+}
+
+fn next_gif_frame(wic: &IWICImagingFactory, gif: &mut Gif) -> Option<(Vec<u8>, u32)> {
+    let (w_, h, k) = (gif.w, gif.h, gif.next);
+    let dec = &gif.decoder;
+    let tela = &mut gif.canvas;
+    if k == 0 {
+        tela.fill(0);
+    }
+    unsafe {
+        let fr = dec.GetFrame(k).ok()?;
+        let q = fr.GetMetadataQueryReader().ok();
+        let m = |key: &str| q.as_ref().and_then(|q| meta_u32(q, key)).unwrap_or(0);
+        let (fx, fy, desc, atraso) = (m("/imgdesc/Left"), m("/imgdesc/Top"), m("/grctlext/Disposal"), m("/grctlext/Delay"));
+        let cv = wic.CreateFormatConverter().ok()?;
+        cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let (mut fw, mut fh) = (0, 0);
+        cv.GetSize(&mut fw, &mut fh).ok()?;
+        let mut px = vec![0u8; gif_bytes(fw, fh)?];
+        cv.CopyPixels(std::ptr::null(), fw * 4, &mut px).ok()?;
+        let antes = if desc == 3 { Some(tela.clone()) } else { None };
+        for y in 0..fh {
+            let ty = fy + y;
+            if ty >= h {
+                break;
+            }
+            for x in 0..fw {
+                let tx = fx + x;
+                if tx >= w_ {
                     break;
                 }
-                for x in 0..fw {
-                    let tx = fx + x;
-                    if tx >= w_ {
-                        break;
-                    }
-                    let s_ = ((y * fw + x) * 4) as usize;
-                    if px[s_ + 3] == 0 {
-                        continue; // transparente: fica o que já estava
-                    }
-                    let d = ((ty * w_ + tx) * 4) as usize;
-                    tela[d..d + 4].copy_from_slice(&px[s_..s_ + 4]);
+                let s_ = ((y * fw + x) * 4) as usize;
+                if px[s_ + 3] == 0 {
+                    continue; // transparente: fica o que já estava
                 }
-            }
-            // atraso em centésimos; 0 ou 1 os navegadores tratam como 100 ms
-            let ms = if atraso <= 1 { 100 } else { atraso * 10 };
-            quadros.push((tela.clone(), ms));
-            match desc {
-                2 => {
-                    for y in fy..(fy + fh).min(h) {
-                        for x in fx..(fx + fw).min(w_) {
-                            let d = ((y * w_ + x) * 4) as usize;
-                            tela[d..d + 4].fill(0);
-                        }
-                    }
-                }
-                3 => {
-                    if let Some(a_) = antes {
-                        tela = a_;
-                    }
-                }
-                _ => {}
+                let d = ((ty * w_ + tx) * 4) as usize;
+                tela[d..d + 4].copy_from_slice(&px[s_..s_ + 4]);
             }
         }
-        Some(Gif { w: w_, h, quadros, i: 0 })
+        // atraso em centésimos; 0 ou 1 os navegadores tratam como 100 ms
+        let ms = if atraso <= 1 { 100 } else { atraso * 10 };
+        let displayed = tela.clone();
+        match desc {
+            2 => {
+                for y in fy..(fy + fh).min(h) {
+                    for x in fx..(fx + fw).min(w_) {
+                        let d = ((y * w_ + x) * 4) as usize;
+                        tela[d..d + 4].fill(0);
+                    }
+                }
+            }
+            3 => {
+                if let Some(a_) = antes {
+                    *tela = a_;
+                }
+            }
+            _ => {}
+        }
+        gif.next = (k + 1) % gif.count;
+        Some((displayed, ms))
     }
 }
 fn gif_para() {
-    *GIF.lock().unwrap() = None;
+    *GIF.get() = None;
     unsafe {
         let _ = KillTimer(a().hwnd, T_GIF);
     }
@@ -377,15 +398,15 @@ fn gif_tick() {
         return;
     }
     let Some(rt) = a.rt.clone() else { return };
-    let mut g = GIF.lock().unwrap();
-    let Some(gf) = g.as_mut() else { return };
-    gf.i = (gf.i + 1) % gf.quadros.len();
-    let (px, ms) = (&gf.quadros[gf.i].0, gf.quadros[gf.i].1);
-    a.pages[0].bmp = make_bitmap(&rt, gf.w, gf.h, px);
+    let Some(gf) = GIF.get().as_mut() else { return };
+    let Some((px, ms)) = next_gif_frame(&a.wic, gf) else {
+        gif_para();
+        return;
+    };
+    a.pages[0].bmp = make_bitmap(&rt, gf.w, gf.h, &px);
     unsafe {
         SetTimer(a.hwnd, T_GIF, ms.max(20), None);
     }
-    drop(g);
     invalidate();
 }
 
@@ -532,14 +553,13 @@ fn open(path: &str) {
                 a.img_w = w_;
                 a.img_h = h;
                 if ext_of(path) == "gif" {
-                    let p2 = wz(path);
-                    if let Some(g) = unsafe { SHCreateStreamOnFileEx(pc(&p2), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, FALSE, None) }.ok().and_then(|st| decode_gif(&a.wic, &st)) {
-                        let ms = g.quadros[0].1;
-                        if g.w == w_ && g.h == h {
+                    // from memory: the decoder lives as long as the animation and must not hold the file open
+                    if let Some(mut g) = std::fs::read(path).ok().and_then(|b| unsafe { SHCreateMemStream(Some(&b)) }).and_then(|st| decode_gif(&a.wic, &st)) {
+                        if let Some((frame, ms)) = next_gif_frame(&a.wic, &mut g).filter(|_| g.w == w_ && g.h == h) {
                             // o primeiro quadro montado (com a posição certa) vale também para a imagem editável
-                            a.img_px = g.quadros[0].0.clone();
+                            a.img_px = frame;
                             a.pages[0].bmp = make_bitmap(&rt, w_, h, &a.img_px);
-                            *GIF.lock().unwrap() = Some(g);
+                            *GIF.get() = Some(g);
                             if a.foto.is_none() {
                                 unsafe {
                                     SetTimer(a.hwnd, T_GIF, ms.max(20), None);
@@ -562,6 +582,21 @@ fn open(path: &str) {
 fn load_list(file: &str) {
     a().list = app2d::read_lines(std::path::Path::new(file)).into_iter().map(|l| l.trim_start_matches('\u{FEFF}').to_string()).filter(|l| !l.is_empty() && (is_image(l) || is_pdf(l))).collect();
 }
+/// a marcação ou o corte ainda não exportados: pergunta antes de trocar de arquivo ou fechar. false = ficar neste
+fn pode_largar() -> bool {
+    commit_text();
+    if !a().dirty {
+        return true;
+    }
+    match message_box(&tr("Exportar a marcação antes de fechar?"), &tr("Pré-Visualização"), MB_YESNOCANCEL | MB_ICONWARNING) {
+        IDCANCEL => false,
+        IDYES => {
+            export();
+            !a().dirty
+        }
+        _ => true,
+    }
+}
 fn neighbor(dir: i32) {
     if a().pdf || a().path.is_empty() {
         return;
@@ -572,7 +607,9 @@ fn neighbor(dir: i32) {
             let n = a().list.len() as i32;
             if n > 1 {
                 let p = a().list[((i as i32 + dir + n) % n) as usize].clone();
-                open(&p);
+                if pode_largar() {
+                    open(&p);
+                }
                 return;
             }
         }
@@ -590,7 +627,9 @@ fn neighbor(dir: i32) {
     }
     let n = files.len() as i32;
     let p = files[((i as i32 + dir + n) % n) as usize].clone();
-    open(&p);
+    if pode_largar() {
+        open(&p);
+    }
 }
 
 // ---- geometria
@@ -746,9 +785,10 @@ fn drop_res() {
         create_res();
         let (z, f, ro, sx, sy) = (a().zoom, a().fit, a().rot, a().sx, a().sy);
         let p = a().path.clone();
-        let anns = std::mem::take(&mut a().anns);
+        let (anns, dirty) = (std::mem::take(&mut a().anns), a().dirty);
         open(&p);
         let a = a();
+        a.dirty = dirty;
         (a.zoom, a.fit, a.rot, a.sx, a.sy, a.anns) = (z, f, ro, sx, sy, anns);
     }
 }
@@ -1100,6 +1140,12 @@ fn txt(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, s: &str, tf: &IDWriteT
     unsafe { rt.DrawText(&w(s), tf, &r, br, if clip { D2D1_DRAW_TEXT_OPTIONS_CLIP } else { D2D1_DRAW_TEXT_OPTIONS_NONE }, DWRITE_MEASURING_MODE_NATURAL) }
 }
 fn glyph(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, g: u16, r: RectF) {
+    // o SF Symbol do macOS quando a SF Pro está no PC; senão o glifo da Segoe
+    unsafe {
+        if comum::simbolo::segoe(rt, g, ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0), a().tf_icon.GetFontSize(), &br.cast().unwrap()) {
+            return;
+        }
+    }
     unsafe { rt.DrawText(&[g], &a().tf_icon, &r, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL) }
 }
 fn c2(dark: bool, d: Cor, l: Cor) -> Cor {
@@ -1505,9 +1551,54 @@ fn ocr_max_scroll() -> f32 {
     (a().ocr_altura - vis).max(0.0)
 }
 
+/// os pixels da pagina atual com as marcacoes (anotacoes) desenhadas por cima
+fn pagina_pixels_com_anotacoes() -> Option<(Vec<u8>, u32, u32)> {
+    commit_text();
+    if a().pages.is_empty() {
+        return pagina_pixels();
+    }
+    let page = if a().pdf { current_page() } else { 0 };
+    let tem_anns = a().anns.iter().any(|x| x.page == page as i32);
+    if !tem_anns {
+        return pagina_pixels();
+    }
+    if !a().pdf && a().rot != 0 {
+        bake_rotation();
+    }
+    let (wd, ht) = if a().pdf { (a().pages[page].pw, a().pages[page].ph) } else { (a().img_w, a().img_h) };
+    let vazio = if a().pdf { a().pages[page].px.is_empty() } else { a().img_px.is_empty() };
+    if vazio || wd == 0 || ht == 0 {
+        return pagina_pixels();
+    }
+    unsafe {
+        let wb = a().wic.CreateBitmap(wd, ht, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).ok()?;
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let rt: ID2D1RenderTarget = d2d().CreateWicBitmapRenderTarget(&wb, &props).ok()?.cast().ok()?;
+        let src = if a().pdf { &a().pages[page].px } else { &a().img_px };
+        let img = make_bitmap(&rt, wd, ht, src)?;
+        rt.BeginDraw();
+        rt.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        rt.DrawBitmap(&img, Some(&rf(0.0, 0.0, wd as f32, ht as f32)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        let z = wd as f32 / a().pages[page].w;
+        for an in a().anns.clone().iter().filter(|x| x.page == page as i32) {
+            draw_ann(&rt, an, rf(0.0, 0.0, wd as f32, ht as f32), z);
+        }
+        rt.EndDraw(None, None).ok()?;
+        let stride = wd * 4;
+        let mut out = vec![0u8; (stride * ht) as usize];
+        wb.CopyPixels(std::ptr::null(), stride, &mut out).ok()?;
+        Some((out, wd, ht))
+    }
+}
+
 /// a pagina atual para a area de transferencia (CF_DIB), como o Copiar do Snipping Tool
 fn copiar_pagina() {
-    let Some((px, w, h)) = pagina_pixels() else { return };
+    let Some((px, w, h)) = pagina_pixels_com_anotacoes() else { return };
     let (w, h) = (w as i32, h as i32);
     if w <= 0 || h <= 0 || px.len() < (w as usize * h as usize * 4) {
         return;
@@ -1638,6 +1729,9 @@ fn open_dialog() {
     let f = tr("Imagens e PDF");
     let t = tr("Todos");
     if let Some(p) = pick_file(false, &[(&f, "*.pdf;*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.heic;*.ico"), (&t, "*.*")], None, None) {
+        if !pode_largar() {
+            return;
+        }
         open(&p);
     }
 }
@@ -1707,9 +1801,10 @@ fn imprime_pagina(dc: HDC, mut px: Vec<u8>, w_: u32, h: u32) {
         StretchDIBits(dc, (pw - dw) / 2, (ph - dh) / 2, dw, dh, 0, 0, w_ as i32, h as i32, Some(px.as_ptr() as *const c_void), &bi, DIB_RGB_COLORS, SRCCOPY);
     }
 }
+/// Imprimir: a folha Imprimir do Mac (o Shell a mostra num processo à parte, --folha-imprimir) no lugar do
+/// PrintDlgEx do Windows; as escolhas voltam numa linha (comum::impressao) e o DC sai com elas no DEVMODE
 fn imprimir() {
     use comum::windows::Win32::Storage::Xps::*;
-    use comum::windows::Win32::UI::Controls::Dialogs::*;
     let app = a();
     if !app.pdf && app.img_px.is_empty() {
         let p = wz(&app.path);
@@ -1723,52 +1818,29 @@ fn imprimir() {
     }
     let app = a();
     let total = app.pages.len().max(1) as u32;
-    let mut faixas = [PRINTPAGERANGE::default(); 16];
-    let mut pd = PRINTDLGEXW::default();
-    pd.lStructSize = std::mem::size_of::<PRINTDLGEXW>() as u32;
-    pd.hwndOwner = app.hwnd;
-    pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOCURRENTPAGE | if app.pdf { PRINTDLGEX_FLAGS(0) } else { PD_NOPAGENUMS };
-    pd.nStartPage = START_PAGE_GENERAL;
-    pd.nCopies = 1;
-    pd.nMinPage = 1;
-    pd.nMaxPage = total;
-    pd.nMaxPageRanges = 16;
-    pd.lpPageRanges = faixas.as_mut_ptr();
-    let ok = unsafe { PrintDlgExW(&mut pd) }.is_ok() && pd.dwResultAction == PD_RESULT_PRINT && !pd.hDC.is_invalid();
-    unsafe {
-        if !pd.hDevMode.is_invalid() {
-            let _ = comum::windows::Win32::Foundation::GlobalFree(pd.hDevMode);
-        }
-        if !pd.hDevNames.is_invalid() {
-            let _ = comum::windows::Win32::Foundation::GlobalFree(pd.hDevNames);
-        }
-    }
-    if !ok {
-        if !pd.hDC.is_invalid() {
-            unsafe {
-                let _ = DeleteDC(pd.hDC);
-            }
-        }
-        return;
-    }
-    let mut paginas: Vec<u32> = Vec::new();
-    if app.pdf && (pd.Flags & PD_PAGENUMS).0 != 0 {
-        for f in &faixas[..pd.nPageRanges as usize] {
-            for n in f.nFromPage.max(1)..=f.nToPage.min(total) {
-                paginas.push(n - 1);
-            }
-        }
-    } else {
-        paginas = (0..total).collect();
-    }
-    let dc = pd.hDC.0 as isize;
     let path = app.path.clone();
     let nome = path.rsplit(['\\', '/']).next().unwrap_or("").to_string();
     let pdf = app.pdf;
     let img = if pdf { Vec::new() } else { app.img_px.clone() };
     let (iw, ih) = (app.img_w, app.img_h);
     std::thread::spawn(move || {
-        let dc = HDC(dc as *mut c_void);
+        let saida = std::env::temp_dir().join(format!("wacos-imprimir-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&saida);
+        let shell = std::env::current_exe().map(|e| e.with_file_name(comum::nomes::EXE_SHELL)).unwrap_or_default();
+        let st = std::process::Command::new(&shell)
+            .arg(format!("--folha-imprimir={}", saida.display()))
+            .arg(format!("--paginas={}", if pdf { total } else { 1 }))
+            .arg(format!("--nome={nome}"))
+            .status();
+        let linha = std::fs::read_to_string(&saida).unwrap_or_default();
+        let _ = std::fs::remove_file(&saida);
+        if !st.as_ref().is_ok_and(|s| s.success()) {
+            eprintln!("imprimir: a folha do Shell não abriu ({st:?})");
+            return;
+        }
+        let Some(o) = comum::impressao::Opcoes::de_linha(&linha) else { return }; // Cancelar
+        let Some(dc) = comum::impressao::cria_dc(&o) else { return };
+        let paginas = if pdf { comum::impressao::paginas(&o.paginas, total) } else { vec![0] };
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let wn = wz(&nome);
@@ -1860,6 +1932,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             return LRESULT(HTCAPTION as isize);
         }
+        if a().unified && m == WM_SETTEXT {
+            return comum::app2d::troca_titulo(h, || DefWindowProcW(h, m, w_, l));
+        }
         match m {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -1929,7 +2004,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let keys = loword(w_.0) as u32;
                 let p = screen_to_client(h, l);
                 if a().ocr && m == WM_MOUSEWHEEL {
-                    a().ocr_scroll = (a().ocr_scroll - d * 36.0).clamp(0.0, ocr_max_scroll());
+                    comum::liquido::rolar_campo(&mut a().ocr_scroll, -d * 36.0, ocr_max_scroll(), h); // rolagem com mola e elástico (Animações líquidas)
                     invalidate();
                     return LRESULT(0);
                 }
@@ -1937,7 +2012,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     set_zoom(zoom() * 1.15f32.powf(d), Some(p));
                 } else if (p.x as f32 / sc()) < side_w() {
                     // a coluna rola sozinha
-                    a().thumb_scroll = (a().thumb_scroll - d * 80.0).clamp(0.0, (a().thumb_total - view_size().1).max(0.0));
+                    comum::liquido::rolar_campo(&mut a().thumb_scroll, -d * 80.0, (a().thumb_total - view_size().1).max(0.0), h); // rolagem com mola e elástico (Animações líquidas)
                     invalidate();
                 } else if m == WM_MOUSEHWHEEL || keys & 0x0004 != 0 {
                     scroll(if m == WM_MOUSEHWHEEL { d * 60.0 } else { -d * 60.0 }, 0.0);
@@ -2246,26 +2321,19 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let hd = HDROP(w_.0 as *mut c_void);
                 let mut b = [0u16; 520];
                 let n = DragQueryFileW(hd, 0, Some(&mut b));
-                if n > 0 {
+                if n > 0 && pode_largar() {
                     open(&from_w(&b[..n as usize]));
                 }
                 DragFinish(hd);
             }
             WM_CLOSE => {
-                if a().dirty && !a().anns.is_empty() {
-                    let r = message_box(&tr("Exportar a marcação antes de fechar?"), &tr("Pré-Visualização"), MB_YESNOCANCEL | MB_ICONWARNING);
-                    if r == IDCANCEL {
-                        return LRESULT(0);
-                    }
-                    if r == IDYES {
-                        export();
-                        if a().dirty {
-                            return LRESULT(0);
-                        }
-                    }
+                if !pode_largar() {
+                    return LRESULT(0);
                 }
                 let _ = DestroyWindow(h);
             }
+            // sair da conta ou desligar: pergunta pela marcação como no fechar
+            WM_QUERYENDSESSION => return LRESULT(pode_largar() as isize),
             WM_DESTROY => {
                 let (mx, cv) = fila();
                 mx.lock().unwrap().quit = true;
@@ -2419,6 +2487,7 @@ fn main() {
         };
         a().hwnd = h;
         app2d::s().wnd = h;
+        comum::ampliacao::maximizar_animado_na_thread(); // sem a WacOSWindow.dll (o gancho dela já anima)
         JANELA.store(h.0 as isize, Ordering::SeqCst);
         let dk = BOOL::from(dark());
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(20), &dk as *const _ as *const c_void, 4);
