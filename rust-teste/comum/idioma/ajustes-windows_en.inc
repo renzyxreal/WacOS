@@ -457,3 +457,4 @@
 { L"Grava o estilo, espessura e tamanho do relógio em HKLM\\SOFTWARE\\AuthUX para a tela de login/Win+L (pede administrador)", L"Saves clock style, weight, and size to HKLM\\SOFTWARE\\AuthUX for the sign-in/Win+L screen (requires administrator)" },
 { L"Win+L é reservado para bloquear o Windows. Escolha outro atalho.", L"Win+L is reserved for locking Windows. Choose another shortcut." },
 { L"Atalho reservado", L"Reserved shortcut" },
+{ L"Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o tempo em que o disco está ocupado, como no Gerenciador de Tarefas. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade.", L"Shows usage as a percentage in the menu bar, updated every second. Disk shows the percentage of time the disk is busy, as in Task Manager. Network shows receive (↓) and send (↑) speeds. Click to open Activity Monitor." },
