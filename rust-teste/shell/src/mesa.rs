@@ -2040,7 +2040,7 @@ fn arrange(forget_saved: bool) {
             rest.push(i);
         }
     }
-    let hint = st.drop_hint.x >= 0 && unsafe { GetTickCount() }.wrapping_sub(st.drop_hint_at) < 15000;
+    let hint = st.drop_hint.x >= 0 && (COPIAS.load(Ordering::SeqCst) > 0 || unsafe { GetTickCount() }.wrapping_sub(st.drop_hint_at) < 15000);
     for i in rest {
         let (mut bc, mut br) = (-1, -1);
         if hint {
@@ -3677,6 +3677,122 @@ fn delete_selection(permanent: bool) {
         }
     });
 }
+/// cópias da mesa em andamento numa thread própria (o lugar onde foi solto vale até a última acabar)
+static COPIAS: AtomicI32 = AtomicI32::new(0);
+/// os arquivos de verdade do objeto; None se algum item é virtual (dentro de um zip, celular...): esses só o Windows copia
+fn arquivos_de(o: &IDataObject) -> Option<Vec<String>> {
+    unsafe {
+        let fe = |f: u16| FORMATETC { cfFormat: f, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut m = o.GetData(&fe(CF_HDROP.0)).ok()?;
+        let mut v = Vec::new();
+        let p = GlobalLock(m.u.hGlobal);
+        if !p.is_null() {
+            let drop = HDROP(p);
+            for i in 0..DragQueryFileW(drop, 0xFFFFFFFF, None) {
+                let mut b = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+                let k = DragQueryFileW(drop, i, Some(&mut b)) as usize;
+                v.push(String::from_utf16_lossy(&b[..k]));
+            }
+            let _ = GlobalUnlock(m.u.hGlobal);
+        }
+        ReleaseStgMedium(&mut m);
+        // a lista do shell traz todos os itens; o CF_HDROP pode deixar os virtuais de fora
+        if let Ok(mut m) = o.GetData(&fe(RegisterClipboardFormatW(w!("Shell IDList Array")) as u16)) {
+            let p = GlobalLock(m.u.hGlobal) as *const u32;
+            let n = if p.is_null() { v.len() } else { std::ptr::read_unaligned(p) as usize };
+            let _ = GlobalUnlock(m.u.hGlobal);
+            ReleaseStgMedium(&mut m);
+            if n != v.len() {
+                return None;
+            }
+        }
+        (!v.is_empty() && v.iter().all(|p| !p.is_empty())).then_some(v)
+    }
+}
+/// como copiar fora da thread da interface; None = fica com o Windows: mover para a própria pasta (não há o que fazer) e
+/// arquivos da pasta temporária (um compactador apaga os dele assim que o Drop volta)
+fn flags_copia(paths: &[String], pasta: &str, temp: &str, mover: bool) -> Option<FILEOPERATION_FLAGS> {
+    let fim = |p: &str| lower(p.trim_end_matches('\\'));
+    let temp = format!("{}\\", fim(temp));
+    if paths.is_empty() || paths.iter().any(|p| lower(p).starts_with(&temp)) {
+        return None;
+    }
+    let flags = FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0);
+    if paths.iter().any(|p| fim(&parent(p)) == fim(pasta)) {
+        return (!mover).then_some(FILEOPERATION_FLAGS(flags.0 | FOF_RENAMEONCOLLISION.0)); // "- Cópia", como o Windows
+    }
+    Some(flags)
+}
+/// O Drop e o "paste" do Windows copiam na thread que chama. Na da interface, a mesa, o Dock e a barra paravam até o fim,
+/// e com mais de 20 s o vigia dava o Shell por travado: reiniciava no meio e a cópia se perdia. false = não assumiu
+fn copia_em_segundo_plano(o: &IDataObject, pasta: &str, mover: bool) -> bool {
+    let Some(paths) = arquivos_de(o) else { return false };
+    let mut temp = [0u16; 1024];
+    let curto = wz(&std::env::temp_dir().to_string_lossy());
+    let n = unsafe { GetLongPathNameW(pc(&curto), Some(&mut temp)) } as usize;
+    let Some(flags) = flags_copia(&paths, pasta, &String::from_utf16_lossy(&temp[..n.min(temp.len())]), mover) else { return false };
+    copia_na_thread(dono_operacoes(), paths, pasta.to_string(), flags, mover)
+}
+fn copia_na_thread(dono: HWND, paths: Vec<String>, pasta: String, flags: FILEOPERATION_FLAGS, mover: bool) -> bool {
+    let dono = dono.0 as isize;
+    COPIAS.fetch_add(1, Ordering::SeqCst);
+    let t = std::thread::Builder::new().name("mesa-copia".into()).spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let r = file_op_em(HWND(dono as *mut _), |op| {
+            op.SetOperationFlags(flags)?;
+            let dir: IShellItem = SHCreateItemFromParsingName(pc(&wz(&pasta)), None)?;
+            for p in &paths {
+                // um que sumiu não impede os outros
+                if let Ok(si) = SHCreateItemFromParsingName::<_, _, IShellItem>(pc(&wz(p)), None) {
+                    if mover {
+                        op.MoveItem(&si, &dir, PCWSTR::null(), None)?;
+                    } else {
+                        op.CopyItem(&si, &dir, PCWSTR::null(), None)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        log!("mesa: {} item(ns) {} ({:?})", paths.len(), if mover { "movidos" } else { "copiados" }, r);
+        shell::na_interface(Box::new(|| {
+            s().drop_hint_at = GetTickCount(); // o vigia da pasta ainda vai reler os últimos
+            COPIAS.fetch_sub(1, Ordering::SeqCst);
+        }));
+    });
+    if t.is_err() {
+        COPIAS.fetch_sub(1, Ordering::SeqCst);
+    }
+    t.is_ok()
+}
+/// Colar na mesa
+fn colar(pasta: &str) {
+    unsafe {
+        if let Ok(o) = OleGetClipboard() {
+            let fe = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut ef = DROPEFFECT_COPY.0;
+            if let Ok(mut m) = o.GetData(&fe) {
+                let p = GlobalLock(m.u.hGlobal) as *const u32;
+                if !p.is_null() {
+                    ef = std::ptr::read_unaligned(p);
+                    let _ = GlobalUnlock(m.u.hGlobal);
+                }
+                ReleaseStgMedium(&mut m);
+            }
+            let mover = ef & DROPEFFECT_MOVE.0 != 0;
+            // só atalho: o Windows cria
+            if ef & (DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0) != 0 && copia_em_segundo_plano(&o, pasta, mover) {
+                if mover {
+                    let _ = OleSetClipboard(None); // recortados: não há o que colar de novo
+                }
+                return;
+            }
+        }
+    }
+    invoke_verb(dono_operacoes(), pasta, &[], "paste");
+}
 fn new_folder(client: POINT) {
     let st = s();
     let base = format!("{}\\{}", st.user_desk, tr("pasta sem título"));
@@ -4012,6 +4128,8 @@ struct DropState {
     fwd_idx: i32,
     helper: Option<IDropTargetHelper>,
     hwnd: HWND,
+    /// arraste com o botão direito: ao soltar vem o menu do Windows (Copiar, Mover, Criar atalho)
+    direito: bool,
 }
 impl DeskDrop {
     /// true se acabou de chamar DragEnter no alvo novo
@@ -4070,6 +4188,7 @@ impl IDropTarget_Impl for DeskDrop_Impl {
             let mut d = self.inner.borrow_mut();
             d.obj = o.cloned();
             d.fwd_idx = -2;
+            d.direito = keys.0 & 2 != 0;
         }
         let allowed = unsafe { *eff };
         if !self.retarget(keys, p, eff) && self.inner.borrow().fwd_idx == -3 {
@@ -4123,9 +4242,9 @@ impl IDropTarget_Impl for DeskDrop_Impl {
         let allowed = unsafe { *eff };
         let entered = self.retarget(keys, p, eff);
         let pt_ = POINT { x: p.x, y: p.y };
-        let (idx, fwd, helper) = {
+        let (idx, fwd, helper, direito) = {
             let d = self.inner.borrow();
-            (d.fwd_idx, d.fwd.clone(), d.helper.clone())
+            (d.fwd_idx, d.fwd.clone(), d.helper.clone(), d.direito)
         };
         unsafe {
             if idx == -3 {
@@ -4151,7 +4270,19 @@ impl IDropTarget_Impl for DeskDrop_Impl {
                         s().drop_hint_at = GetTickCount();
                     }
                 }
-                let _ = f.Drop(o, keys, *p, eff);
+                // pasta ou disco: copiar e mover (o efeito que o Windows acabou de escolher) numa thread própria
+                let pasta = match idx {
+                    -1 => Some(s().user_desk.clone()),
+                    i => s().items.get(i as usize).filter(|it| it.dir || it.disco > 0).map(|it| it.path.clone()),
+                };
+                let ef = *eff;
+                let simples = !direito && (ef == DROPEFFECT_COPY || ef == DROPEFFECT_MOVE);
+                if simples && pasta.is_some_and(|d| copia_em_segundo_plano(o, &d, ef == DROPEFFECT_MOVE)) {
+                    let _ = f.DragLeave();
+                    *eff = DROPEFFECT_NONE; // a operação é nossa: quem arrastou não apaga nada
+                } else {
+                    let _ = f.Drop(o, keys, *p, eff);
+                }
             } else {
                 *eff = DROPEFFECT_NONE;
                 if let Some(h) = &helper {
@@ -4342,7 +4473,7 @@ fn background_menu(h: HWND, screen: POINT) {
             let (c, r) = cell_at(client);
             st.drop_hint = POINT { x: c, y: r };
             st.drop_hint_at = unsafe { GetTickCount() };
-            invoke_verb(dono_operacoes(), &desk, &[], "paste");
+            colar(&desk);
         }
         4 | 12 => shell::open_settings("fundo"),
         16 => widgets::edit_menu(screen),
@@ -4814,7 +4945,7 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                         let (ps, f) = sel_paths(-1);
                         invoke_verb(h, &f, &ps, if vk.0 == 'C' as u16 { "copy" } else { "cut" });
                     }
-                    ('V', true) => invoke_verb(dono_operacoes(), &st.user_desk.clone(), &[], "paste"),
+                    ('V', true) => colar(&st.user_desk.clone()),
                     ('N', true) if shift => {
                         let mut cl = POINT::default();
                         let _ = GetCursorPos(&mut cl);
@@ -6760,5 +6891,64 @@ mod explorer_restart_guard_tests {
         assert_eq!(g.try_restart(95_000, 65_000), RestartDecision::GiveUpOnce);
         g.reset();
         assert_eq!(g.try_restart(98_000, 95_000), RestartDecision::Restart(1));
+    }
+}
+
+#[cfg(test)]
+mod copia {
+    use super::*;
+
+    #[test]
+    fn o_que_sai_da_interface() {
+        let v = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let (mesa, temp) = (r"C:\u\Desktop", r"C:\u\Temp\");
+        let normal = Some(FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0));
+        let nome = Some(FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0 | FOF_RENAMEONCOLLISION.0));
+        assert_eq!(flags_copia(&v(&[r"E:\DCIM\a.jpg"]), mesa, temp, false), normal);
+        assert_eq!(flags_copia(&v(&[r"E:\DCIM\a.jpg"]), mesa, temp, true), normal);
+        assert_eq!(flags_copia(&v(&[r"c:\U\desktop\a.jpg"]), mesa, temp, false), nome);
+        assert_eq!(flags_copia(&v(&[r"c:\U\desktop\a.jpg"]), mesa, temp, true), None);
+        assert_eq!(flags_copia(&v(&[r"E:\a.jpg", r"c:\u\temp\7zE1\b.jpg"]), mesa, temp, false), None);
+        assert_eq!(flags_copia(&v(&[r"C:\u\Temporada\a.jpg"]), mesa, temp, false), normal);
+        assert_eq!(flags_copia(&[], mesa, temp, false), None);
+    }
+
+    /// o objeto do Windows vira caminhos, a cópia e a mudança acontecem noutra thread e quem pediu não espera
+    #[test]
+    fn copia_e_move_sem_segurar_quem_pediu() {
+        unsafe {
+            let _ = OleInitialize(None);
+            let raiz = std::env::temp_dir().join(format!("wacos-mesa-copia-{}", std::process::id()));
+            let (orig, dest) = (raiz.join("orig"), raiz.join("dest"));
+            std::fs::create_dir_all(&orig).unwrap();
+            std::fs::create_dir_all(&dest).unwrap();
+            let nomes: Vec<String> = (0..3).map(|i| format!("foto {i} ä.bin")).collect();
+            for (i, n) in nomes.iter().enumerate() {
+                std::fs::write(orig.join(n), vec![i as u8 + 1; 24 << 20]).unwrap();
+            }
+            let paths: Vec<String> = nomes.iter().map(|n| orig.join(n).to_string_lossy().into_owned()).collect();
+            let o = ui_object::<IDataObject>(HWND::default(), &paths).unwrap();
+            let mut lidos = arquivos_de(&o).unwrap();
+            lidos.sort();
+            assert_eq!(lidos, paths);
+            let calado = FILEOPERATION_FLAGS(FOF_SILENT.0 | FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0 | FOF_NOCONFIRMMKDIR.0);
+            for mover in [false, true] {
+                let pasta = dest.join(if mover { "m" } else { "c" });
+                std::fs::create_dir_all(&pasta).unwrap();
+                let t0 = std::time::Instant::now();
+                assert!(copia_na_thread(HWND::default(), lidos.clone(), pasta.to_string_lossy().into_owned(), calado, mover));
+                let volta = t0.elapsed().as_millis();
+                let pronto = |n: &String| std::fs::read(pasta.join(n)).is_ok_and(|b| b.len() == 24 << 20 && b.iter().all(|&x| x == b[0] && x > 0));
+                while t0.elapsed().as_secs() < 30 && !(nomes.iter().all(pronto) && paths.iter().all(|p| std::path::Path::new(p).exists() != mover)) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let certos = nomes.iter().filter(|n| pronto(n)).count();
+                let na_origem = paths.iter().filter(|p| std::path::Path::new(p).exists()).count();
+                assert_eq!((certos, na_origem), (3, if mover { 0 } else { 3 }));
+                assert!(volta < 500, "quem pediu esperou {volta} ms");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = std::fs::remove_dir_all(&raiz);
+        }
     }
 }
