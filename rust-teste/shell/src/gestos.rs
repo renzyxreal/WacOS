@@ -60,6 +60,68 @@ static SCRUB_DY: Mutex<f32> = Mutex::new(0.0);
 static SCRUB_QUEUED: AtomicBool = AtomicBool::new(false);
 static SLIDE_DX: Mutex<f32> = Mutex::new(0.0);
 static SLIDE_QUEUED: AtomicBool = AtomicBool::new(false);
+/// GetTickCount do último quadro com três dedos andando para os lados (0 = nunca)
+static LADO_AT: AtomicU32 = AtomicU32::new(0);
+
+fn lado_recente(at: u32, agora: u32) -> bool {
+    at != 0 && agora.wrapping_sub(at) < 400
+}
+static FECHANDO: AtomicBool = AtomicBool::new(false);
+/// gestos_previa_windows=1: a prévia de apps do Windows aparece na troca com três dedos (desligado por padrão)
+static CFG_PREVIA: AtomicBool = AtomicBool::new(false);
+
+const SELETOR: PCWSTR = w!("XamlExplorerHostIslandWindow");
+/// posta na tela do Alt+Tab enquanto ela está transparente por nossa conta
+const TRANSPARENTE: PCWSTR = w!("WacOSSeletorTransparente");
+
+/// a tela do Alt+Tab do Windows fica transparente (ou volta): o Explorador a guarda escondida e a mostra de novo a cada vez
+fn seletor_transparente(sim: bool) {
+    unsafe {
+        let mut h = HWND::default();
+        while let Ok(j) = FindWindowExW(None, h, SELETOR, None) {
+            h = j;
+            let nossa = !GetPropW(h, TRANSPARENTE).is_invalid();
+            let estilo = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let camadas = WS_EX_LAYERED.0 as isize;
+            if sim && !nossa && estilo & camadas == 0 {
+                if SetPropW(h, TRANSPARENTE, HANDLE(1 as *mut _)).is_ok() {
+                    SetWindowLongPtrW(h, GWL_EXSTYLE, estilo | camadas);
+                    let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+                }
+            } else if !sim && nossa {
+                let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(h, GWL_EXSTYLE, estilo & !camadas);
+                let _ = RemovePropW(h, TRANSPARENTE);
+            }
+        }
+    }
+}
+/// enquanto a troca durar, a tela do Alt+Tab que o gesto do Windows abre fica transparente e é fechada com Esc (ele a
+/// reabre a cada ~60 ms, e só com o Esc ela ainda piscava). O Esc a fecha sem trocar de app; só vai com ela na frente,
+/// para não chegar a um programa. Consulta em vez de gancho: o EVENT_SYSTEM_FOREGROUND dela não vem sempre
+fn fecha_seletor_do_windows() {
+    if FECHANDO.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        while trocando_app() && WANT_ACTIVE.load(Ordering::Acquire) {
+            seletor_transparente(true);
+            let h = unsafe { GetForegroundWindow() };
+            if !h.0.is_null() && shell::class_name(h) == "XamlExplorerHostIslandWindow" && unsafe { IsWindowVisible(h) }.as_bool() {
+                shell::tecla_esc();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        seletor_transparente(false);
+        FECHANDO.store(false, Ordering::Release);
+    });
+}
+/// a troca de app com três dedos está em curso (ou acabou de acabar). O Explorador lê ThreeFingerSlideEnabled uma vez,
+/// ao abrir: com o ajuste ligado depois disso, o gesto do Windows continua vivo até a próxima sessão e mostra a tela
+/// do Alt+Tab por cima da nossa troca (fecha_seletor_do_windows)
+fn trocando_app() -> bool {
+    lado_recente(LADO_AT.load(Ordering::Relaxed), unsafe { GetTickCount() })
+}
 
 fn queue_scrub_dy(dy: f32) {
     *SCRUB_DY.lock().unwrap() += dy;
@@ -777,6 +839,14 @@ fn update_native_gestures(request: Option<(bool, bool)>, registered: Option<bool
 }
 
 #[test]
+fn a_troca_de_app_vale_por_pouco_tempo() {
+    assert!(!lado_recente(0, 100));
+    assert!(lado_recente(100, 499));
+    assert!(!lado_recente(100, 500));
+    assert!(lado_recente(u32::MAX - 100, 200)); // o contador deu a volta
+}
+
+#[test]
 fn native_gestures_require_registered_input() {
     let mut state = NativeGestures { requested: (true, false), registered: false };
     assert_eq!(state.suppress(), (false, false));
@@ -859,6 +929,9 @@ fn sync_config(quer_3_horiz: bool, quer_scrub: bool, quer_slide: bool, reduce_mo
 
 /// liga/desliga conforme o ajuste (na abertura do Shell e a cada ShellAjustesMudaram); thread da interface
 pub fn sync() {
+    if !FECHANDO.load(Ordering::Acquire) {
+        seletor_transparente(false); // o Shell pode ter parado no meio de uma troca
+    }
     let quer_3_horiz = ligado();
     let quer_scrub = scrub_ligado();
     let target = dedos_alvo();
@@ -868,6 +941,12 @@ pub fn sync() {
     let quer_pinca = shell::setting("gestos_pinca", "0") == "1" && !shell::so_dock();
     let (need_3_ptp_suppress, need_4_ptp_suppress, want_input) =
         sync_config(quer_3_horiz, quer_scrub, quer_slide && ws_anims, reduce_motion, target);
+    // com a prévia do Windows, o gesto dele fica ligado: é ele que a abre
+    let previa = shell::setting("gestos_previa_windows", "0") == "1";
+    CFG_PREVIA.store(previa, Ordering::Release);
+    if previa {
+        LADO_AT.store(0, Ordering::Relaxed);
+    }
     let expose_cycle = need_3_ptp_suppress && shell::setting("gestos_expose_apps", "0") == "1";
     CFG_PINCH.store(quer_pinca, Ordering::Release);
     CFG_3_HORIZ.store(quer_3_horiz, Ordering::Release);
@@ -879,7 +958,7 @@ pub fn sync() {
     CFG_SPACE_ANIMS.store(ws_anims, Ordering::Release);
     // A pinça sozinha não desliga os deslizes nativos do Windows.
     let quer = (want_input || quer_pinca) && tem_touchpad();
-    update_native_gestures(Some((quer && need_3_ptp_suppress, quer && need_4_ptp_suppress)), None);
+    update_native_gestures(Some((quer && need_3_ptp_suppress && !previa, quer && need_4_ptp_suppress)), None);
     ensure_input_thread(quer);
     let was = LAST_ON.swap(quer, Ordering::AcqRel);
     if quer != was {
@@ -894,6 +973,14 @@ pub fn sync() {
 pub fn sair() {
     update_native_gestures(Some((false, false)), None);
     ensure_input_thread(false);
+    // a thread que esconde a tela do Alt+Tab acaba antes: senão ela podia ficar transparente sem o Shell
+    for _ in 0..50 {
+        if !FECHANDO.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    seletor_transparente(false);
     LAST_ON.store(false, Ordering::Release);
 }
 
@@ -1122,6 +1209,10 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     let now_ms = anim::now();
     let (sx, sy) = st.contatos.values().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
     let c = if n > 0 { (sx / n as f32, sy / n as f32) } else { (0.0, 0.0) };
+    if quer_3_horiz && n == 3 && !CFG_PREVIA.load(Ordering::Acquire) && (st.horiz_3.scrubbing || st.horiz_3.is_horiz_leaning(c.0, c.1) || st.swipe.horiz_fired || st.swipe.horiz_dominant(c)) {
+        LADO_AT.store(agora.max(1), Ordering::Relaxed);
+        fecha_seletor_do_windows();
+    }
     let mc_open = missioncontrol::is_open();
     let expose_cycle = CFG_EXPOSE_CYCLE.load(Ordering::Acquire) && missioncontrol::is_app_expose_open();
     let expose_motion = expose_cycle && !reduce_motion;
