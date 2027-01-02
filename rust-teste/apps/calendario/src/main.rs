@@ -617,6 +617,17 @@ fn paint_grid(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor, rems: &[RemIte
     pop_clip();
 }
 
+/// Duração em dias civis, sem arredondar diferenças entre instantes locais.
+fn month_lengths(year: u16) -> [i32; 12] {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+}
+fn year_day_boundaries(first: i64, count: usize) -> Vec<i64> {
+    let mut local = from_min(first);
+    local.wHour = 12;
+    let noon = to_min(&local);
+    (0..=count).map(|i| day_start(noon + i as i64 * DIA)).collect()
+}
 fn paint_year(sz: (f32, f32), text_c: Cor, gray: Cor) {
     let an = from_min(a().anchor);
     let top = a().tb + 8.0;
@@ -624,17 +635,20 @@ fn paint_year(sz: (f32, f32), text_c: Cor, gray: Cor) {
     let mh = (sz.1 - top - 8.0) / 3.0;
     let today = day_start(now_min());
     let tn = from_min(today);
+    let lengths = month_lengths(an.wYear);
+    let jan = to_min(&SYSTEMTIME { wYear: an.wYear, wMonth: 1, wDay: 1, ..Default::default() });
+    let total_days: usize = lengths.iter().map(|&n| n as usize).sum();
+    let boundaries = year_day_boundaries(jan, total_days);
+    let mut day_offset = 0usize;
     for m in 0..12 {
         let x0 = 20.0 + (m % 4) as f32 * mw;
         let y0 = top + (m / 4) as f32 * mh;
         let mn = mes_cap(m + 1);
         let cur = an.wYear == tn.wYear && m + 1 == tn.wMonth as i32;
         text(&mn, tf("headday"), rf(x0 + 6.0, y0 + 4.0, x0 + mw - 10.0, y0 + 26.0), if cur { rgb(255, 59, 48, 1.0) } else { text_c });
-        let s1 = SYSTEMTIME { wYear: an.wYear, wMonth: (m + 1) as u16, wDay: 1, ..Default::default() };
-        let first = to_min(&s1);
-        let next = add_months(first, 1);
+        let first = boundaries[day_offset];
         let wd = (from_min(first).wDayOfWeek as i32 - a().first_dow + 7) % 7;
-        let days = ((day_start(next + 12 * 60) - first + 12 * 60) / DIA) as i32;
+        let days = lengths[m as usize];
         let cw = (mw - 20.0) / 7.0;
         let ch = ((mh - 50.0) / 6.0).min(cw);
         for d in 0..7 {
@@ -644,7 +658,7 @@ fn paint_year(sz: (f32, f32), text_c: Cor, gray: Cor) {
         for d in 1..=days {
             let idx = wd + d - 1;
             let c = rf(x0 + (idx % 7) as f32 * cw, y0 + 44.0 + (idx / 7) as f32 * ch, x0 + (idx % 7 + 1) as f32 * cw, y0 + 44.0 + (idx / 7 + 1) as f32 * ch);
-            let day = add_days(first, d - 1);
+            let day = boundaries[day_offset + (d - 1) as usize];
             let has = a().ev.iter().any(|e| cal_on(e) && on_day(e, day));
             let ctr = pt((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
             if day == today {
@@ -656,6 +670,24 @@ fn paint_year(sz: (f32, f32), text_c: Cor, gray: Cor) {
             }
             hit(8, -1, day, c);
         }
+        day_offset += days as usize;
+    }
+}
+
+#[test]
+fn ano_civil_tem_um_limite_por_dia_inclusive_nos_seculos() {
+    for (year, n) in [(1900, 365), (2000, 366), (2024, 366), (2025, 365), (2100, 365)] {
+        let months = month_lengths(year);
+        assert_eq!(months.iter().sum::<i32>(), n);
+        let jan = to_min(&SYSTEMTIME { wYear: year, wMonth: 1, wDay: 1, ..Default::default() });
+        let days = year_day_boundaries(jan, n as usize);
+        let mut i = 0;
+        for (m, length) in months.into_iter().enumerate() {
+            let first = from_min(days[i]);
+            assert_eq!((first.wYear, first.wMonth, first.wDay), (year, m as u16 + 1, 1));
+            i += length as usize;
+        }
+        assert_eq!(from_min(days[i]).wYear, year + 1);
     }
 }
 
