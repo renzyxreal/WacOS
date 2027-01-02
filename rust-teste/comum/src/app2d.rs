@@ -560,6 +560,7 @@ pub fn end_paint() {
         let eh_janela = st.foto_rt.is_none();
         if let Err(e) = res {
             if e.code() == D2DERR_RECREATE_TARGET && eh_janela {
+                crate::liquido_gpu::descartar_alvo(r);
                 st.hbr = None;
                 st.hrt = None;
                 st.rt = None;

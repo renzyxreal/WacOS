@@ -1054,6 +1054,19 @@ struct Palco {
 thread_local! {
     static PALCO: RefCell<Option<Palco>> = const { RefCell::new(None) };
 }
+/// Desvincule o alvo quando ele for descartado, mesmo se EndDraw falhar.
+/// Soltar um alvo WIC só no destrutor da thread pode chamar o WARP depois
+/// que o Windows já encerrou o pool de threads do processo.
+pub fn descartar_alvo(rt: &ID2D1RenderTarget) {
+    PALCO.with_borrow_mut(|p| {
+        let Some(pc) = p else { return };
+        if pc.saida.as_ref().is_some_and(|(alvo, ..)| alvo == rt) {
+            pc.saida = None;
+        }
+        pc.prontos.retain(|(_, alvo, ..)| alvo != rt);
+    });
+}
+
 unsafe fn palco_novo() -> Result<Palco> {
     let d3d = match crate::gpu::compartilhado() {
         Some(d) => d,

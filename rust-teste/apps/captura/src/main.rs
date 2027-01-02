@@ -85,7 +85,7 @@ fn load_cfg() -> Cfg {
             "copiar" => c.copiar = n != 0,
             "selecao" => {
                 let p: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                if p.len() == 4 && p[2] - p[0] >= 4 && p[3] - p[1] >= 4 {
+                if p.len() == 4 && p[2].checked_sub(p[0]).is_some_and(|v| v >= 4) && p[3].checked_sub(p[1]).is_some_and(|v| v >= 4) {
                     c.sel = RECT { left: p[0], top: p[1], right: p[2], bottom: p[3] };
                     c.has_sel = true;
                 }
@@ -133,7 +133,9 @@ struct Mon {
 fn monitors() -> Vec<Mon> {
     unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(hm, &mut mi);
+        if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+            return TRUE;
+        }
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         (*(lp.0 as *mut Vec<Mon>)).push(Mon { h: hm, rc: mi.rcMonitor, work: mi.rcWork, sc: dx as f32 / 96.0, primary: mi.dwFlags & MONITORINFOF_PRIMARY != 0 });
@@ -176,18 +178,22 @@ struct Shot {
     cur: HCURSOR,
     cur_pt: POINT,
 }
+// A captura e a barra sintética usam índices de pixels BGRA em i32.
+fn dimensoes(rc: RECT) -> Option<(i32, i32, usize)> {
+    let w = rc.right.checked_sub(rc.left)?;
+    let h = rc.bottom.checked_sub(rc.top)?;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some((w, h, w.checked_mul(h)?.checked_mul(4)? as usize))
+}
+
 fn snap(s: &mut Shot) -> bool {
     unsafe {
         s.vr = RECT { left: GetSystemMetrics(SM_XVIRTUALSCREEN), top: GetSystemMetrics(SM_YVIRTUALSCREEN), right: 0, bottom: 0 };
-        s.vr.right = s.vr.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        s.vr.bottom = s.vr.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        let (w_, h) = (s.vr.right - s.vr.left, s.vr.bottom - s.vr.top);
-        // vidro real do Shell: Dock, barra de menus e painéis ficam fora das capturas; na hora da foto, o Shell os mostra
-        let vis = reg_msg("ShellCapturaVisivel");
-        let vidro = find_window("ShellMensagens");
-        if let Some(v) = vidro {
-            let _ = SendMessageTimeoutW(v, vis, WPARAM(1), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
-        }
+        s.vr.right = s.vr.left.saturating_add(GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        s.vr.bottom = s.vr.top.saturating_add(GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let Some((w_, h, len)) = dimensoes(s.vr) else { return false };
         let sdc = GetDC(None);
         let mdc = CreateCompatibleDC(sdc);
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w_, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
@@ -195,19 +201,30 @@ fn snap(s: &mut Shot) -> bool {
         let mut ok = false;
         if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
             let old = SelectObject(mdc, bm);
-            ok = BitBlt(mdc, 0, 0, w_, h, sdc, s.vr.left, s.vr.top, SRCCOPY | CAPTUREBLT).is_ok();
-            if let Some(v) = vidro {
-                let _ = SendMessageTimeoutW(v, vis, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
-            }
-            let _ = GdiFlush();
-            if ok {
-                let mut px = std::slice::from_raw_parts(bits as *const u8, (w_ * h * 4) as usize).to_vec();
-                for i in (3..px.len()).step_by(4) {
-                    px[i] = 255;
+            if !old.is_invalid() && !bits.is_null() {
+                // Só mostre o vidro real do Shell depois de obter o destino. Assim
+                // uma falha na criação do bitmap não muda a visibilidade do vidro.
+                let vis = reg_msg("ShellCapturaVisivel");
+                let vidro = find_window("ShellMensagens");
+                if let Some(v) = vidro {
+                    let _ = SendMessageTimeoutW(v, vis, WPARAM(1), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
                 }
-                s.img = Img { w: w_, h, px, alpha: false };
+                ok = BitBlt(mdc, 0, 0, w_, h, sdc, s.vr.left, s.vr.top, SRCCOPY | CAPTUREBLT).is_ok();
+                if let Some(v) = vidro {
+                    let _ = SendMessageTimeoutW(v, vis, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
+                }
+                let _ = GdiFlush();
+                if ok {
+                    let mut px = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+                    for i in (3..px.len()).step_by(4) {
+                        px[i] = 255;
+                    }
+                    s.img = Img { w: w_, h, px, alpha: false };
+                }
             }
-            SelectObject(mdc, old);
+            if !old.is_invalid() {
+                SelectObject(mdc, old);
+            }
             let _ = DeleteObject(bm);
         }
         let _ = DeleteDC(mdc);
@@ -314,13 +331,14 @@ fn encode_png(im: &Img, dpi: f32, st: &IStream) -> bool {
     .is_ok()
 }
 fn save_png(im: &Img, dpi: f32, path: &str) -> bool {
-    let ok = (|| unsafe {
-        let s = wic().CreateStream().ok()?;
-        let p = wz(path);
-        s.InitializeFromFilename(pc(&p), GENERIC_WRITE.0).ok()?;
-        encode_png(im, dpi, &s.cast().ok()?).then_some(())
-    })()
-    .is_some();
+    let Ok(s) = (unsafe { wic().CreateStream() }) else { return false };
+    let p = wz(path);
+    // Se a abertura falhar, o arquivo pode ser uma foto anterior em uso.
+    if unsafe { s.InitializeFromFilename(pc(&p), GENERIC_WRITE.0) }.is_err() {
+        return false;
+    }
+    let ok = s.cast::<IStream>().is_ok_and(|st| encode_png(im, dpi, &st));
+    drop(s);
     if !ok {
         let _ = std::fs::remove_file(path);
     }
@@ -1721,6 +1739,7 @@ fn render(i: usize) {
         render_into(&rt, o, is_bar);
         if let Err(e) = rt.EndDraw(None, None) {
             if e.code() == D2DERR_RECREATE_TARGET {
+                comum::liquido_gpu::descartar_alvo(&rt);
                 let o = &mut a().ov[i];
                 o.bmp = None;
                 o.rt = None;
@@ -1732,6 +1751,9 @@ fn render(i: usize) {
 }
 fn destroy_overlays() {
     for o in a().ov.drain(..) {
+        if let Some(rt) = &o.rt {
+            comum::liquido_gpu::descartar_alvo(rt);
+        }
         if !o.h.0.is_null() {
             unsafe {
                 let _ = DestroyWindow(o.h);
@@ -1996,7 +2018,7 @@ fn start_session(kind: i32, clip: bool) {
     a().s = Sess::default();
     let s = ss();
     s.mons = monitors();
-    if !snap(&mut s.shot) {
+    if s.mons.is_empty() || !snap(&mut s.shot) {
         return;
     }
     s.on = true;
@@ -2736,9 +2758,9 @@ extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
 /// --foto: a barra do Win+Shift+5 desenhada sobre uma tela sintética (degradê com "janelas"), sem foto da tela real
 fn foto_barra(caminho: &str) -> Result<()> {
     let mons = monitors();
-    let m = *mons.iter().find(|m| m.primary).unwrap_or(&mons[0]);
-    let (ww, hh) = (m.rc.right - m.rc.left, m.rc.bottom - m.rc.top);
-    let mut px = vec![0u8; (ww * hh * 4) as usize];
+    let m = *mons.iter().find(|m| m.primary).or_else(|| mons.first()).ok_or(E_FAIL)?;
+    let (ww, hh, len) = dimensoes(m.rc).ok_or(E_INVALIDARG)?;
+    let mut px = vec![0u8; len];
     for y in 0..hh {
         for x in 0..ww {
             let i = ((y * ww + x) * 4) as usize;
@@ -2749,7 +2771,7 @@ fn foto_barra(caminho: &str) -> Result<()> {
         }
     }
     let s = ss();
-    s.mons = mons.clone();
+    s.mons = mons;
     s.shot = Shot { vr: m.rc, img: Img { w: ww, h: hh, px, alpha: false }, ..Default::default() };
     s.on = true;
     s.bar = true;
@@ -2768,7 +2790,9 @@ fn foto_barra(caminho: &str) -> Result<()> {
         upload(&mut o);
         rt.BeginDraw();
         render_into(&rt, &o, true);
-        rt.EndDraw(None, None)?;
+        let resultado = rt.EndDraw(None, None);
+        comum::liquido_gpu::descartar_alvo(&rt);
+        resultado?;
         salvar_png(&bmp, caminho)
     }
 }
@@ -2825,9 +2849,6 @@ fn main() {
     if !app2d::init() {
         std::process::exit(1);
     }
-    unsafe {
-        let _ = OleInitialize(None);
-    }
     let Ok(wic) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }) else { std::process::exit(1) };
     let family = ["SF Pro Text", "SF Pro", "Segoe UI Variable Text", "Segoe UI"].into_iter().find(|f| app2d::has_font(f)).unwrap_or("Segoe UI").to_string();
     *A.get() = Some(App {
@@ -2847,14 +2868,23 @@ fn main() {
         foto: teste,
     });
     if let Some(p) = foto {
-        println!("foto: {p} {:?}", foto_barra(&p));
+        let resultado = foto_barra(&p);
+        println!("foto: {p} {resultado:?}");
+        if resultado.is_err() {
+            std::process::exit(1);
+        }
         return;
     }
     if let Some(p) = foto_sombra_p {
-        println!("foto-sombra: {p} {}", foto_sombra(&p));
+        let ok = foto_sombra(&p);
+        println!("foto-sombra: {p} {ok}");
+        if !ok {
+            std::process::exit(1);
+        }
         return;
     }
     unsafe {
+        let ole = OleInitialize(None).is_ok();
         let hi: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(msg_proc), hInstance: hi, lpszClassName: w!("SequoiaCapturaMsg"), ..Default::default() };
         RegisterClassExW(&wc);
@@ -2876,13 +2906,25 @@ fn main() {
         end_session();
         destroy_thumb();
         destroy_overlays();
-        OleUninitialize();
+        if ole {
+            OleUninitialize();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dimensoes_da_captura_aceitam_origem_negativa_mas_nao_estouram() {
+        let rc = RECT { left: -1920, top: -64, right: 0, bottom: 1016 };
+        assert_eq!(dimensoes(rc), Some((1920, 1080, 1920 * 1080 * 4)));
+        assert_eq!(dimensoes(RECT { bottom: rc.top, ..rc }), None);
+        assert_eq!(dimensoes(RECT { right: -1921, ..rc }), None);
+        assert_eq!(dimensoes(RECT { right: i32::MAX, ..rc }), None);
+        assert_eq!(dimensoes(RECT { right: 32768, bottom: 32768, ..Default::default() }), None);
+    }
 
     #[test]
     fn overlay_ex_style_prevents_foreground_activation() {
