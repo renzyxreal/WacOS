@@ -579,26 +579,43 @@ fn semaforos(cy: f32, x0: f32) {
     for (i, c) in cores.into_iter().enumerate() {
         let x = x0 + x1 + i as f32 * passo;
         let p = pt(x, cy);
-        if aceso && golden {
-            unsafe { semaforo::draw_mac27(rt(), i, p, raio, if e { 0.14 } else { 0.0 }) };
+        if golden && !semaforo::grafite() {
+            let k = if aceso { i } else if e { 4 } else { 3 };
+            unsafe { semaforo::draw_mac27(rt(), k, p, raio, 0.0) };
         } else {
             let face = if aceso { c } else { semaforo::apagado(e) };
             circle(p, raio, face, true, 0.0);
-            circle(p, raio - 0.3, col(0.0, 0.0, 0.0, 0.15), false, 0.6);
+            circle(p, raio - 0.25, col(0.0, 0.0, 0.0, 0.12), false, 0.5);
         }
         hit(rf(x - 10.0, cy - 10.0, x + 10.0, cy + 10.0), [Acao::Fechar, Acao::Minimizar, Acao::Ampliar][i]);
         if a().luzes {
-            let k = col(0.1, 0.06, 0.04, 0.72);
+            let k = col(0.0, 0.0, 0.0, 0.55);
             match i {
                 0 => {
-                    linha(x - 2.6, cy - 2.6, x + 2.6, cy + 2.6, k, 1.15);
-                    linha(x - 2.6, cy + 2.6, x + 2.6, cy - 2.6, k, 1.15);
+                    let s = if liquid() { 2.6 } else { 2.3 };
+                    strokes(&[(pt(x - s, cy - s), pt(x + s, cy + s)), (pt(x - s, cy + s), pt(x + s, cy - s))], k, 1.2);
                 }
-                1 => linha(x - 3.2, cy, x + 3.2, cy, k, 1.15),
+                1 => {
+                    let m = if liquid() { 3.2 } else { 2.8 };
+                    linha(x - m, cy, x + m, cy, k, 1.3);
+                }
                 _ => {
-                    linha(x - 3.0, cy + 2.5, x + 2.5, cy - 3.0, k, 1.15);
-                    linha(x - 3.0, cy + 2.5, x - 3.0, cy, k, 1.15);
-                    linha(x + 2.5, cy - 3.0, x, cy - 3.0, k, 1.15);
+                    let (a_, b_) = if liquid() { (3.1f32, 1.5f32) } else { (2.7f32, 1.3f32) };
+                    unsafe {
+                        if let Ok(g) = d2d().CreatePathGeometry() {
+                            if let Ok(sk) = g.Open() {
+                                for sg in [-1.0f32, 1.0f32] {
+                                    sk.BeginFigure(pt(x + sg * a_, cy + sg * a_), Common::D2D1_FIGURE_BEGIN_FILLED);
+                                    sk.AddLine(pt(x - sg * b_, cy + sg * a_));
+                                    sk.AddLine(pt(x + sg * a_, cy - sg * b_));
+                                    sk.EndFigure(Common::D2D1_FIGURE_END_CLOSED);
+                                }
+                                let _ = sk.Close();
+                                br().SetColor(&k);
+                                rt().FillGeometry(&g, br(), None);
+                            }
+                        }
+                    }
                 }
             }
         }
