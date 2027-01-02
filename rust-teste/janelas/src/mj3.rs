@@ -599,7 +599,7 @@ pub fn sample_own_dc(i: &mut Info) -> bool {
 /// lê a cor do topo da área do app, logo abaixo da barra (só com a janela na frente: senão pode estar coberta)
 pub fn sample_caption(i: &mut Info) {
     unsafe {
-        if GetForegroundWindow() != i.owner || iconic(i.owner) {
+        if GetForegroundWindow() != i.owner || iconic(i.owner) || copia_por_cima(i.owner) {
             return;
         }
         // antes de o app pintar a janela, a tela ali ainda mostra o que está atrás dela: no diálogo de exportar do Ableton
@@ -718,9 +718,25 @@ pub fn pontos_a_mostra(i: &Info) -> (bool, bool) {
         )
     }
 }
+/// a cópia da barra de título que desce com a barra de menus (barra_desliza, no Shell) está por cima do topo da janela,
+/// mesmo com ela na frente: a tela mostra o fundo da cópia, e a faixa saía nessa cor
+fn copia_por_cima(h: HWND) -> bool {
+    let f = frame_rect(h);
+    let mut c = HWND::default();
+    unsafe {
+        while let Ok(n) = FindWindowExW(None, c, w!("ShellBarraTitulo"), None) {
+            let r = win_rect(n);
+            if visible(n) && r.left < f.right && r.right > f.left && r.top <= f.top && r.bottom > f.top {
+                return true;
+            }
+            c = n;
+        }
+    }
+    false
+}
 /// modo barra própria: lê a cor da barra do app ao lado dos botões dele e na esquerda, e a altura da barra
 pub fn sample_bar(i: &mut Info) {
-    if iconic(i.owner) || !visible(i.owner) || i.transit {
+    if iconic(i.owner) || !visible(i.owner) || i.transit || copia_por_cima(i.owner) {
         return;
     }
     if i.size_at != 0 && tick().wrapping_sub(i.size_at) < 700 {
