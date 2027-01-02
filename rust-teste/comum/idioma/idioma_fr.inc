@@ -727,6 +727,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Réglages du Partage de proximité…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Masquer la barre des menus quand une fenêtre est agrandie" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Mode immersif : la fenêtre agrandie occupe tout l'écran. Placez le pointeur en haut de l'écran pour afficher la barre." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Faire glisser la barre des menus à l'affichage et au masquage" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Au-dessus d'une fenêtre agrandie, sa barre de titre descend aussi et reste visible. La fenêtre ne bouge pas." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+` : passer d'une fenêtre de l'app à l'autre" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Maj+` revient à la fenêtre précédente. Les fenêtres réduites sont ignorées." },
 { L"Mostrar Mesa", L"Afficher le bureau" },

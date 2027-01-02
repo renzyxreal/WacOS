@@ -727,6 +727,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"근거리 공유 설정…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"윈도우가 최대화되면 메뉴 막대 가리기" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"몰입 모드: 최대화된 윈도우가 화면 전체를 사용합니다. 포인터를 화면 상단으로 옮기면 막대가 나타납니다." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"메뉴 막대를 밀어서 표시하고 가리기" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"최대화된 윈도우 위에서는 제목 막대도 함께 내려와 계속 보입니다. 윈도우는 움직이지 않습니다." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: 앱의 윈도우 간 전환" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+`는 이전 윈도우로 돌아갑니다. 최소화된 윈도우는 제외됩니다." },
 { L"Mostrar Mesa", L"데스크탑 보기" },

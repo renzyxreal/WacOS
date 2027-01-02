@@ -739,6 +739,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Параметры функции «Обмен с устройствами поблизости»…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Скрывать строку меню, когда окно развернуто" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Режим погружения: развернутое окно занимает весь экран. Чтобы показать строку, переместите указатель к верхнему краю экрана." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Плавно выдвигать и скрывать строку меню" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Над развёрнутым окном его строка заголовка тоже опускается и остаётся видимой. Само окно не сдвигается." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: переключение между окнами приложения" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` возвращает к предыдущему окну. Свернутые окна пропускаются." },
 { L"Mostrar Mesa", L"Показать рабочий стол" },

@@ -727,6 +727,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Einstellungen für „Freigabe in der Nähe“…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Menüleiste bei maximiertem Fenster ausblenden" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Immersiver Modus: Das maximierte Fenster nutzt den ganzen Bildschirm. Bewege den Zeiger an den oberen Bildschirmrand, um die Leiste einzublenden." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Menüleiste ein- und ausgleiten lassen" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Über einem maximierten Fenster gleitet auch dessen Titelleiste nach unten und bleibt sichtbar. Das Fenster bewegt sich nicht." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: zwischen den Fenstern der App wechseln" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Umschalt+` springt zum vorherigen Fenster zurück. Minimierte Fenster werden übersprungen." },
 { L"Mostrar Mesa", L"Schreibtisch anzeigen" },

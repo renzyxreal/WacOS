@@ -960,6 +960,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"إعدادات المشاركة القريبة…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"إخفاء شريط القوائم عند تكبير نافذة" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"الوضع الغامر: تستخدم النافذة المكبّرة الشاشة بالكامل. حرّك المؤشر إلى أعلى الشاشة لإظهار الشريط." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"تحريك شريط القوائم بانزلاق عند ظهوره واختفائه" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"فوق نافذة مكبّرة، ينزلق شريط عنوانها إلى الأسفل أيضًا ويبقى ظاهرًا. لا تتحرك النافذة من مكانها." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: التنقل بين نوافذ التطبيق" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"يعود Alt+Shift+` إلى النافذة السابقة. تُتخطى النوافذ المصغرة." },
 { L"Mostrar Mesa", L"إظهار سطح المكتب" },

@@ -693,6 +693,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Cài đặt Chia sẻ lân cận…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Ẩn thanh menu khi một cửa sổ được phóng to" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Chế độ nhập vai: cửa sổ phóng to dùng toàn bộ màn hình. Đưa con trỏ lên đỉnh màn hình để thanh hiện ra." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Trượt thanh menu khi hiện và ẩn" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Trên cửa sổ phóng to, thanh tiêu đề của nó cũng trượt xuống và vẫn hiển thị. Cửa sổ không di chuyển." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: chuyển giữa các cửa sổ của ứng dụng" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` quay lại cửa sổ trước. Các cửa sổ thu nhỏ bị bỏ qua." },
 { L"Mostrar Mesa", L"Hiển thị màn hình nền" },

@@ -892,6 +892,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"就近共享设置…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"窗口最大化时隐藏菜单栏" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"沉浸模式：最大化的窗口占满整个屏幕。将指针移到屏幕顶部即可显示菜单栏。" },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"以滑动方式显示和隐藏菜单栏" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"在最大化窗口上方，其标题栏也会一起下滑并保持可见。窗口本身不会移动。" },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`：在应用的窗口之间切换" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` 返回上一个窗口。已最小化的窗口不包括在内。" },
 { L"Mostrar Mesa", L"显示桌面" },

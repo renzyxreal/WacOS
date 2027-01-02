@@ -1003,6 +1003,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Yakındakilerle Paylaşım Ayarları…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Bir pencere ekranı kapladığında menü çubuğunu gizle" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Sürükleyici mod: ekranı kaplayan pencere tüm ekranı kullanır. Çubuğu göstermek için imleci ekranın üstüne götürün." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Menü çubuğunu kaydırarak göster ve gizle" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Ekranı kaplayan bir pencerenin üzerinde başlık çubuğu da aşağı kayar ve görünür kalır. Pencere yerinden oynamaz." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: uygulamanın pencereleri arasında geçiş yap" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` önceki pencereye döner. Simge durumuna küçültülmüş pencereler atlanır." },
 { L"Mostrar Mesa", L"Masaüstünü Göster" },

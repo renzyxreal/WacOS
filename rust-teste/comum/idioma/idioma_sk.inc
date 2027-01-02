@@ -2785,6 +2785,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Nastavenia zdieľania v okolí…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Skryť lištu pri maximalizovanom okne" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Pohlcujúci režim: maximalizované okno využije celú obrazovku. Lištu zobrazíte presunutím kurzora na horný okraj." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Vysúvať a zasúvať lištu menu" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Nad maximalizovaným oknom sa posunie nadol aj jeho záhlavie a zostane viditeľné. Okno sa nepohne." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: prepínanie okien aplikácie" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` sa vráti na predchádzajúce okno. Minimalizované okná sa preskakujú." },
 { L"Mostrar o botão Mostrar Mesa no Dock", L"Zobraziť v Docku tlačidlo Zobraziť plochu" },

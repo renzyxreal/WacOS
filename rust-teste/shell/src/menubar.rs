@@ -52,7 +52,7 @@ use crate::spotlight;
 use crate::central;
 use crate::notificacoes;
 use crate::tray::{self, TrayIcon};
-use crate::{backdrop, liquid, log, shell, ui};
+use crate::{backdrop, barra_desliza, liquid, log, shell, ui};
 
 const TM_LETRA: usize = 3;
 static TM_LETRA_ARMADO: AtomicBool = AtomicBool::new(false);
@@ -4007,11 +4007,15 @@ unsafe extern "system" fn vidro_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
         _ => DefWindowProcW(h, m, w_, l),
     }
 }
+/// a barra ganhou ou perdeu o fundo liso da barra de título que desceu (barra_desliza)
+pub fn vidro_mudou(bar: HWND) {
+    sync_vidro(bar);
+}
 fn sync_vidro(bar: HWND) {
     let key = bar.0 as isize;
     let v = s().vidro.get(&key).copied();
     unsafe {
-        if !glass_bar_on() || !IsWindow(bar).as_bool() || !IsWindowVisible(bar).as_bool() {
+        if !glass_bar_on() || barra_desliza::com_fundo(bar) || !IsWindow(bar).as_bool() || !IsWindowVisible(bar).as_bool() {
             if let Some(v) = v {
                 if !v.0.is_null() && IsWindowVisible(v).as_bool() {
                     let _ = ShowWindow(v, SW_HIDE);
@@ -4093,7 +4097,8 @@ fn lp_dip(h: HWND, l: LPARAM) -> Ponto {
 /// imersivo com a barra revelada por cima da maximizada (issue #254): o que não é item da barra deixa o clique
 /// chegar na barra de título do app embaixo, em vez de o vazio da barra engolir o clique
 fn clique_passa(h: HWND, l: LPARAM) -> bool {
-    if !imersivo() || !s().revelada || s().open >= 0 || ctxmenu::is_open() {
+    // com a barra de título logo abaixo da barra (barra_deslizar), nada precisa passar por ela
+    if !imersivo() || !s().revelada || s().open >= 0 || ctxmenu::is_open() || barra_desliza::com_fundo(h) {
         return false;
     }
     if s().max_mon != unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } {
@@ -4390,6 +4395,7 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 // issue #179 (PR #187): some a barra (e as dos outros monitores) mesmo depois de ligar a opção
                 DESLIGOU_BARRA.store(true, Ordering::Relaxed);
                 for b in todas() {
+                    barra_desliza::solta(b);
                     if IsWindowVisible(b).as_bool() {
                         let _ = ShowWindow(b, SW_HIDE);
                     }
@@ -4431,6 +4437,10 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_WINDOWPOSCHANGED => sync_vidro(h),
         WM_DESTROY => drop_vidro(h),
+        barra_desliza::WM_DESLIZA => {
+            barra_desliza::quadro(h);
+            return LRESULT(0);
+        }
         WM_VAO_QUADRO => {
             vao_passo();
             return LRESULT(0);
@@ -4624,7 +4634,7 @@ mod imersivo_tests {
     }
 }
 
-unsafe fn ampliada_com_cantos(fg: HWND, mon: HMONITOR) -> bool {
+pub unsafe fn ampliada_com_cantos(fg: HWND, mon: HMONITOR) -> bool {
     if GetPropW(fg, w!("MacJanelaAmpliada")).is_invalid() && GetPropW(fg, w!("WacOSZoomComCantos")).is_invalid() {
         return false;
     }
@@ -4728,9 +4738,27 @@ pub fn set_overview(mon: HMONITOR) {
             }
             let screen = MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST);
             if screen == old || screen == mon {
+                barra_desliza::solta(bar);
                 let hide = escondida(bar, screen);
                 let _ = ShowWindow(bar, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
                 sync_vidro(bar);
+            }
+        }
+    }
+}
+/// a barra revelada cobre a janela maximizada daquele monitor: o topo não está reservado para ela
+fn por_cima(hm: HMONITOR) -> bool {
+    ocultar() || (imersivo() && !s().max_mon.0.is_null() && s().max_mon == hm)
+}
+/// um clique na barra de título que desceu (barra_desliza): a barra sai já, sem animação
+pub fn recolhe_ja() {
+    s().revelada = false;
+    crate::ilha::barra_revelada(false);
+    unsafe {
+        for b in todas() {
+            barra_desliza::solta(b);
+            if escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST)) {
+                let _ = ShowWindow(b, SW_HIDE);
             }
         }
     }
@@ -4744,7 +4772,13 @@ fn revela(on: bool) {
     let alheias = shell::alheias_no_topo();
     unsafe {
         for b in todas() {
-            let hide = escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
+            let hm = MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST);
+            let hide = escondida(b, hm);
+            if barra_desliza::ligado() {
+                barra_desliza::desliza(b, !hide, por_cima(hm), wallpaper_top_dark(ui::dark()));
+                continue;
+            }
+            barra_desliza::solta(b); // a opção foi desligada com a barra à vista
             if hide == !IsWindowVisible(b).as_bool() {
                 continue;
             }
@@ -4763,6 +4797,7 @@ fn tique_ocultar() {
     if desligada() {
         return;
     }
+    barra_desliza::adianta();
     if !ocultar() && !(s().fs_on && s().fs_revela) && !s().fs_outras.iter().any(|o| o.1) && (s().max_mon.0.is_null() || !imersivo()) {
         revela(true);
         unsafe {
@@ -4805,7 +4840,15 @@ fn tique_ocultar() {
             }
             return;
         }
-        let perto = p.y <= mi.rcMonitor.top + height_on(hm) + 12 || s().open >= 0 || ctxmenu::is_open();
+        // a janela da frente pode mudar com a barra à vista
+        static CONFERIU: AtomicI32 = AtomicI32::new(0);
+        if barra_desliza::ligado() && agora.wrapping_sub(CONFERIU.load(Ordering::Relaxed) as u32) >= 200 {
+            CONFERIU.store(agora as i32, Ordering::Relaxed);
+            for b in todas() {
+                barra_desliza::confere(b, por_cima(MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST)), wallpaper_top_dark(ui::dark()));
+            }
+        }
+        let perto = p.y <= mi.rcMonitor.top + height_on(hm) + 12 || s().open >= 0 || ctxmenu::is_open() || barra_desliza::no_titulo(p);
         if perto {
             *fora = 0;
             return;
@@ -4851,6 +4894,12 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
         let alheias = shell::alheias_no_topo(); // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
         for b in todas() {
             let hide = escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
+            match barra_desliza::indo(b) {
+                Some(mostra) if mostra != hide => continue, // já está a caminho
+                Some(_) => barra_desliza::solta(b),
+                None if hide => barra_desliza::solta(b),
+                None => {}
+            }
             if hide == !IsWindowVisible(b).as_bool() {
                 continue;
             }
@@ -5007,6 +5056,7 @@ pub fn displays() {
         if !all_monitors() || baixo {
             others.clear();
         }
+        barra_desliza::solta_todas(); // as barras voltam para o lugar delas antes de serem refeitas
         assenta();
         if !baixo {
             // o jogo que volta para a tela cheia exclusiva também manda WM_DISPLAYCHANGE, antes de o Shell ver a tela cheia:

@@ -92,6 +92,7 @@ mod anim;
 mod backdrop;
 mod barraicones;
 mod barras;
+mod barra_desliza; // a barra que se esconde desliza, e a barra de título da maximizada desce com ela (barra_deslizar=1)
 mod boot;
 mod brilho;
 mod cantos;

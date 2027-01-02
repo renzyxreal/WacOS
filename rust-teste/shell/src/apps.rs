@@ -262,7 +262,7 @@ impl Drop for Medida {
         crate::anim::lento(self.0, self.1);
     }
 }
-fn aumid_of_window(h: HWND) -> String {
+pub fn aumid_of_window(h: HWND) -> String {
     let d = guardado(h);
     let agora = unsafe { GetTickCount64() };
     if d.aumid_em != 0 && agora.saturating_sub(d.aumid_em) >= 3000 {
