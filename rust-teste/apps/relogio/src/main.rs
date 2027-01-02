@@ -130,7 +130,7 @@ struct App {
     hits: Vec<Hit>,
     map: Option<(usize, ID2D1Bitmap)>,
     tf: Vec<IDWriteTextFormat>,
-    last_alarm_min: i32,
+    last_alarm_min: Option<[u16; 5]>,
     tick_n: u32,
 }
 static A: Global<Option<App>> = Global::new(None);
@@ -1274,45 +1274,60 @@ fn flash_window() {
     }
 }
 
-fn check_alarms() {
-    let t = local_now();
-    let now = t.wHour as i32 * 60 + t.wMinute as i32;
-    if now == a().last_alarm_min {
-        return;
-    }
-    let first = a().last_alarm_min < 0;
-    a().last_alarm_min = now;
-    if first {
-        return;
-    }
-    if find_window("ShellMensagens").is_some() {
-        return; // o Shell toca
-    }
-    let mut changed = false;
-    for k in 0..a().alarms.len() {
-        let al = a().alarms[k].clone();
-        if !al.on || al.hh != t.wHour as i32 || al.mm != t.wMinute as i32 {
+fn new_minute(last: &mut Option<[u16; 5]>, t: &SYSTEMTIME) -> bool {
+    let minute = [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute];
+    last.replace(minute).is_some_and(|old| old != minute)
+}
+
+// Prepare todas as ocorrências antes de abrir a primeira caixa de diálogo.
+// Ela bombeia mensagens e o vetor de alarmes pode mudar durante a chamada.
+fn due_alarms(alarms: &mut [Alarm], t: &SYSTEMTIME) -> Vec<Alarm> {
+    let mut due = Vec::new();
+    for al in alarms {
+        if !al.on || al.hh != i32::from(t.wHour) || al.mm != i32::from(t.wMinute) {
             continue;
         }
         if al.days != 0 && al.days & (1 << t.wDayOfWeek) == 0 {
             continue;
         }
+        due.push(al.clone());
         if al.days == 0 {
-            a().alarms[k].on = false;
-            changed = true;
+            al.on = false;
         }
-        flash_window();
-        play_timer_tone(Tone::Default);
-        if changed {
-            save();
-        }
-        let msg = format!("{}\n{}:{:02}", if al.label.is_empty() { tr("Alarme") } else { al.label.clone() }, al.hh, al.mm);
-        message_box(&msg, &tr("Relógio"), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
     }
-    if changed {
+    due
+}
+
+fn check_alarms() {
+    let t = local_now();
+    if !new_minute(&mut a().last_alarm_min, &t) || find_window("ShellMensagens").is_some() {
+        return; // o Shell toca
+    }
+    let due = due_alarms(&mut a().alarms, &t);
+    if due.iter().any(|al| al.days == 0) {
         save();
         invalidate();
     }
+    for al in due {
+        flash_window();
+        play_timer_tone(Tone::Default);
+        let msg = format!("{}\n{}:{:02}", if al.label.is_empty() { tr("Alarme") } else { al.label }, al.hh, al.mm);
+        message_box(&msg, &tr("Relógio"), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+    }
+}
+
+#[test]
+fn alarmes_simultaneos_e_retomada_no_mesmo_minuto_do_dia_seguinte() {
+    let mut t = SYSTEMTIME { wYear: 2026, wMonth: 1, wDay: 1, wDayOfWeek: 4, wHour: 7, ..Default::default() };
+    let mut last = None;
+    assert!(!new_minute(&mut last, &t));
+    assert!(!new_minute(&mut last, &t));
+    t.wDay += 1;
+    t.wDayOfWeek += 1;
+    assert!(new_minute(&mut last, &t));
+    let mut alarms = [0, 1 << 5, 0, 1 << 4].map(|days| Alarm { id: 1, hh: 7, mm: 0, on: true, days, label: String::new() });
+    assert_eq!(due_alarms(&mut alarms, &t).len(), 3);
+    assert_eq!(alarms.map(|a| a.on), [false, true, false, true]);
 }
 
 fn tick() {
@@ -1457,6 +1472,9 @@ fn parse_time(s: &str) -> Option<(i32, i32)> {
     let marker: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     let has = |marks: &[&str]| marks.iter().any(|m| marker.contains(m));
     let (am, pm) = (has(&["am", "a.m", "上午", "午前", "오전"]), has(&["pm", "p.m", "下午", "午後", "오후"]));
+    if am && pm {
+        return None;
+    }
     if pm && (1..12).contains(&hh) {
         hh += 12;
     } else if am && hh == 12 {
@@ -1475,7 +1493,7 @@ mod alarm_time_tests {
         for (text, time) in [("7:30 pm", (19, 30)), ("7:30PM", (19, 30)), ("7 p.m.", (19, 0)), ("730pm", (19, 30)), ("7:30 am", (7, 30)), ("12 am", (0, 0)), ("12:15 pm", (12, 15)), ("下午7:30", (19, 30)), ("19:30 pm", (19, 30))] {
             assert_eq!(parse_time(text), Some(time), "{text}");
         }
-        for text in ["15:00 am", "0:30 pm", "13:75 pm"] {
+        for text in ["15:00 am", "0:30 pm", "13:75 pm", "7 am pm"] {
             assert_eq!(parse_time(text), None, "{text}");
         }
     }
@@ -1872,7 +1890,7 @@ fn main() {
     if !app2d::init() {
         std::process::exit(1);
     }
-    *A.get() = Some(App { tb: 56.0, next_id: 1, file: data_path("relogio.txt"), last_alarm_min: -1, ..Default::default() });
+    *A.get() = Some(App { tb: 56.0, next_id: 1, file: data_path("relogio.txt"), ..Default::default() });
     if let Some(p) = arg_valor("--dados") {
         a().file = p.into();
     }
