@@ -38,6 +38,7 @@ struct St {
     top: HWND,
     mp: Option<IMFPMediaPlayer>,
     cb: Option<IMFPMediaPlayerCallback>,
+    generation: usize,
     path: String,
     full: bool,
     ended: bool,
@@ -72,6 +73,27 @@ fn tick() -> u32 {
 #[implement(IMFPMediaPlayerCallback)]
 struct Cb {
     h: usize,
+    generation: usize,
+}
+
+// O MFPlay pode entregar o fim do filme anterior depois de abrir o próximo.
+// Os dois bits baixos identificam o evento e o restante identifica a abertura.
+fn event_id(generation: usize, kind: usize) -> usize {
+    (generation << 2) | kind
+}
+
+fn current_event(generation: usize, id: usize) -> Option<usize> {
+    (id >> 2 == generation).then_some(id & 3)
+}
+
+#[test]
+fn troca_de_video_descarta_fim_e_erro_anteriores() {
+    for kind in 1..=3 {
+        let id = event_id(12, kind);
+        assert_eq!(current_event(12, id), Some(kind));
+        assert_eq!(current_event(13, id), None);
+    }
+    assert_eq!(current_event(0, event_id(usize::MAX >> 2, 1)), None);
 }
 impl IMFPMediaPlayerCallback_Impl for Cb_Impl {
     fn OnMediaPlayerEvent(&self, e: *const MFP_EVENT_HEADER) {
@@ -87,7 +109,7 @@ impl IMFPMediaPlayerCallback_Impl for Cb_Impl {
             } else {
                 return;
             };
-            let _ = PostMessageW(h, WM_MFEVENT, WPARAM(w_), LPARAM(l));
+            let _ = PostMessageW(h, WM_MFEVENT, WPARAM(event_id(self.generation, w_)), LPARAM(l));
         }
     }
 }
@@ -101,14 +123,17 @@ fn len() -> f64 {
     a().mp.as_ref().and_then(|m| unsafe { m.GetDuration(&POS100NS).ok() }).and_then(|v| u64::try_from(&v).ok()).map(|v| v as f64 / 1e7).unwrap_or(0.0)
 }
 fn seek(s: f64) {
+    seek_in(s, len());
+}
+fn seek_in(s: f64, l: f64) {
     let Some(m) = a().mp.clone() else { return };
-    let l = len();
     let s = comum::media_seek_position(s, l);
     let v = PROPVARIANT::from((s * 1e7) as i64);
     unsafe {
-        let _ = m.SetPosition(&POS100NS, &v);
+        if m.SetPosition(&POS100NS, &v).is_ok() {
+            a().ended = false;
+        }
     }
-    a().ended = false;
 }
 fn playing() -> bool {
     a().mp.as_ref().and_then(|m| unsafe { m.GetState().ok() }).map(|s| s == MFP_MEDIAPLAYER_STATE_PLAYING).unwrap_or(false)
@@ -388,7 +413,10 @@ fn poke() {
 fn scrub_to(x: f32) {
     if let Some(h) = a().hits.iter().find(|h| h.id == barravideo::SCRUB).copied() {
         let f = if comum::tema::vidro() { barravideo::posicao_em(&h.r, x) } else { ((x - h.r.left) / (h.r.right - h.r.left)).clamp(0.0, 1.0) };
-        seek(f as f64 * len());
+        let duration = len();
+        if f.is_finite() && duration > 0.0 {
+            seek_in(f as f64 * duration, duration);
+        }
     }
 }
 fn bar_action(id: i32, x: f32) {
@@ -477,6 +505,8 @@ fn fit_window_to_video() {
 }
 fn open(path: &str) {
     unsafe {
+        let generation = a().generation.wrapping_add(1) & (usize::MAX >> 2);
+        a().generation = generation;
         if let Some(m) = a().mp.take() {
             let _ = m.Shutdown();
         }
@@ -485,9 +515,7 @@ fn open(path: &str) {
         a().ended = false;
         let nome = wz(path.rsplit(['\\', '/']).next().unwrap_or(path));
         let _ = SetWindowTextW(wnd(), pc(&nome));
-        if a().cb.is_none() {
-            a().cb = Some(Cb { h: wnd().0 as usize }.into());
-        }
+        a().cb = Some(Cb { h: wnd().0 as usize, generation }.into());
         let p = wz(path);
         let mut mp: Option<IMFPMediaPlayer> = None;
         let r = MFPCreateMediaPlayer(pc(&p), true, MFP_CREATION_OPTIONS(0), a().cb.as_ref(), a().video, Some(&mut mp));
@@ -636,7 +664,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return r;
             }
             WM_MFEVENT => {
-                if w_.0 == 1 {
+                let Some(kind) = current_event(a().generation, w_.0) else { return LRESULT(0) };
+                if kind == 1 {
                     if l.0 != 0 {
                         message_box(&tr("Não foi possível abrir este vídeo."), "QuickTime Player", MB_OK | MB_ICONERROR);
                         return LRESULT(0);
@@ -650,7 +679,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     poke();
                     let _ = InvalidateRect(a().video, None, TRUE);
-                } else if w_.0 == 2 {
+                } else if kind == 2 {
                     a().ended = true;
                     show_bar(true);
                 }
