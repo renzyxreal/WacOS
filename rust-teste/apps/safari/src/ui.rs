@@ -1100,46 +1100,54 @@ fn barra_abas_dentro(l: &Layout) {
             let pos = posicoes_abas(canal.left + 2.0, canal.right - 2.0);
             // Animações líquidas: as abas andam e abrem espaço numa mola; a ativa é a gota da TabBar do rust-glass
             let dt = crate::liq::abas_inicio();
-            for i in 0..n {
-                let (x, w_) = pos[i];
-                let alvo = rf(x + 1.0, canal.top + 2.0, x + w_ - 1.0, canal.bottom - 2.0);
-                let ab = crate::liq::aba(a().abas[i].id, alvo, dt);
-                let rr_ = (ab.bottom - ab.top) / 2.0;
-                if i == atual {
-                    let branco = if e { mistura(fundo, rgb(255, 255, 255, 1.0), 0.16) } else { rgb(255, 255, 255, 1.0) };
-                    if let Some((g, lift)) = crate::liq::gota(ab, a().arrastando == Some(i), dt) {
-                        // parada é a pílula clara; levantada (arrastando) some no vidro da lente, desenhada no fim
-                        let k = (1.0 - lift * 1.5).max(0.0);
-                        let gr = (g.bottom - g.top) / 2.0;
-                        sombra(g, gr, k);
-                        fill(g, Cor { a: branco.a * k, ..branco }, gr);
-                        aro_vidro(g, gr, e, 0.9 * k);
-                    } else {
-                        sombra(ab, rr_, 1.0);
-                        fill(ab, branco, rr_);
-                        if a().tema == Tema::Tahoe {
-                            // a aba ativa é uma gota de vidro dentro da canaleta
-                            aro_vidro(ab, rr_, e, 0.9);
-                        }
-                    }
+            let onde: Vec<RectF> = (0..n)
+                .map(|i| {
+                    let (x, w_) = pos[i];
+                    crate::liq::aba(a().abas[i].id, rf(x + 1.0, canal.top + 2.0, x + w_ - 1.0, canal.bottom - 2.0), dt)
+                })
+                .collect();
+            for (i, ab) in onde.iter().enumerate().filter(|(i, _)| *i != atual) {
+                if quente(ab) {
+                    fill(*ab, col(0.0, 0.0, 0.0, if e { 0.15 } else { 0.04 }), (ab.bottom - ab.top) / 2.0);
+                }
+                if i + 1 != atual && i + 1 < n {
+                    fill(rf(ab.right + 0.5, ab.top + 6.0, ab.right + 1.0, ab.bottom - 6.0), col(0.0, 0.0, 0.0, if e { 0.4 } else { 0.12 }), 0.0);
+                }
+            }
+            // a pílula vem antes dos títulos: ao trocar de aba ela desliza por trás deles, que ficam parados
+            let mut levantada = false;
+            if let Some(ab) = onde.get(atual).copied() {
+                let branco = if e { mistura(fundo, rgb(255, 255, 255, 1.0), 0.16) } else { rgb(255, 255, 255, 1.0) };
+                if let Some((g, lift)) = crate::liq::gota(ab, a().arrastou && a().arrastando == Some(atual), dt) {
+                    // parada é a pílula clara; levantada (arrastando) some no vidro da lente, desenhada no fim
+                    levantada = lift > 0.0;
+                    // a mola passa um pouco do fim: na ponta a pílula não sai da canaleta
+                    let g = if levantada { g } else { rf(g.left.max(canal.left + 2.0), g.top, g.right.min(canal.right - 2.0), g.bottom) };
+                    let k = (1.0 - lift * 1.5).max(0.0);
+                    let gr = (g.bottom - g.top) / 2.0;
+                    sombra(g, gr, k);
+                    fill(g, Cor { a: branco.a * k, ..branco }, gr);
+                    aro_vidro(g, gr, e, 0.9 * k);
                 } else {
-                    if quente(&ab) {
-                        fill(ab, col(0.0, 0.0, 0.0, if e { 0.15 } else { 0.04 }), rr_);
-                    }
-                    if i + 1 != atual && i + 1 < n {
-                        fill(rf(ab.right + 0.5, ab.top + 6.0, ab.right + 1.0, ab.bottom - 6.0), col(0.0, 0.0, 0.0, if e { 0.4 } else { 0.12 }), 0.0);
+                    let rr_ = (ab.bottom - ab.top) / 2.0;
+                    sombra(ab, rr_, 1.0);
+                    fill(ab, branco, rr_);
+                    if a().tema == Tema::Tahoe {
+                        // a aba ativa é uma gota de vidro dentro da canaleta
+                        aro_vidro(ab, rr_, e, 0.9);
                     }
                 }
-                conteudo_aba(i, ab, fundo, i == atual);
+            }
+            for (i, ab) in onde.iter().enumerate().filter(|(i, _)| *i != atual || !levantada) {
+                conteudo_aba(i, *ab, fundo, i == atual);
             }
             let vivas: Vec<u32> = a().abas.iter().map(|t| t.id).collect();
             crate::liq::abas_fim(&vivas);
             // a gota levantada vira lente (presa na barra de abas); o título da aba vai nítido por cima, como os rótulos
-            // dentro da gota do rust-glass
-            if let Some(gr) = crate::liq::lente_da_gota(e, rf(r.left, r.top, r.right, r.bottom)) {
-                if atual < n {
-                    conteudo_aba(atual, gr, fundo, true);
-                }
+            // dentro da gota do rust-glass (só ali: desenhado também no lugar da aba, aparecia duas vezes)
+            if levantada {
+                let gr = crate::liq::lente_da_gota(e, rf(r.left, r.top, r.right, r.bottom)).unwrap_or(onde[atual]);
+                conteudo_aba(atual, gr, fundo, true);
             }
         }
     }

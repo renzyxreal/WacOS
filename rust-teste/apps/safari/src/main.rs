@@ -249,6 +249,9 @@ pub struct App {
     pub sug_sel: i32,
     /// arrastando uma aba (índice atual dela)
     pub arrastando: Option<usize>,
+    /// onde o botão desceu na aba, e se o mouse já andou com ela (só apertar é um clique, não um arrasto)
+    pub arrasto_de: (f32, f32),
+    pub arrastou: bool,
     pub fechadas_titulos: Vec<String>,
     /// extensões do perfil (o motor diz quais; o resto vem do manifest)
     pub extensoes: Vec<extensoes::Ext>,
@@ -3539,6 +3542,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let s_ = sc();
                 let p = (get_x_lparam(l) as f32 / s_, get_y_lparam(l) as f32 / s_);
                 if a().arrastando.is_some() && w_.0 & 1 != 0 {
+                    let de = a().arrasto_de;
+                    a().arrastou |= (p.0 - de.0).abs() > 4.0 || (p.1 - de.1).abs() > 4.0;
                     arrastar_aba_para(p.0, p.1);
                 }
                 if ui::campo_ativo() && w_.0 & 1 != 0 {
@@ -3612,6 +3617,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if m == WM_LBUTTONDOWN && !a().editando {
                     if let Some((_, Acao::Aba(i))) = a().hits.clone().iter().rev().find(|(r, _)| in_rect(r, x, y)) {
                         a().arrastando = Some(*i);
+                        a().arrasto_de = (x, y);
+                        a().arrastou = false;
                         SetCapture(h);
                     }
                 }
@@ -3848,6 +3855,8 @@ fn main() {
         sugestoes: Vec::new(),
         sug_sel: -1,
         arrastando: None,
+        arrasto_de: (0.0, 0.0),
+        arrastou: false,
         fechadas_titulos: Vec::new(),
         extensoes: Vec::new(),
         ext_carregadas: false,
