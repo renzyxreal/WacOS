@@ -2309,6 +2309,12 @@ static G_PROPRIA: AtomicBool = AtomicBool::new(false);
 static G_TAHOE: AtomicBool = AtomicBool::new(false);
 /// semaforos_direita=1 (lights_right)
 static G_DIREITA: AtomicBool = AtomicBool::new(false);
+/// busca_abas_esquerda=1: o ˅ da busca de abas do Chrome fica à esquerda, onde o Chrome do Windows o põe
+static G_BUSCA_ESQ: AtomicBool = AtomicBool::new(false);
+pub fn busca_abas_esquerda() -> bool {
+    tema_tahoe();
+    G_BUSCA_ESQ.load(Ordering::SeqCst)
+}
 /// cantos_dwm=1: o ajudante elevado troca o raio do DWM pelo do tema (comum::cantos_dwm)
 static G_CANTOS_DWM: AtomicBool = AtomicBool::new(false);
 static LENDO_TEMA: AtomicBool = AtomicBool::new(false);
@@ -2370,6 +2376,7 @@ fn ler_tema() {
     G_GOLDEN.store(s.contains("golden_gate=1"), Ordering::SeqCst);
     G_PROPRIA.store(s.contains("barra_mac_propria=1"), Ordering::SeqCst);
     G_DIREITA.store(direita, Ordering::SeqCst);
+    G_BUSCA_ESQ.store(comum::ajustes::interpretar(&String::from_utf8_lossy(&buf)).get("busca_abas_esquerda").is_some_and(|v| v == "1"), Ordering::SeqCst);
     G_CANTOS_DWM.store(s.contains("cantos_dwm=1"), Ordering::SeqCst);
     // O pool de leitura e os ganchos da DLL só compartilham a decisão para este processo.
     G_MENU_NATIVO.store(usa_menu_nativo(&String::from_utf8_lossy(&buf), &exe_name()), Ordering::SeqCst);
