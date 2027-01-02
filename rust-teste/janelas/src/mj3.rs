@@ -982,9 +982,10 @@ pub fn eh_edge() -> bool {
 }
 /// onde a linha das abas começa (pt): no Chrome, a área dos botões menos o ajuste do ˅ escondido. No Edge o ˅ fica
 /// visível logo depois dos botões, como no Edge do Mac (no Chrome do Mac ele fica na ponta direita; no Edge do Mac,
-/// na esquerda): a área reservada é a faixa dos botões mais uma folga, fixa, sem medida nenhuma
+/// na esquerda): a área reservada é a faixa dos botões mais uma folga, fixa, sem medida nenhuma. No Chrome também, com
+/// busca_abas_esquerda=1
 pub fn lead_alvo(i: &Info) -> f32 {
-    if eh_edge() {
+    if eh_edge() || busca_abas_esquerda() && !i.vert {
         patch_l(i) + 6.0
     } else if i.vert {
         // abas verticais: sem ˅ escondido, a área reservada é a dos botões e pronto (o ≡ do cabeçalho da barra
@@ -1010,7 +1011,7 @@ pub fn medir_seta(i: &mut Info, at: &dyn Fn(i32, i32) -> u32, dist: &dyn Fn(u32,
     let parado = i.sobre != 0 || i.recap_on || ponteiro_na_barra(i);
     // abas verticais (Chrome): também não há ˅ na linha de cima para esconder nem copiar; a área reservada fica
     // fixa como no Edge, senão a medida do bloco de tinta do cabeçalho da barra lateral mexia no ajuste à toa
-    if eh_edge() || i.vert {
+    if eh_edge() || i.vert || busca_abas_esquerda() {
         i.seta_w = 0;
         i.seta_pend_n = 0;
         i.seta_aj_n = 0;

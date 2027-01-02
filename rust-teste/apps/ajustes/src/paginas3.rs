@@ -2819,6 +2819,16 @@ pub fn experimental() -> Page {
     let propria = flag1("Botões do Mac nos apps com barra própria", "barra_mac_propria", "0");
     let mut propria = propria;
     propria.detail = "Edge, Chrome, Figma, Discord, VS Code e outros apps que desenham a própria barra ganham os botões do Mac no lugar dos do Windows. Vale para as janelas abertas depois de mudar.".into();
+    // o ˅ do Chrome: no Mac ele fica na ponta direita; quem vem do Windows o procura na esquerda. A DLL relê o ajustes.txt
+    let busca = flag(
+        &tr_pick("Busca de abas do Chrome à esquerda", "Chrome tab search on the left"),
+        "busca_abas_esquerda",
+        "0",
+        &tr_pick(
+            "O botão ˅ fica logo depois dos três botões, antes das abas, como no Chrome do Windows. Desligado, fica na ponta direita, como no Mac.",
+            "The ˅ button sits right after the three window buttons, before the tabs, as in Chrome for Windows. Off, it sits at the right end, as on the Mac.",
+        ),
+    );
     // pedido no Discord (Tymari): os três botões no canto direito, na ordem do Windows. A DLL relê o ajustes.txt sozinha
     let mut direita = flag1("Botões da janela à direita", "semaforos_direita", "0");
     direita.detail = "Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.".into();
@@ -2848,7 +2858,7 @@ pub fn experimental() -> Page {
     let controles = toggle("Controles do Mac dentro dos apps", || setting("controles_mac", "1") != "0", |v| {
         set_setting("controles_mac", if v { "1" } else { "0" });
     }, "Botões, caixas de seleção, abas, menus suspensos, campos, listas e barras dos programas do Windows ficam como no Mac, no tema e na cor de destaque escolhidos. Ao desligar, os apps voltam ao desenho do Windows na hora.");
-    let mut linhas = vec![tit, propria, direita, integrada, controles, cantos];
+    let mut linhas = vec![tit, propria, busca, direita, integrada, controles, cantos];
     if setting("cantos_dwm", "0") == "1" {
         linhas.push(maxi);
     }
