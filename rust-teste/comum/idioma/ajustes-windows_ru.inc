@@ -372,3 +372,5 @@
 { L"Não foi possível remover a impressora.", L"Не удалось удалить принтер." },
 { L"Win+L é reservado para bloquear o Windows. Escolha outro atalho.", L"Win+L зарезервировано для блокировки Windows. Выберите другое сочетание." },
 { L"Atalho reservado", L"Зарезервированное сочетание" },
+{ L"Inclui a aparência e o comportamento do Dock, da mesa e da barra de menus. Não inclui contas, senhas, arquivos ou atalhos.", L"Включает внешний вид и поведение Dock, рабочего стола и строки меню. Учётные записи, пароли, файлы и ярлыки не включаются." },
+{ L"Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o tempo em que o disco está ocupado, como no Gerenciador de Tarefas. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade.", L"Показывает загрузку в процентах в строке меню с обновлением каждую секунду. Для диска отображается доля времени, в течение которого он занят, как в Диспетчере задач. Для сети отображаются скорости приёма (↓) и передачи (↑). Нажмите, чтобы открыть «Мониторинг системы»." },
