@@ -103,6 +103,8 @@ pub struct Aba {
     /// Economia de memória: quando a aba foi vista pela última vez (tick) e se está suspensa
     pub visto: u32,
     pub suspensa: bool,
+    /// Fechar abas automaticamente: o mesmo, na hora do relógio (vale depois de fechar e reabrir o Safari)
+    pub vista_em: i64,
     /// Visualizar > Aumentar o Texto (1 = normal; 0 = nunca mexido)
     pub escala_texto: f64,
     /// Containers (como os do Firefox): a aba numa identidade com cookies próprios ("" = a do perfil)
@@ -298,7 +300,7 @@ pub struct App {
     pub app_web: String,
     /// as abas "sem grupo" desta janela enquanto ela mostra um grupo. Ficam na memória da janela: no arquivo
     /// do perfil, a última janela a fechar apagava as das outras
-    pub sem_grupo: Vec<String>,
+    pub sem_grupo: Vec<(String, i64)>,
     /// as fixadas como estavam no arquivo da última vez que esta janela leu ou gravou
     pub fixadas_lidas: Vec<String>,
     /// rolagem da barra de abas (muitas abas)
@@ -369,7 +371,7 @@ pub fn nova_aba(url: Option<&str>, ir: bool) -> usize {
     let url = if url.is_none() && a().ajustes.abrir_aba == "home" && !home.is_empty() && !app2d::modo_foto() { Some(home.as_str()) } else { url };
     let id = a().prox_id;
     a().prox_id += 1;
-    let mut t = Aba { id, inicio: url.is_none(), zoom: a().ajustes.zoom, ..Default::default() };
+    let mut t = Aba { id, inicio: url.is_none(), zoom: a().ajustes.zoom, vista_em: dados::agora(), ..Default::default() };
     if let Some(u) = url {
         t.url = u.to_string();
         t.pendente = Some(u.to_string());
@@ -466,6 +468,7 @@ pub fn mostrar_aba(i: usize) {
         extras::pip_ao_voltar(&a().abas[i]);
     }
     a().atual = i;
+    a().abas[i].vista_em = dados::agora();
     a().vista = Vista::Pagina;
     // a barra de busca é da aba que saiu: fecha também o campo dela (senão ele fica solto na tela)
     if a().busca.take().is_some() {
@@ -1178,11 +1181,11 @@ fn exec(js: &str) {
 /// a sessão desta janela fica gravada enquanto ela está aberta (a cada página carregada): se o Safari ou o Windows
 /// cair, a 1ª janela da próxima abertura acha o arquivo e "Reabrir Todas as Janelas da Última Sessão" traz as abas
 /// (fechar de propósito, com outras janelas abertas, continua apagando o arquivo no WM_DESTROY)
-fn guardar_sessao_viva() {
+pub fn guardar_sessao_viva() {
     if a().privado || app2d::modo_foto() || !a().app_web.is_empty() {
         return;
     }
-    let v: Vec<String> = a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+    let v = abas_da_janela();
     dados::salvar_sessao_janela(std::process::id(), &v);
 }
 
@@ -1357,7 +1360,7 @@ pub fn comando(c: u16) {
             });
         }
         SESSAO => {
-            for u in dados::sessao() {
+            for (u, _) in dados::sessao() {
                 nova_aba(Some(&u), true);
             }
             dados::limpar_sessao();
@@ -1987,21 +1990,23 @@ fn mandar_abas(para: HWND) {
 }
 
 // ------------------------------------------------------------------ Grupos de Abas
-fn urls_da_janela() -> Vec<String> {
-    a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect()
+/// as abas comuns com página: (endereço, quando foi vista; a da frente, agora)
+fn abas_da_janela() -> Vec<(String, i64)> {
+    let agora = dados::agora();
+    a().abas.iter().enumerate().filter(|(_, t)| !t.fixada && !t.inicio && !t.url.is_empty()).map(|(i, t)| (t.url.clone(), if i == a().atual { agora } else { t.vista_em })).collect()
 }
 /// guarda as abas da janela no grupo atual (ou na lista "sem grupo")
 pub fn guardar_grupo_atual() {
     if a().privado {
         return;
     }
-    let urls = urls_da_janela();
+    let abas = abas_da_janela();
     if a().grupo.is_empty() {
-        a().sem_grupo = urls;
+        a().sem_grupo = abas;
     } else {
         let mut g = dados::grupos();
         if let Some(x) = g.iter_mut().find(|x| x.0 == a().grupo) {
-            x.1 = urls;
+            x.1 = abas.into_iter().map(|(u, _)| u).collect();
         }
         dados::salvar_grupos(&g);
     }
@@ -2018,7 +2023,8 @@ pub fn trocar_grupo(k: usize) {
         return;
     }
     guardar_grupo_atual();
-    let urls = if novo.is_empty() { std::mem::take(&mut a().sem_grupo) } else { grupos.get(k).map(|g| g.1.clone()).unwrap_or_default() };
+    let agora = dados::agora();
+    let urls: Vec<(String, i64)> = if novo.is_empty() { std::mem::take(&mut a().sem_grupo) } else { grupos.get(k).map(|g| g.1.iter().map(|u| (u.clone(), agora)).collect()).unwrap_or_default() };
     // fecha as abas comuns (as fixadas ficam), sem mandar para "fechadas recentemente"
     let fix = a().abas.iter().take_while(|t| t.fixada).count();
     while a().abas.len() > fix {
@@ -2031,8 +2037,9 @@ pub fn trocar_grupo(k: usize) {
     if urls.is_empty() {
         nova_aba(None, true);
     } else {
-        for u in &urls {
-            nova_aba(Some(u), false);
+        for (u, quando) in &urls {
+            let i = nova_aba(Some(u), false);
+            a().abas[i].vista_em = *quando;
             a().atual = a().abas.len() - 1;
         }
         mostrar_aba(fix);
@@ -3582,6 +3589,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 if w_.0 == 13 {
                     extras::economizar();
+                    extras::fechar_antigas();
                 }
                 if w_.0 == 11 {
                     // o painel de senha esperou a foto da página e ela não veio: abre sem cobrir a página
@@ -3825,7 +3833,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_ENDSESSION if w_.0 != 0 => {
                 // o Windows vai desligar: todas as janelas guardam as abas (voltam juntas)
                 if !a().privado && a().app_web.is_empty() {
-                    let v: Vec<String> = a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+                    let v = abas_da_janela();
                     dados::salvar_sessao_janela(std::process::id(), &v);
                     guardar_grupo_atual();
                 }
@@ -3858,7 +3866,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     guardar_grupo_atual();
                     // a sessão: se ficaram outras janelas, esta foi fechada de propósito (não volta); se é a última,
                     // as abas dela ficam para a próxima abertura junto com as das que fecharam ao sair do Windows
-                    let v: Vec<String> = a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+                    let v = abas_da_janela();
                     if outras_janelas().iter().any(|x| x.2) {
                         dados::apagar_sessao_janela(std::process::id());
                     } else {
@@ -4061,12 +4069,19 @@ fn main() {
             if !sessao.is_empty() {
                 dados::limpar_sessao();
             }
+            // as que passaram do prazo com o Safari fechado vão direto para as Fechadas Recentemente
+            let (velhas, sessao): (Vec<_>, Vec<_>) = sessao.into_iter().partition(|s| extras::venceu(dados::agora(), s.1, a().ajustes.fechar_abas_dias));
+            for (u, _) in velhas {
+                a().fechadas_titulos.push(dados::dominio(&u));
+                a().fechadas.push(u);
+            }
             if sessao.is_empty() {
                 nova_aba(None, true);
             } else {
                 let base = a().abas.len();
-                for u in &sessao {
-                    nova_aba(Some(u), false);
+                for (u, quando) in &sessao {
+                    let i = nova_aba(Some(u), false);
+                    a().abas[i].vista_em = *quando;
                     a().atual = a().abas.len() - 1;
                 }
                 a().atual = base;

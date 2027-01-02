@@ -527,6 +527,8 @@ pub struct Ajustes {
     pub aba_nova_ativa: bool,
     pub teclas_abas: bool,
     pub puxar_recarregar: bool,
+    /// Ajustes > Abas: fecha sozinhas as abas não vistas há N dias (0 = à mão)
+    pub fechar_abas_dias: i64,
     /// Modo Escuro Adaptativo (adaptativo.rs): nunca | perguntar | auto
     pub escuro_adaptativo: String,
     pub sempre_barra_abas: bool,
@@ -602,6 +604,7 @@ impl Default for Ajustes {
             aba_nova_ativa: false,
             teclas_abas: true,
             puxar_recarregar: false,
+            fechar_abas_dias: 0,
             escuro_adaptativo: "nunca".into(),
             sempre_barra_abas: false,
             barra_favoritos: false,
@@ -662,6 +665,7 @@ pub fn ajustes() -> Ajustes {
             "aba_nova_ativa" => a.aba_nova_ativa = b,
             "teclas_abas" => a.teclas_abas = b,
             "puxar_recarregar" => a.puxar_recarregar = b,
+            "fechar_abas_dias" => a.fechar_abas_dias = v.trim().parse().unwrap_or(0),
             "escuro_adaptativo" => a.escuro_adaptativo = v.trim().into(),
             "sempre_barra_abas" => a.sempre_barra_abas = b,
             "barra_favoritos" => a.barra_favoritos = b,
@@ -723,6 +727,7 @@ pub fn salvar_ajustes(a: &Ajustes) {
             format!("aba_nova_ativa={}", b(a.aba_nova_ativa)),
             format!("teclas_abas={}", b(a.teclas_abas)),
             format!("puxar_recarregar={}", b(a.puxar_recarregar)),
+            format!("fechar_abas_dias={}", a.fechar_abas_dias),
             format!("escuro_adaptativo={}", a.escuro_adaptativo),
             format!("sempre_barra_abas={}", b(a.sempre_barra_abas)),
             format!("barra_favoritos={}", b(a.barra_favoritos)),
@@ -939,6 +944,13 @@ mod testes {
         assert_eq!(rastreador_de("https://stats.g.doubleclick.net/x"), Some("doubleclick.net"));
     }
     #[test]
+    fn sessao_com_e_sem_a_hora() {
+        assert_eq!(aba_da_sessao("https://a.com/\t1700000000"), ("https://a.com/".to_string(), 1_700_000_000));
+        let (u, q) = aba_da_sessao("https://a.com/");
+        assert_eq!(u, "https://a.com/");
+        assert!((agora() - q).abs() < 5);
+    }
+    #[test]
     fn senha_so_no_mesmo_site() {
         let s = |u: &str| site_da_senha(u);
         assert_eq!(s("https://www.banco.com/entrar?x=1").as_deref(), Some("banco.com"));
@@ -977,7 +989,8 @@ fn pasta_sessao() -> PathBuf {
     let _ = std::fs::create_dir_all(&p);
     p
 }
-pub fn sessao() -> Vec<String> {
+/// (endereço, quando a aba foi vista pela última vez)
+pub fn sessao() -> Vec<(String, i64)> {
     let mut v: Vec<String> = ler("sessao.txt").into_iter().filter(|s| !s.trim().is_empty()).collect();
     if let Ok(rd) = std::fs::read_dir(pasta_sessao()) {
         let mut arqs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
@@ -988,15 +1001,20 @@ pub fn sessao() -> Vec<String> {
             }
         }
     }
-    v
+    v.iter().map(|l| aba_da_sessao(l)).collect()
+}
+/// uma linha da sessão: endereço e hora, separados por tab (as gravadas antes não têm a hora: contam de agora)
+fn aba_da_sessao(l: &str) -> (String, i64) {
+    let (u, q) = l.split_once('\t').unwrap_or((l, ""));
+    (u.to_string(), q.trim().parse().unwrap_or_else(|_| agora()))
 }
 /// grava as abas desta janela na sessão (id = o processo)
-pub fn salvar_sessao_janela(id: u32, v: &[String]) {
+pub fn salvar_sessao_janela(id: u32, v: &[(String, i64)]) {
     let p = pasta_sessao().join(format!("{id}.txt"));
     if v.is_empty() {
         let _ = std::fs::remove_file(p);
     } else {
-        let _ = std::fs::write(p, v.iter().map(|s| limpa(s)).collect::<Vec<_>>().join("\r\n"));
+        let _ = std::fs::write(p, v.iter().map(|(u, q)| format!("{}\t{q}", limpa(u))).collect::<Vec<_>>().join("\r\n"));
     }
 }
 /// esta janela foi fechada de propósito (ficaram outras): não volta na próxima abertura

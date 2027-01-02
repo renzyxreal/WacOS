@@ -2601,6 +2601,7 @@ fn ajustes(p: RectF) {
                 &mut y,
                 &t("Tabs"),
                 &[
+                    ln(t("Automatically close tabs"), match aj.fechar_abas_dias { 1 => t("After one day"), 7 => t("After one week"), 30 => t("After one month"), _ => t("Manually") }, 74),
                     ln(t("Tab layout"), match aj.layout.as_str() { "compacto" => t("Compact"), "vertical" => t("Vertical"), _ => t("Separate") }, 1),
                     ln(t("Always show tab bar"), b(aj.sempre_barra_abas), 2),
                     ln(t("Show color in tab bar"), b(aj.cor_na_barra), 3),
@@ -2991,6 +2992,15 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
         62 => aj.liquid_glass = !aj.liquid_glass,
         70 => aj.aba_nova_ativa = !aj.aba_nova_ativa,
         71 => aj.teclas_abas = !aj.teclas_abas,
+        74 => {
+            const D: [(i64, &str); 4] = [(0, "Manually"), (1, "After one day"), (7, "After one week"), (30, "After one month")];
+            let atual = aj.fechar_abas_dias;
+            let itens: Vec<Item> = D.iter().enumerate().map(|(i, (d, n))| Item::new(t(n), i as i32 + 1).checked(*d == atual)).collect();
+            let id = menu_em(r, &itens);
+            if id > 0 {
+                a().ajustes.fechar_abas_dias = D[(id - 1) as usize].0;
+            }
+        }
         72 => {
             aj.puxar_recarregar = !aj.puxar_recarregar;
             crate::web::aplicar_puxar();
