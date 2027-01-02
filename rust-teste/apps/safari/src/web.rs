@@ -20,15 +20,21 @@ pub enum Ev {
     Fonte(u32, String),
     Titulo(u32, String),
     Historico(u32, bool, bool),
+    /// a lista do botão Voltar/Avançar (true = Avançar): (id no motor, título, endereço); true = a 1ª numa aba nova
+    ListaHistorico(u32, bool, Vec<(i64, String, String)>, bool),
     Concluido(u32, bool),
     Icone(u32, Vec<u8>),
     Cor(u32, String),
     /// um link pediu janela nova: (endereço, a aba de onde veio)
-    NovaJanela(String, u32),
+    /// (com Ctrl abre atrás, sem sair da página: o 1º bool; o 2º: numa janela do Safari em vez de aba)
+    NovaJanela(String, u32, bool, bool),
     /// a página da aba ganhou o foco (Tela dividida: a outra metade vira a atual)
     Foco(u32),
     Busca(i32, i32),
     Captura(u32, Vec<u8>),
+    /// a troca de página à vista (transicao.rs): a página nova desenhou; a moldura cobriu a página
+    Desenhou(u32),
+    Coberta(u32),
     Download,
     Fechar(u32),
     /// a página toca som / está muda
@@ -64,6 +70,14 @@ pub enum Ev {
     ErroTraducao(u32),
     /// a página enviou um formulário com senha: (site, usuário, senha)
     SalvarSenha(String, String, String),
+    /// ⇧ + clique num link: vai para a Lista de Leitura
+    LerDepois(String),
+    /// um site sem HTTPS: a navegação parou e a página de aviso entra no lugar
+    AvisoHttp(u32, String),
+    /// as sugestões do buscador para o que foi digitado
+    SugestoesMotor(String, Vec<String>),
+    /// a página da aba tem (ou não) um artigo para o Leitor
+    Artigo(u32, bool),
     /// a resposta do Windows Hello (None: sem Hello) e onde fica o botão (para o campo da senha da conta)
     Desbloqueio(Option<bool>, f32, f32, f32, f32),
 }
@@ -172,6 +186,87 @@ const BORDA_JS: &str = r#"(() => {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', montar); else montar();
 })();"#;
 
+// ------------------------------------------------------------------ puxar para recarregar
+/// Safari 27: no alto da página, puxar para baixo no trackpad mostra o indicador e, passando do limite, recarrega. Só vale
+/// o gesto que começa com a página no alto, e só do trackpad (a rodinha do mouse anda em passos de 120)
+const PUXAR_JS: &str = r#"(() => {
+  if (window.top !== window) return;
+  window.__wacosPuxar = 1;
+  if (window.__wacosPuxarPronto) return;
+  window.__wacosPuxarPronto = 1;
+  const LIMITE = 260, PAUSA = 180;
+  let soma = 0, ultimo = -1e9, vale = false, el = null, some = 0;
+  const livre = (e) => {
+    for (const n of e.composedPath()) if (n.scrollTop > 0) return false;
+    for (const n of [document.documentElement, document.body]) if (n && getComputedStyle(n).overscrollBehaviorY !== 'auto') return false;
+    return true;
+  };
+  const mostrar = (k) => {
+    if (!el) {
+      el = document.createElement('div');
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = 'all:initial;position:fixed;left:50%;top:0;width:24px;height:24px;margin-left:-12px;z-index:2147483647;pointer-events:none;border-radius:50%;' +
+        'background:conic-gradient(rgba(128,128,128,0) 10%,rgb(128,128,128));' +
+        '-webkit-mask:repeating-conic-gradient(#000 0 14deg,transparent 14deg 45deg),radial-gradient(circle,transparent 5px,#000 5.5px);-webkit-mask-composite:source-in;mask-composite:intersect;';
+    }
+    if (!el.isConnected) document.documentElement.appendChild(el);
+    el.style.transition = k ? '' : 'opacity .2s,transform .2s';
+    el.style.opacity = k;
+    el.style.transform = 'translateY(' + (k * 40 - 24) + 'px) rotate(' + k * 270 + 'deg)';
+  };
+  const largar = () => { soma = 0; if (el) mostrar(0); };
+  addEventListener('wheel', (e) => {
+    if (!window.__wacosPuxar || !e.isTrusted) return;
+    const novo = e.timeStamp - ultimo > PAUSA;
+    ultimo = e.timeStamp;
+    if (novo) { soma = 0; vale = e.wheelDeltaY % 120 !== 0 && livre(e); }
+    if (!vale) return;
+    if (e.defaultPrevented || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || (soma === 0 && e.deltaY > 0)) { vale = false; largar(); return; }
+    soma = Math.max(0, soma - e.deltaY);
+    clearTimeout(some);
+    if (soma >= LIMITE) {
+      vale = false;
+      mostrar(1);
+      el.animate([{ rotate: '0deg' }, { rotate: '360deg' }], { duration: 800, iterations: Infinity });
+      window.chrome.webview.postMessage('{"sf":"recarregar"}');
+      return;
+    }
+    mostrar(soma / LIMITE);
+    some = setTimeout(largar, PAUSA);
+  }, { passive: true });
+})();"#;
+/// o id do script em cada aba (o motor pede ele para tirar)
+static PUXAR: Global<Option<std::collections::HashMap<u32, String>>> = Global::new(None);
+/// liga ou desliga o puxar para recarregar na aba (vale já na página aberta)
+fn puxar(id: u32, wv: &ICoreWebView2, on: bool) {
+    let m = PUXAR.get().get_or_insert_with(Default::default);
+    unsafe {
+        if on {
+            let js = wz(PUXAR_JS);
+            let _ = wv.AddScriptToExecuteOnDocumentCreated(
+                pc(&js),
+                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, s| {
+                    PUXAR.get().get_or_insert_with(Default::default).insert(id, s);
+                    Ok(())
+                })),
+            );
+            script(wv, PUXAR_JS, |_| {});
+        } else if let Some(s) = m.remove(&id) {
+            let s = wz(&s);
+            let _ = wv.RemoveScriptToExecuteOnDocumentCreated(pc(&s));
+            script(wv, "window.__wacosPuxar=0", |_| {});
+        }
+    }
+}
+/// Ajustes > Abas > Puxar para recarregar mudou: vale em todas as abas
+pub fn aplicar_puxar() {
+    for t in &a().abas {
+        if let Some(wv) = &t.wv {
+            puxar(t.id, wv, a().ajustes.puxar_recarregar);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ o perfil do motor
 /// o nível de prevenção de rastreio (Ajustes > Privacidade) e, uma vez por janela, a limpeza dos dados dos sites que
 /// ficou marcada ao fechar ("Apagar cookies e dados dos sites ao fechar")
@@ -209,6 +304,10 @@ static COM_ERRO: Global<Option<std::collections::HashMap<u32, String>>> = Global
 fn paginas_com_erro() -> &'static mut std::collections::HashMap<u32, String> {
     COM_ERRO.get().get_or_insert_with(std::collections::HashMap::new)
 }
+/// a aba mostra uma página do próprio Safari no lugar da que não abriu?
+pub fn mostra_erro(id: u32) -> bool {
+    paginas_com_erro().contains_key(&id)
+}
 /// o motivo da falha nas palavras do Safari do Mac
 fn motivo_do_erro(st: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32, host: &str) -> String {
     use crate::texto::t;
@@ -233,14 +332,25 @@ fn motivo_do_erro(st: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32, host: &str) -> S
 fn pagina_de_erro(id: u32, w: &ICoreWebView2, url: &str, st: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32) {
     use crate::texto::t;
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?', '#']).next().unwrap_or("").to_string();
+    pagina_do_safari(id, w, url, &t("Failed to open page"), &t("Safari Can't Open the Page"), &motivo_do_erro(st, http, &host), &[("tentar", t("Try Again"))]);
+}
+/// Ajustes > Segurança: o site não tem HTTPS e a pessoa decide se abre
+pub fn pagina_http(id: u32, url: &str) {
+    use crate::texto::t;
+    let Some(w) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    let motivo = t("This website doesn't support a secure connection. Others may be able to see or change what you send and receive.");
+    pagina_do_safari(id, &w, url, &dados::dominio(url), &t("This Connection Is Not Secure"), &motivo, &[("voltar", t("Go Back")), ("http", t("Visit Website"))]);
+}
+/// uma página do próprio Safari no lugar da que não abriu
+fn pagina_do_safari(id: u32, w: &ICoreWebView2, url: &str, aba: &str, titulo: &str, motivo: &str, botoes: &[(&str, String)]) {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let html = format!(
         r#"<!doctype html><meta charset=utf-8><title>{aba}</title><style>html,body{{height:100%;margin:0}}body{{font:13px system-ui,-apple-system,'Segoe UI';display:grid;place-items:center;background:#ececec;color:#6e6e73}}main{{max-width:440px;padding:24px;text-align:center}}svg{{width:64px;height:64px;opacity:.55}}h1{{font-size:22px;font-weight:600;color:#3a3a3c;margin:14px 0 10px}}p{{line-height:1.45;margin:0 0 18px}}button{{font:inherit;border:0;border-radius:7px;padding:5px 16px;background:#fff;color:#1d1d1f;box-shadow:0 .5px 2px rgba(0,0,0,.25);cursor:default}}@media(prefers-color-scheme:dark){{body{{background:#1e1e1e;color:#98989d}}h1{{color:#e5e5ea}}button{{background:#3a3a3c;color:#e5e5ea}}}}</style>
-<main><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3"><circle cx="32" cy="32" r="27"/><path d="M32 5v6M32 53v6M5 32h6M53 32h6"/><path d="M24 40l5-11 11-5-5 11z" fill="currentColor" stroke="none"/></svg><h1>{titulo}</h1><p>{motivo}</p><button onclick='chrome.webview.postMessage(JSON.stringify({{sf:"tentar"}}))'>{tentar}</button></main>"#,
-        aba = esc(&t("Failed to open page")),
-        titulo = esc(&t("Safari Can't Open the Page")),
-        motivo = esc(&motivo_do_erro(st, http, &host)),
-        tentar = esc(&t("Try Again")),
+<main><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3"><circle cx="32" cy="32" r="27"/><path d="M32 5v6M32 53v6M5 32h6M53 32h6"/><path d="M24 40l5-11 11-5-5 11z" fill="currentColor" stroke="none"/></svg><h1>{titulo}</h1><p>{motivo}</p>{botoes}</main>"#,
+        aba = esc(aba),
+        titulo = esc(titulo),
+        motivo = esc(motivo),
+        botoes = botoes.iter().map(|(sf, rot)| format!(r#"<button onclick='chrome.webview.postMessage(JSON.stringify({{sf:"{sf}"}}))'>{}</button>"#, esc(rot))).collect::<Vec<_>>().join(" "),
     );
     paginas_com_erro().insert(id, url.to_string());
     let x = wz(&html);
@@ -270,7 +380,7 @@ fn pwstr(p: PWSTR) -> String {
     unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
     s
 }
-fn texto_de(f: impl FnOnce(*mut PWSTR) -> comum::windows::core::Result<()>) -> String {
+pub fn texto_de(f: impl FnOnce(*mut PWSTR) -> comum::windows::core::Result<()>) -> String {
     let mut p = PWSTR::null();
     if f(&mut p).is_ok() {
         pwstr(p)
@@ -487,6 +597,38 @@ pub fn soltar_janela_da_aba(id: u32) {
     }
 }
 
+/// onde abre o link que pede uma janela nova
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Destino {
+    Aba,
+    Janela,
+    /// a janelinha do próprio motor, ligada à página que a abriu (um login avisa a página por essa ligação)
+    Popup,
+}
+/// Ajustes > Abas. `especial`: a página pediu um tamanho ou um lugar para a janela
+fn destino(modo: &str, ctrl_aba: bool, ctrl: bool, alt: bool, especial: bool) -> Destino {
+    match modo {
+        _ if ctrl => if alt == ctrl_aba { Destino::Janela } else { Destino::Aba },
+        "nunca" | "auto" if especial => Destino::Popup,
+        "nunca" => Destino::Janela,
+        _ => Destino::Aba,
+    }
+}
+/// quando (tick) o menu da página pediu "Abrir Link em Nova Aba": o próximo pedido abre numa aba, sem olhar os Ajustes
+static PEDIU_ABA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn proximo_link_em_aba() {
+    PEDIU_ABA.store(crate::tick().max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// o timer que tenta abrir o motor de novo e quantas vezes já tentou (20 = 10 s)
+pub const TIMER_MOTOR: usize = 18;
+static TENTATIVAS: Global<u32> = Global::new(0);
+pub fn tentar_de_novo() {
+    *TENTATIVAS.get() += 1;
+    crate::log(&format!("motor: tentando abrir de novo ({})", TENTATIVAS.get()));
+    iniciar_motor();
+}
+
 /// cria o controlador da aba (assíncrono). Janela privada: InPrivate; perfil: um ProfileName próprio.
 pub fn criar(id: u32) {
     let Some(env) = a().env.clone() else { return };
@@ -502,12 +644,21 @@ pub fn criar(id: u32) {
             // ERROR_BUSY / ERROR_INVALID_STATE: a pasta do motor está com outro processo do motor
             let c = e.code().0 as u32;
             if c == 0x800700AA || c == 0x8007139F {
-                crate::log("motor: a pasta está com outro motor de argumentos diferentes; feche todas as janelas do Safari e abra de novo");
-                a().erro_motor = true;
-                crate::invalidar();
+                let n = TENTATIVAS.get();
+                if *n < 20 {
+                    // quase sempre é o motor da janela que acabou de fechar ainda terminando: tenta de novo daqui a pouco
+                    unsafe {
+                        SetTimer(a().hwnd, TIMER_MOTOR, 500, None);
+                    }
+                } else {
+                    crate::log("motor: a pasta está com outro motor de argumentos diferentes; feche todas as janelas do Safari e abra de novo");
+                    a().erro_motor = true;
+                    crate::invalidar();
+                }
             }
         }
         if let (true, Some(ctl)) = (hr.is_ok(), ctl) {
+            *TENTATIVAS.get() = 0;
             configurar(id, ctl);
         } else if let Some(t) = a().aba_mut(id) {
             t.criando = false;
@@ -557,6 +708,12 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             let js = wz(BORDA_JS);
             let _ = wv.AddScriptToExecuteOnDocumentCreated(pc(&js), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))));
         }
+        if a().ajustes.puxar_recarregar {
+            puxar(id, &wv, true);
+        }
+        if !a().ajustes.folha_estilo.is_empty() {
+            crate::paginas::estilo(id, &wv, true);
+        }
         // Senhas: o formulário enviado avisa o Safari (o cofre pergunta se guarda)
         if !a().privado {
             let js = wz(crate::senhas::CAPTURA_JS);
@@ -575,6 +732,23 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 if let Ok(j) = serde_json::from_str::<serde_json::Value>(&txt) {
                     match j.get("sf").and_then(|v| v.as_str()) {
                         Some("senha") => crate::senhas::mensagem(&origem, &j),
+                        Some("recarregar") if a().ajustes.puxar_recarregar => {
+                            if let Some(w) = a().aba(id).and_then(|t| t.wv.clone()) {
+                                recarregar(id, &w);
+                            }
+                        }
+                        Some("ocultar") => crate::paginas::ocultar(&origem, j.get("s").and_then(|v| v.as_str()).unwrap_or("")),
+                        // os botões do aviso de site sem HTTPS
+                        Some(b @ ("http" | "voltar")) if origem.starts_with("data:") || origem.starts_with("about:") || origem.is_empty() => {
+                            if let (Some(u), Some(w)) = (paginas_com_erro().remove(&id), a().aba(id).and_then(|t| t.wv.clone())) {
+                                if b == "http" {
+                                    crate::paginas::liberar_http(&u);
+                                    navegar_wv(&w, &u);
+                                } else {
+                                    let _ = w.GoBack();
+                                }
+                            }
+                        }
                         // "Tentar de Novo" da página de erro do Safari (só da própria página dele)
                         Some("tentar") if origem.starts_with("data:") || origem.starts_with("about:") || origem.is_empty() => {
                             if let Some(u) = paginas_com_erro().remove(&id) {
@@ -591,7 +765,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             &mut tk0,
         );
         if let Ok(st) = wv.Settings() {
-            let _ = st.SetIsStatusBarEnabled(true);
+            let _ = st.SetIsStatusBarEnabled(a().ajustes.barra_status);
             let _ = st.SetAreDevToolsEnabled(true);
             let _ = st.SetIsZoomControlEnabled(true);
             if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
@@ -609,10 +783,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 let _ = s3.SetAreBrowserAcceleratorKeysEnabled(true);
             }
         }
-        if let Ok(c2) = ctl.cast::<ICoreWebView2Controller2>() {
-            let bg = crate::ui::fundo_pagina();
-            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: (bg.r * 255.0) as u8, G: (bg.g * 255.0) as u8, B: (bg.b * 255.0) as u8 });
-        }
+        fundo_do_motor(&ctl, cor_do_tema());
         if let Ok(w13) = wv.cast::<ICoreWebView2_13>() {
             if let Ok(p) = w13.Profile() {
                 let _ = p.SetPreferredColorScheme(if crate::escuro() { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT });
@@ -631,6 +802,11 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                         return Ok(());
                     }
                     paginas_com_erro().remove(&id);
+                    if crate::paginas::avisar_http(&u) {
+                        let _ = args.SetCancel(true);
+                        postar(Ev::AvisoHttp(id, u));
+                        return Ok(());
+                    }
                     crate::log(&format!("aba {id}: navegando para {}", dados::para_log(&u, a().privado)));
                     postar(Ev::Navegando(id, u));
                 }
@@ -674,6 +850,26 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             })),
             &mut tk,
         );
+        // o fundo do motor: a cor do tema enquanto a página nova não desenhou (sem clarão) e, com ela pronta, o papel
+        // da página: sem fundo próprio, um site claro ficava com o texto preto no cinza-escuro
+        let _ = wv.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                if let Some(c) = a().aba(id).and_then(|t| t.ctl.clone()) {
+                    fundo_do_motor(&c, cor_do_tema());
+                }
+                Ok(())
+            })),
+            &mut tk,
+        );
+        if let Ok(w2) = wv.cast::<ICoreWebView2_2>() {
+            let _ = w2.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    papel_da_pagina(id);
+                    Ok(())
+                })),
+                &mut tk,
+            );
+        }
         let _ = wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let mut ok = BOOL(1);
@@ -719,16 +915,42 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                     // Ajustes > Segurança > Bloquear janelas pop-up: só abre o que a pessoa pediu (clique)
                     let mut pediu = BOOL(1);
                     let _ = args.IsUserInitiated(&mut pediu);
-                    if a().ajustes.bloquear_popups && !pediu.as_bool() {
+                    // (Ajustes > Sites > Janelas Pop-up: a escolha do site vale mais)
+                    let regra = a().aba(id).and_then(|t| dados::permissao_do_site(&dados::dominio(&t.url), "popups"));
+                    if !pediu.as_bool() && regra == Some(false) {
+                        // bloqueado sem aviso
+                    } else if a().ajustes.bloquear_popups && !pediu.as_bool() && regra.is_none() {
                         postar(Ev::PopupBloqueado(u));
+                    } else if pediu.as_bool() && crate::shift() && !crate::ctrl_pressionado() && !crate::alt() && u.starts_with("http") && a().app_web.is_empty() && PEDIU_ABA.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                        // ⇧ + clique: Adicionar Link à Lista de Leitura, como no Safari
+                        postar(Ev::LerDepois(u));
                     } else {
+                        let do_menu = PEDIU_ABA.swap(0, std::sync::atomic::Ordering::Relaxed);
+                        let (mut tam, mut lugar) = (BOOL(0), BOOL(0));
+                        if let Ok(f) = args.WindowFeatures() {
+                            let _ = f.HasSize(&mut tam);
+                            let _ = f.HasPosition(&mut lugar);
+                        }
+                        let aj = &a().ajustes;
+                        let mut onde = destino(&aj.abrir_em_abas, aj.ctrl_clique_aba, crate::ctrl_pressionado(), crate::alt() && !crate::altgr(), tam.as_bool() || lugar.as_bool());
+                        if !a().app_web.is_empty() || (do_menu != 0 && crate::tick().wrapping_sub(do_menu) < 3000) {
+                            onde = Destino::Aba;
+                        }
+                        if onde == Destino::Popup {
+                            let _ = args.SetHandled(false);
+                            return Ok(());
+                        }
+                        // outra janela do Safari é outro processo e só recebe o endereço: a janela em branco, que a
+                        // página preenche depois, fica numa aba
+                        let janela = onde == Destino::Janela && (u.starts_with("http") || u.starts_with("file:")) && !u.contains('"');
                         // a janela nova fica ligada à página que a abriu (SetNewWindow, quando o motor da aba nova
                         // estiver pronto): anúncios e logins abrem uma janela em branco e só depois mandam ela para o
                         // endereço; abrindo só a URL inicial, a aba ficava em about:blank para sempre
                         if let Ok(adiar) = args.GetDeferral() {
                             JANELAS_PEDIDAS.with(|m| m.borrow_mut().push((id, args.clone(), adiar)));
                         }
-                        postar(Ev::NovaJanela(u, id));
+                        let atras = crate::ctrl_pressionado() && !crate::aba_nova_na_frente();
+                        postar(Ev::NovaJanela(u, id, atras, janela));
                     }
                 }
                 Ok(())
@@ -881,7 +1103,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                             }
                         }
                         if let Ok(op) = args.DownloadOperation() {
-                            a().downloads.push(crate::Download { op: Some(op), caminho, recebido: 0, total: 0, estado: 0, pausado: false });
+                            a().downloads.push(crate::Download { op: Some(op), caminho, recebido: 0, total: 0, estado: 0, pausado: false, quando: dados::agora() });
                             postar(Ev::Download);
                         }
                     }
@@ -967,6 +1189,8 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
     let Some(pend) = a().aba_mut(id).map(|t| {
         t.ctl = Some(ctl.clone());
         t.wv = Some(wv.clone());
+        // o motor novo (a aba estava suspensa) nasce sem o escurecimento
+        t.escura = false;
         t.criando = false;
         t.zoom = z;
         t.pendente.take()
@@ -988,6 +1212,9 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
     });
     if let (Some(u), false) = (pend, ligada) {
         navegar_wv(&wv, &u);
+    }
+    for f in std::mem::take(ESPERANDO_MOTOR.get()) {
+        f(&wv);
     }
     // o perfil do motor existe: as extensões (as da fila e a lista)
     crate::extensoes::carregar();
@@ -1037,6 +1264,66 @@ pub fn script(wv: &ICoreWebView2, js: &str, f: impl FnOnce(String) + 'static) {
     }
 }
 
+fn cor_do_tema() -> (u8, u8, u8) {
+    let bg = crate::ui::fundo_pagina();
+    ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8)
+}
+fn fundo_do_motor(ctl: &ICoreWebView2Controller, (r, g, b): (u8, u8, u8)) {
+    if let Ok(c2) = ctl.cast::<ICoreWebView2Controller2>() {
+        unsafe {
+            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: r, G: g, B: b });
+        }
+    }
+}
+/// o papel embaixo da página, como no Safari: branco, ou o escuro do navegador se ela declara color-scheme escuro (a cor
+/// de sistema Canvas já responde isso)
+pub fn papel_da_pagina(id: u32) {
+    const JS: &str = "(function(){var e=document.createElement('i');e.style.cssText='display:none;background-color:Canvas';document.documentElement.appendChild(e);var c=getComputedStyle(e).backgroundColor;e.remove();return c})()";
+    let Some(wv) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    script(&wv, JS, move |r| {
+        let v: Vec<u8> = r.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+        let Some(t) = a().aba(id) else { return };
+        // escurecida pelo Modo Escuro Adaptativo: o preto que o motor usa no lugar do branco
+        let cor = if t.escura { (18, 18, 18) } else if v.len() >= 3 { (v[0], v[1], v[2]) } else { return };
+        if let Some(c) = &t.ctl {
+            fundo_do_motor(c, cor);
+        }
+    });
+}
+
+/// segurar (ou clicar com o direito) em Voltar/Avançar: as páginas desse lado do histórico da aba, a mais perto primeiro
+pub fn lista_do_historico(id: u32, avancar: bool, aba_nova: bool) {
+    let Some(wv) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    cdp_resposta(&wv, "Page.getNavigationHistory", "{}", move |r| {
+        postar(Ev::ListaHistorico(id, avancar, paginas_do_historico(&r, avancar), aba_nova));
+    });
+}
+fn paginas_do_historico(json: &str, avancar: bool) -> Vec<(i64, String, String)> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let atual = v["currentIndex"].as_u64().unwrap_or(0) as usize;
+    let todas: Vec<(i64, String, String)> = v["entries"]
+        .as_array()
+        .map(|e| e.iter().map(|x| (x["id"].as_i64().unwrap_or(0), x["title"].as_str().unwrap_or("").to_string(), x["url"].as_str().unwrap_or("").to_string())).collect())
+        .unwrap_or_default();
+    if avancar {
+        todas.into_iter().skip(atual + 1).collect()
+    } else {
+        todas.into_iter().take(atual).rev().collect()
+    }
+}
+#[cfg(test)]
+mod testes_historico {
+    use super::paginas_do_historico;
+    #[test]
+    fn a_mais_perto_primeiro() {
+        let j = r#"{"currentIndex":2,"entries":[{"id":1,"url":"a","title":"A"},{"id":2,"url":"b","title":"B"},{"id":5,"url":"c","title":"C"},{"id":7,"url":"d","title":"D"}]}"#;
+        let ids = |f| paginas_do_historico(j, f).iter().map(|x| x.0).collect::<Vec<_>>();
+        assert_eq!(ids(false), vec![2, 1]);
+        assert_eq!(ids(true), vec![7]);
+        assert!(paginas_do_historico("", false).is_empty());
+    }
+}
+
 /// a cor de fundo da página (Safari 26: do html/body ou do que está fixo no alto), para tingir a barra
 pub fn cor_da_pagina(id: u32, wv: &ICoreWebView2) {
     const JS: &str = r#"(function(){function c(e){if(!e)return'';var s=getComputedStyle(e).backgroundColor;return(s&&s!=='rgba(0, 0, 0, 0)'&&s!=='transparent')?s:'';}
@@ -1048,14 +1335,21 @@ var m=document.querySelector('meta[name="theme-color"]');return r||(m?m.content:
 }
 
 /// Buscar na página: window.find e a contagem pelo texto (o WebView2 desta versão não tem a API de busca)
-pub fn buscar(wv: &ICoreWebView2, termo: &str, voltar: bool, novo: bool) {
+/// há texto de artigo bastante para o Leitor? (as mesmas partes da página que ele procura)
+pub fn detectar_artigo(id: u32) {
+    let Some(wv) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    let js = r#"(function(){var c=[].slice.call(document.querySelectorAll('article,main,[role=main],.post,.entry-content,.article,#content,.content')),m=c.length?600:1500;
+if(!c.length&&document.body)c=[document.body];return c.some(function(e){var n=0,p=e.querySelectorAll('p');for(var i=0;i<p.length&&n<m;i++){var l=(p[i].textContent||'').trim().length;if(l>40)n+=l;}return n>=m;});})()"#;
+    script(&wv, js, move |r| postar(Ev::Artigo(id, r.trim() == "true")));
+}
+pub fn buscar(wv: &ICoreWebView2, termo: &str, voltar: bool, novo: bool, comeco: bool) {
     // o termo vira uma string JS pelo serde (aspas, barras, \r e qualquer outro caractere colado)
     let t = serde_json::to_string(&termo.replace(['\r', '\n'], " ")).unwrap_or_else(|_| "\"\"".into());
     let js = format!(
         r#"(function(){{var q={t};if(!q){{getSelection().removeAllRanges();return [0,0];}}
-var tx=(document.body&&document.body.innerText||'').toLowerCase(),n=0,p=0,ql=q.toLowerCase();while((p=tx.indexOf(ql,p))>=0){{n++;p+=ql.length;}}
+var pal=/[\p{{L}}\p{{N}}_]/u,tx=(document.body&&document.body.innerText||'').toLowerCase(),n=0,p=0,ql=q.toLowerCase();while((p=tx.indexOf(ql,p))>=0){{if(!({comeco}&&p>0&&pal.test(tx[p-1])))n++;p+=ql.length;}}
 if({novo}){{getSelection().removeAllRanges();window.__sfI=0;}}
-var ok=window.find(q,false,{voltar},true,false,false,false);
+var ok=false,t=0;do{{ok=window.find(q,false,{voltar},true,false,false,false);var g=ok&&{comeco}&&getSelection().rangeCount&&getSelection().getRangeAt(0);}}while(g&&g.startContainer.nodeType==3&&g.startOffset>0&&pal.test(g.startContainer.data[g.startOffset-1])&&n>0&&++t<2000);
 window.__sfI=ok?(((window.__sfI||0)+({voltar}?-1:1)+n-1)%Math.max(n,1))+1:0;if({novo}&&ok)window.__sfI=1;
 return [n,window.__sfI];}})()"#
     );
@@ -1141,7 +1435,8 @@ var a=document.querySelector('address');if(a)r.push(a.innerText.slice(0,160));re
 /// a imagem da aba para a Visão Geral (e para o modo --foto, que não mostra a janela-filha)
 pub fn capturar(id: u32, wv: &ICoreWebView2) {
     let m = wz("Page.captureScreenshot");
-    let p = wz(r#"{"format":"png","fromSurface":true}"#);
+    // JPEG: a foto é tirada a cada troca de aba e o PNG da página inteira demorava a comprimir e a abrir
+    let p = wz(if app2d::modo_foto() { r#"{"format":"png","fromSurface":true}"# } else { r#"{"format":"jpeg","quality":85,"fromSurface":true,"optimizeForSpeed":true}"# });
     let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
         if hr.is_ok() {
             if let Some(i) = json.find("\"data\":\"") {
@@ -1156,6 +1451,31 @@ pub fn capturar(id: u32, wv: &ICoreWebView2) {
     }));
     unsafe {
         let _ = wv.CallDevToolsProtocolMethod(pc(&m), pc(&p), &h);
+    }
+}
+
+/// avisa (Ev::Desenhou) quando a página à vista já pôs um quadro na tela
+pub fn quando_desenhar(wv: &ICoreWebView2, seq: u32) {
+    let m = wz("Runtime.evaluate");
+    let p = wz(r#"{"expression":"new Promise(r=>{let n=3;const f=()=>--n?requestAnimationFrame(f):r(1);requestAnimationFrame(f)})","awaitPromise":true,"returnByValue":true}"#);
+    // com erro também avisa (a página navegou no meio): não há mais o que esperar
+    let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+        postar(Ev::Desenhou(seq));
+        Ok(())
+    }));
+    unsafe {
+        let _ = wv.CallDevToolsProtocolMethod(pc(&m), pc(&p), &h);
+    }
+}
+
+/// Recarregar: na página de erro tenta de novo o endereço que falhou (o Reload do motor só repetia a página de erro)
+pub fn recarregar(id: u32, wv: &ICoreWebView2) {
+    if let Some(u) = paginas_com_erro().remove(&id) {
+        navegar_wv(wv, &u);
+        return;
+    }
+    unsafe {
+        let _ = wv.Reload();
     }
 }
 
@@ -1232,6 +1552,22 @@ pub fn fechar(ctl: &ICoreWebView2Controller) {
 #[cfg(test)]
 mod testes {
     #[test]
+    fn link_em_aba_ou_janela() {
+        use super::{destino, Destino::*};
+        for especial in [false, true] {
+            assert_eq!(destino("sempre", true, false, false, especial), Aba);
+        }
+        assert_eq!(destino("auto", true, false, false, false), Aba);
+        assert_eq!(destino("auto", true, false, false, true), Popup);
+        assert_eq!(destino("nunca", true, false, false, false), Janela);
+        assert_eq!(destino("nunca", true, false, false, true), Popup);
+        // Ctrl+clique segue o ajuste dele; com Alt, o contrário
+        assert_eq!(destino("nunca", true, true, false, false), Aba);
+        assert_eq!(destino("sempre", true, true, true, false), Janela);
+        assert_eq!(destino("sempre", false, true, false, false), Janela);
+        assert_eq!(destino("sempre", false, true, true, false), Aba);
+    }
+    #[test]
     fn b64() {
         assert_eq!(super::base64("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(super::base64("aGk=").unwrap(), b"hi");
@@ -1296,6 +1632,15 @@ pub fn cdp(wv: &ICoreWebView2, metodo: &str, json: &str) {
     }
 }
 
+/// algo que precisa do motor: qualquer aba serve; sem nenhuma, ele espera a desta janela nascer
+static ESPERANDO_MOTOR: Global<Vec<Box<dyn FnOnce(&ICoreWebView2)>>> = Global::new(Vec::new());
+pub fn com_motor(f: impl FnOnce(&ICoreWebView2) + 'static) {
+    if let Some(wv) = a().abas.iter().find_map(|t| t.wv.clone()) {
+        return f(&wv);
+    }
+    ESPERANDO_MOTOR.get().push(Box::new(f));
+    criar(a().cur().id);
+}
 /// um método do DevTools com a resposta (JSON)
 pub fn cdp_resposta(wv: &ICoreWebView2, metodo: &str, json: &str, f: impl FnOnce(String) + 'static) {
     let m = wz(metodo);
@@ -1340,6 +1685,7 @@ pub fn aplicar_seguranca() {
         unsafe {
             if let Ok(st) = wv.Settings() {
                 let _ = st.SetIsScriptEnabled(a().ajustes.javascript);
+                let _ = st.SetIsStatusBarEnabled(a().ajustes.barra_status);
                 if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
                     let _ = s4.SetIsPasswordAutosaveEnabled(false);
                     let _ = s4.SetIsGeneralAutofillEnabled(a().ajustes.autofill_geral);
@@ -1371,13 +1717,6 @@ pub fn esquema_de_cor(escuro: bool) {
                 let _ = p.SetPreferredColorScheme(if escuro { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT });
             }
         }
-        if let Some(c) = &t.ctl {
-            if let Ok(c2) = c.cast::<ICoreWebView2Controller2>() {
-                let bg = crate::ui::fundo_pagina();
-                unsafe {
-                    let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: (bg.r * 255.0) as u8, G: (bg.g * 255.0) as u8, B: (bg.b * 255.0) as u8 });
-                }
-            }
-        }
+        papel_da_pagina(t.id);
     }
 }

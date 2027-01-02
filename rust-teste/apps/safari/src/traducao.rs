@@ -222,6 +222,9 @@ fn microsoft(chave: &str, regiao: &str, textos: &[String], destino: &str) -> Opt
 
 /// POST por HTTPS (WinHTTP); devolve o corpo só com resposta 2xx
 pub(crate) fn post(host: &str, caminho: &str, cabecalhos: &str, corpo: &[u8]) -> Option<Vec<u8>> {
+    pedir("POST", host, caminho, cabecalhos, corpo)
+}
+pub(crate) fn pedir(metodo: &str, host: &str, caminho: &str, cabecalhos: &str, corpo: &[u8]) -> Option<Vec<u8>> {
     unsafe {
         let ses = WinHttpOpen(w!("Safari"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
         if ses.is_null() {
@@ -231,10 +234,10 @@ pub(crate) fn post(host: &str, caminho: &str, cabecalhos: &str, corpo: &[u8]) ->
         let con = WinHttpConnect(ses, pc(&wz(host)), INTERNET_DEFAULT_HTTPS_PORT, 0);
         let mut saida = None;
         if !con.is_null() {
-            let req = WinHttpOpenRequest(con, w!("POST"), pc(&wz(caminho)), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
+            let req = WinHttpOpenRequest(con, pc(&wz(metodo)), pc(&wz(caminho)), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
             if !req.is_null() {
                 let cab: Vec<u16> = cabecalhos.encode_utf16().collect();
-                if WinHttpSendRequest(req, Some(&cab), Some(corpo.as_ptr() as *const _), corpo.len() as u32, corpo.len() as u32, 0).is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok() {
+                if WinHttpSendRequest(req, (!cab.is_empty()).then_some(&cab[..]), (!corpo.is_empty()).then_some(corpo.as_ptr() as *const _), corpo.len() as u32, corpo.len() as u32, 0).is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok() {
                     let mut status = 0u32;
                     let mut tam = 4u32;
                     let _ = WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut _), &mut tam, std::ptr::null_mut());

@@ -6,10 +6,15 @@
 //! Teste: WacOSSafari.exe --foto saida.png --estilo sequoia|tahoe|golden --tema claro|escuro [--vista inicio|abas|ajustes|historico|lateral] [url]
 #![windows_subsystem = "windows"]
 
+mod adaptativo;
+mod baixados;
+mod barra;
+mod paginas;
 mod chrome;
 mod dados;
 mod extensoes;
 mod extras;
+mod folhas;
 mod padrao;
 mod pdf;
 mod rapido;
@@ -17,6 +22,7 @@ mod senhas;
 mod sincronia;
 mod texto;
 mod traducao;
+mod transicao;
 mod liq;
 mod ui;
 mod web;
@@ -41,6 +47,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 
 pub const WM_WEB: u32 = WM_APP + 40;
 pub const WM_CMD: u32 = WM_APP + 41;
+/// Janela > Trancar Todas as Janelas Privadas
+const WM_TRANCAR: u32 = WM_APP + 61;
 const WM_FIELDLOST: u32 = WM_APP + 77;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,10 +109,28 @@ pub struct Aba {
     /// Economia de memória: quando a aba foi vista pela última vez (tick) e se está suspensa
     pub visto: u32,
     pub suspensa: bool,
+    /// Fechar abas automaticamente: o mesmo, na hora do relógio (vale depois de fechar e reabrir o Safari)
+    pub vista_em: i64,
     /// Visualizar > Aumentar o Texto (1 = normal; 0 = nunca mexido)
     pub escala_texto: f64,
     /// Containers (como os do Firefox): a aba numa identidade com cookies próprios ("" = a do perfil)
     pub container: String,
+    /// a página deve estar à vista (posicionar) e está (o motor já recebeu); entre um e outro, transicao.rs
+    pub quer: bool,
+    pub visivel: bool,
+    /// onde a janela do motor foi posta por último (px da janela)
+    pub limites: RECT,
+    /// Economia de memória: o motor da aba está no nível baixo
+    pub memoria_baixa: bool,
+    /// Modo Escuro Adaptativo: o motor está escurecendo a página; a faixa oferece escurecer
+    pub escura: bool,
+    pub oferta_escura: bool,
+    /// a aba do link que abriu esta (Voltar, sem mais páginas, fecha e volta para ela)
+    pub origem: u32,
+    /// aberta com a página vazia (Ajustes > Geral)
+    pub vazia: bool,
+    /// a página tem um artigo para o Leitor mostrar
+    pub tem_artigo: bool,
 }
 
 pub struct Download {
@@ -115,10 +141,14 @@ pub struct Download {
     /// 0 baixando, 1 pronto, 2 interrompido
     pub estado: i32,
     pub pausado: bool,
+    /// quando começou (segundos)
+    pub quando: i64,
 }
 
 #[derive(Default)]
 pub struct Busca {
+    /// só o começo das palavras ("Começa com")
+    pub comeco: bool,
     pub texto: String,
     pub total: i32,
     pub atual: i32,
@@ -150,6 +180,9 @@ pub enum Acao {
     BuscaAnterior,
     BuscaProxima,
     BuscaFim,
+    BuscaModo,
+    LeituraBusca,
+    LeituraFiltro(bool),
     BuscaCampo,
     Ajuste(u16),
     Perfil,
@@ -171,6 +204,11 @@ pub enum Acao {
     Traduzir,
     MostrarOriginal,
     FecharTraducao,
+    /// a faixa do Modo Escuro Adaptativo: experimentar, fechar
+    EscuroTentar,
+    EscuroDispensar,
+    /// a divisa da coluna das abas verticais
+    LarguraVertical,
     /// o painel "Salvar senha?" (com as animações líquidas)
     SenhaSalvar,
     SenhaAgoraNao,
@@ -181,6 +219,18 @@ pub enum Acao {
     FecharSobre,
     CopiarResumo,
     EncerrarProcesso(u32),
+    /// as folhas (folhas.rs): 0 cancelar, 1 confirmar, 10+i a linha i
+    Folha(u16),
+    /// Downloads: o que fazer (baixados.rs) e em qual
+    Baixado(u8, usize),
+    /// o painel da Página Inicial: 0.. ligar a seção, 10.. subir, 20.. o fundo
+    Inicio(u8),
+    /// o painel da barra de ferramentas: o botão, 100 restaurar, 101 pronto
+    BarraItem(u8),
+    /// um botão da barra que só manda um comando
+    Comando(u16),
+    /// os favoritos que não couberam na barra
+    FavoritosResto,
     /// Visão Geral das Abas > Buscar nas Abas
     BuscaAbas,
     /// abrir a janela pop-up que foi bloqueada
@@ -241,6 +291,13 @@ pub struct App {
     pub sug_sel: i32,
     /// arrastando uma aba (índice atual dela)
     pub arrastando: Option<usize>,
+    /// onde o botão desceu na aba, e se o mouse já andou com ela (só apertar é um clique, não um arrasto)
+    pub arrasto_de: (f32, f32),
+    pub arrastou: bool,
+    /// abas escolhidas com Ctrl ou Shift + clique (ids)
+    pub marcadas: Vec<u32>,
+    /// janela privada trancada: nada aparece até o Windows Hello liberar
+    pub trancada: bool,
     pub fechadas_titulos: Vec<String>,
     /// extensões do perfil (o motor diz quais; o resto vem do manifest)
     pub extensoes: Vec<extensoes::Ext>,
@@ -276,11 +333,14 @@ pub struct App {
     pub app_web: String,
     /// as abas "sem grupo" desta janela enquanto ela mostra um grupo. Ficam na memória da janela: no arquivo
     /// do perfil, a última janela a fechar apagava as das outras
-    pub sem_grupo: Vec<String>,
+    pub sem_grupo: Vec<(String, i64)>,
     /// as fixadas como estavam no arquivo da última vez que esta janela leu ou gravou
     pub fixadas_lidas: Vec<String>,
     /// rolagem da barra de abas (muitas abas)
     pub rolagem_abas: f32,
+    /// rolagem da barra lateral e até onde ela vai
+    pub rolagem_lat: f32,
+    pub rolagem_lat_max: f32,
 }
 static A: Global<Option<App>> = Global::new(None);
 pub fn a() -> &'static mut App {
@@ -299,23 +359,7 @@ impl App {
     }
     /// o ProfileName do WebView2: cada perfil do Safari tem cookies e dados próprios
     pub fn perfil_motor(&self) -> String {
-        let mut p: String = self.perfil.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        // nome só com ASCII: o mesmo nome de sempre (quem já usa o perfil não perde login nem cookies).
-        // Com acento ou outro alfabeto ("José", "工作") o filtro juntava perfis diferentes (até no "Personal"):
-        // entra um código do nome inteiro (FNV-1a), que o motor aceita (letras e dígitos, até 64)
-        if !self.perfil.is_ascii() {
-            let mut h: u32 = 0x811c_9dc5;
-            for b in self.perfil.bytes() {
-                h = (h ^ b as u32).wrapping_mul(0x0100_0193);
-            }
-            p.truncate(40);
-            p.push_str(&format!("x{h:08x}"));
-        }
-        if p.is_empty() {
-            "Personal".into()
-        } else {
-            p
-        }
+        motor_do_perfil(&self.perfil)
     }
 }
 pub fn tf(n: &str) -> &'static IDWriteTextFormat {
@@ -342,12 +386,24 @@ fn tema_atual() -> Tema {
 
 // ------------------------------------------------------------------ abas
 pub fn nova_aba(url: Option<&str>, ir: bool) -> usize {
+    // os Ajustes não têm abas: a página abre numa janela do Safari
+    if let (true, Some(u)) = (so_ajustes() && !a().abas.is_empty(), url) {
+        abrir_janela(&format!("--perfil \"{}\" \"{u}\"", a().perfil));
+        return 0;
+    }
     // Ajustes > Geral: janelas e abas novas abrem com a página inicial escolhida
-    let home = a().ajustes.homepage.clone();
-    let url = if url.is_none() && a().ajustes.abrir_aba == "home" && !home.is_empty() && !app2d::modo_foto() { Some(home.as_str()) } else { url };
+    let aj = &a().ajustes;
+    let modo = if a().abas.is_empty() && !aj.abrir_janelas.is_empty() { aj.abrir_janelas.as_str() } else { aj.abrir_aba.as_str() };
+    let abre = match modo {
+        "home" => aj.homepage.clone(),
+        "mesma" => a().abas.get(a().atual).filter(|t| !t.inicio).map(|t| t.url.clone()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    let vazia = url.is_none() && modo == "vazia" && !app2d::modo_foto();
+    let url = if url.is_none() && !abre.is_empty() && !app2d::modo_foto() { Some(abre.as_str()) } else { url };
     let id = a().prox_id;
     a().prox_id += 1;
-    let mut t = Aba { id, inicio: url.is_none(), zoom: a().ajustes.zoom, ..Default::default() };
+    let mut t = Aba { id, vazia, inicio: url.is_none(), zoom: a().ajustes.zoom, vista_em: dados::agora(), ..Default::default() };
     if let Some(u) = url {
         t.url = u.to_string();
         t.pendente = Some(u.to_string());
@@ -366,6 +422,53 @@ pub fn nova_aba(url: Option<&str>, ir: bool) -> usize {
     reconstruir_menu();
     i
 }
+
+/// a aba que abriu esta por um link, se ainda existe
+pub fn origem_da_aba(t: &Aba) -> Option<u32> {
+    (t.origem != 0 && a().aba(t.origem).is_some()).then_some(t.origem)
+}
+/// fecha as outras abas; como no Safari, as fixadas ficam (fechar elas apagava o pin de vez)
+pub fn fechar_abas(quais: impl Fn(usize) -> bool) {
+    let ids: Vec<u32> = a().abas.iter().enumerate().filter(|(i, t)| !t.fixada && quais(*i)).map(|(_, t)| t.id).collect();
+    for x in ids {
+        if let Some(k) = a().abas.iter().position(|t| t.id == x) {
+            fechar_aba(k);
+        }
+    }
+}
+/// o endereço digitado (ou a sugestão): com Ctrl, numa aba nova; com Ctrl+Shift, indo para ela
+pub fn abrir_endereco(texto: &str) {
+    if !ctrl() || altgr() {
+        return ir_para(texto);
+    }
+    let url = dados::para_url(texto, &motor());
+    if !url.is_empty() {
+        nova_aba(Some(&url), aba_nova_na_frente());
+        posicionar();
+        invalidar();
+    }
+}
+/// o buscador desta janela (as privadas podem ter outro)
+pub fn motor() -> String {
+    let aj = &a().ajustes;
+    if a().privado && !aj.motor_privado.is_empty() { aj.motor_privado.clone() } else { aj.motor.clone() }
+}
+/// a aba nova de um Ctrl+clique vai para a frente? (Shift inverte o ajuste, como no Safari)
+pub fn aba_nova_na_frente() -> bool {
+    a().ajustes.aba_nova_ativa != shift()
+}
+/// um favorito (ou item do histórico) com Ctrl: numa aba nova ou, conforme os Ajustes e o Alt, numa janela
+pub fn abrir_com_ctrl(url: &str) {
+    if (alt() && !altgr()) == a().ajustes.ctrl_clique_aba {
+        abrir_janela(format!("{} \"{url}\"", args_desta_janela()).trim_start());
+    } else {
+        nova_aba(Some(url), aba_nova_na_frente());
+        invalidar();
+    }
+}
+/// o botão Voltar/Avançar apertado (true = Avançar): solto logo, navega; segurado, abre a lista
+static SEGURANDO: Global<Option<bool>> = Global::new(None);
+const TIMER_SEGURAR: usize = 21;
 
 /// o campo de endereço aberto é da aba que saiu: fecha sem navegar (como o Esc). Senão a aba que volta aparecia com
 /// o campo vazio e o cursor piscando, sem o endereço dela (fechar a aba nova da Página Inicial)
@@ -387,9 +490,11 @@ pub fn mostrar_aba(i: usize) {
     if i != antes {
         fechar_edicao();
     }
-    if let Some(t) = a().abas.get(antes) {
-        if let (Some(wv), false) = (t.wv.clone(), t.inicio) {
-            web::capturar(t.id, &wv);
+    if i != antes {
+        if let Some(t) = a().abas.get(antes) {
+            if let (Some(wv), true) = (t.wv.clone(), t.visivel) {
+                web::capturar(t.id, &wv);
+            }
         }
     }
     // Tela dividida: a outra aba da divisão troca de lugar com a atual; uma terceira aba desfaz a divisão
@@ -409,6 +514,7 @@ pub fn mostrar_aba(i: usize) {
         extras::pip_ao_voltar(&a().abas[i]);
     }
     a().atual = i;
+    a().abas[i].vista_em = dados::agora();
     a().vista = Vista::Pagina;
     // a barra de busca é da aba que saiu: fecha também o campo dela (senão ele fica solto na tela)
     if a().busca.take().is_some() {
@@ -416,6 +522,37 @@ pub fn mostrar_aba(i: usize) {
     }
     posicionar();
     invalidar();
+    titulo_da_janela();
+    reconstruir_menu();
+    if i != antes {
+        focar_pagina();
+    }
+}
+
+/// o título da janela é o da aba da frente
+fn titulo_da_janela() {
+    let tt = &a().cur().titulo;
+    let ajustes = t("Settings");
+    let w_ = wz(if so_ajustes() { &ajustes } else if tt.is_empty() || a().trancada { "Safari" } else { tt });
+    unsafe {
+        let _ = SetWindowTextW(a().hwnd, pc(&w_));
+    }
+}
+/// o teclado vai para a página da aba da frente (sem isto ele ficava na página escondida da aba que saiu)
+fn focar_pagina() {
+    unsafe {
+        if GetForegroundWindow() != a().hwnd {
+            return;
+        }
+        match a().cur().ctl.clone().filter(|_| a().cur().quer) {
+            Some(c) => {
+                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            None => {
+                let _ = SetFocus(a().hwnd);
+            }
+        }
+    }
 }
 
 pub fn fechar_aba(i: usize) {
@@ -428,15 +565,14 @@ pub fn fechar_aba(i: usize) {
         a().dividida = None;
     }
     if !t.url.is_empty() && !a().privado {
+        *FECHOU_ABA.get() = dados::agora();
         a().fechadas.push(t.url.clone());
         a().fechadas_titulos.push(if t.titulo.is_empty() { dados::dominio(&t.url) } else { t.titulo.clone() });
     }
     if t.fixada {
         salvar_fixadas();
     }
-    if let Some(c) = &t.ctl {
-        web::fechar(c);
-    }
+    transicao::fechar_motor(&t);
     a().bitmaps.retain(|k, _| k.0 != t.id);
     // a aba do vídeo em tela cheia fechou: o evento de saída dela nunca vai chegar
     if a().video_cheio && a().video_cheio_aba == t.id {
@@ -473,7 +609,7 @@ pub fn fechar_aba(i: usize) {
 
 /// abre o endereço (ou a busca) na aba atual
 pub fn ir_para(texto: &str) {
-    let url = dados::para_url(texto, &a().ajustes.motor);
+    let url = dados::para_url(texto, &motor());
     if url.is_empty() {
         return;
     }
@@ -496,24 +632,35 @@ pub fn ir_para(texto: &str) {
 
 /// o retângulo da página (DIP) e as bordas da janela-filha do WebView2
 pub fn posicionar() {
+    // minimizada, a área tem uns poucos pixels: a página era refeita nesse tamanho e de novo ao voltar (o WM_SIZE da volta
+    // chama aqui)
+    if unsafe { IsIconic(a().hwnd).as_bool() } {
+        return;
+    }
     let l = ui::layout();
     let s_ = sc();
     // no modo --foto a janela fica escondida, mas o controlador continua "visível" para o Chromium desenhar a
     // página (a imagem vem do DevTools e é pintada no lugar da janela-filha)
     // a janela do motor some enquanto algo do Safari fica por cima da página (sugestões, o painel de senha, o zoom da
     // aba): no lugar dela vai a foto da página
-    let mostra_web = a().vista == Vista::Pagina && a().sugestoes.is_empty() && !pagina_coberta();
+    let mostra_web = !a().trancada && a().vista == Vista::Pagina && a().sugestoes.is_empty() && !pagina_coberta();
     let atual = a().atual;
     // Tela dividida: a aba atual numa área e a outra na outra
     // a barra lateral fechando: a página já ocupa o lugar final (o painel sai deslizando por cima dela); abrindo, a
     // página fica como estava e só encolhe no fim
     let fechando_lateral = ui::anim_rodando("lateral") && !a().ajustes.barra_lateral;
-    let pagina_l = if fechando_lateral && !a().ajustes.lateral_sobre { rf(0.0, l.pagina.top, l.pagina.right, l.pagina.bottom) } else { l.pagina };
+    let pagina_l = if fechando_lateral && !a().ajustes.lateral_sobre { rf(l.vert.right - l.vert.left, l.pagina.top, l.pagina.right, l.pagina.bottom) } else { l.pagina };
     let (area_atual, area_outra) = areas_divididas(pagina_l);
     let outra = a().dividida.map(|d| d.0);
     for (i, t) in a().abas.iter_mut().enumerate() {
         let e_outra = Some(t.id) == outra && area_outra.is_some();
-        let vis = (mostra_web && (i == atual || e_outra) && !t.inicio) || (app2d::modo_foto() && !t.inicio && i == atual);
+        t.quer = t.ctl.is_some() && ((mostra_web && (i == atual || e_outra) && !t.inicio) || (app2d::modo_foto() && !t.inicio && i == atual));
+    }
+    // a página que sai fica à vista até a que entra desenhar (transicao.rs)
+    let segurar = transicao::comecar();
+    for (i, t) in a().abas.iter_mut().enumerate() {
+        let e_outra = Some(t.id) == outra && area_outra.is_some();
+        let vis = t.quer;
         // Economia de memória: a aba à vista pede memória normal; as escondidas, pouca
         extras::nivel_de_memoria(t, vis);
         let Some(c) = &t.ctl else { continue };
@@ -535,15 +682,23 @@ pub fn posicionar() {
                 r.left = r.left.max(k);
                 r.right = r.right.min(w - k);
                 r.bottom = r.bottom.min(hh - k);
-                let _ = c.SetBounds(r);
+                if t.limites != r {
+                    t.limites = r;
+                    let _ = c.SetBounds(r);
+                }
                 if i == atual {
                     let s = s_.max(0.01);
                     *PAGINA_POSTA.lock().unwrap_or_else(|e| e.into_inner()) = (t.id, rf(r.left as f32 / s, r.top as f32 / s, r.right as f32 / s, r.bottom as f32 / s));
                 }
             }
-            let _ = c.SetIsVisible(vis);
+            if vis != t.visivel && (vis || !segurar) {
+                t.visivel = vis;
+                let _ = c.SetIsVisible(vis);
+            }
             if i == atual {
-                WEB_VISIVEL.store(vis, std::sync::atomic::Ordering::Relaxed);
+                if !segurar {
+                    furo_da_pagina(vis);
+                }
                 // no safari.log só quando muda: os limites e a visibilidade da aba atual e por que ela está escondida
                 let mut b = RECT::default();
                 let _ = c.Bounds(&mut b);
@@ -564,10 +719,11 @@ pub fn posicionar() {
         }
     }
     recortar_paginas();
-    // o motor move a janela dele depois (SetBounds é assíncrono): o recorte arredondado é refeito logo em seguida, senão
-    // ficava na posição antiga e o canto da página aparecia quadrado
+    // o motor move a janela dele depois (SetBounds é assíncrono): o recorte arredondado é conferido até ela chegar no
+    // lugar (timer 14), senão ficava na posição antiga: o canto quadrado e, ao sair da tela cheia, a página cortada
     unsafe {
-        SetTimer(a().hwnd, 14, 80, None);
+        *CONFERIDAS.get() = 0;
+        SetTimer(a().hwnd, 14, 30, None);
         // a barra lateral sobre a página: a foto embaixo do vidro é renovada enquanto ela está aberta
         if ui::lateral_sobre_aberta().is_some() {
             SetTimer(a().hwnd, 15, 700, None);
@@ -591,6 +747,15 @@ static WEB_VISIVEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn web_visivel() -> bool {
     WEB_VISIVEL.load(std::sync::atomic::Ordering::Relaxed)
 }
+pub fn furo_da_pagina(aberto: bool) {
+    WEB_VISIVEL.store(aberto, std::sync::atomic::Ordering::Relaxed);
+}
+/// quantas vezes o timer 14 já conferiu o recorte desde o último posicionar
+static CONFERIDAS: Global<u32> = Global::new(0);
+/// o recorte que cada janela do motor tem: (onde ela está, margem, raio, tamanho da janela, buracos). Igual, não é refeito: cada
+/// SetWindowRgn repinta a página
+type Recorte = (RECT, i32, i32, (i32, i32), [Option<RECT>; 2]);
+static RECORTES: Global<Option<HashMap<isize, Recorte>>> = Global::new(None);
 fn a_vista() -> Vista {
     a().vista
 }
@@ -644,6 +809,8 @@ pub fn fechar_sobre() {
     a().sobre = None;
     a().sobre_espera = None;
     a().sobre_sem_foto = false;
+    // o campo de uma folha (o texto dele já não vale)
+    field_close();
     posicionar();
     invalidar();
 }
@@ -746,11 +913,15 @@ pub fn margem_borda() -> i32 {
 
 /// as janelas-filhas do WebView2 (a página) ganham o mesmo canto da janela por dentro do fio: sem isso, nos cantos de
 /// baixo a página cobria a borda e a curva ficava serrilhada
-pub fn recortar_paginas() {
+///
+/// Devolve se todas as páginas à vista já chegaram no lugar pedido (o motor move a janela dele depois do SetBounds)
+pub fn recortar_paginas() -> bool {
     let h = a().hwnd;
-    if h.0.is_null() || app2d::modo_foto() {
-        return;
+    if h.0.is_null() || app2d::modo_foto() || unsafe { IsIconic(h).as_bool() } {
+        return true;
     }
+    let mut no_lugar = true;
+    let feitos = RECORTES.get().get_or_insert_with(HashMap::new);
     let k = margem_borda();
     unsafe {
         let mut wr = RECT::default();
@@ -768,37 +939,43 @@ pub fn recortar_paginas() {
         } else {
             None
         };
-        let mut f = GetWindow(h, GW_CHILD).unwrap_or_default();
-        while !f.0.is_null() {
-            // só as do motor: o campo de endereço também é janela-filha (recortado, ele sumia)
-            let mut cls = [0u16; 64];
-            let n = GetClassNameW(f, &mut cls);
-            if String::from_utf16_lossy(&cls[..n.max(0) as usize]).starts_with("Chrome_WidgetWin") {
-                if k == 0 && buraco.is_none() && buraco_lateral.is_none() {
-                    let _ = SetWindowRgn(f, None, true);
-                } else {
-                    let mut cr = RECT::default();
-                    let _ = GetWindowRect(f, &mut cr);
-                    let mut pt0 = POINT { x: cr.left, y: cr.top };
-                    let _ = ScreenToClient(h, &mut pt0);
-                    let rg = if k == 0 {
-                        CreateRectRgn(0, 0, cr.right - cr.left, cr.bottom - cr.top)
-                    } else {
-                        let rg = regiao_squircle(wr.right - 2 * k, wr.bottom - 2 * k, raio);
-                        let _ = OffsetRgn(rg, k - pt0.x, k - pt0.y);
-                        rg
-                    };
-                    for b in buraco.iter().chain(buraco_lateral.iter()) {
-                        let fura = CreateRectRgn(b.left - pt0.x, b.top - pt0.y, b.right - pt0.x, b.bottom - pt0.y);
-                        let _ = CombineRgn(rg, rg, fura, RGN_DIFF);
-                        let _ = DeleteObject(fura);
-                    }
-                    let _ = SetWindowRgn(f, rg, true);
-                }
+        // só as do motor: o campo de endereço também é janela-filha (recortado, ele sumia)
+        let filhas = transicao::janelas_do_motor();
+        feitos.retain(|f, _| filhas.iter().any(|x| x.0 as isize == *f));
+        for f in filhas {
+            let mut cr = RECT::default();
+            let _ = GetWindowRect(f, &mut cr);
+            let mut pt0 = POINT { x: cr.left, y: cr.top };
+            let _ = ScreenToClient(h, &mut pt0);
+            let onde = RECT { left: pt0.x, top: pt0.y, right: pt0.x + cr.right - cr.left, bottom: pt0.y + cr.bottom - cr.top };
+            if IsWindowVisible(f).as_bool() && !a().abas.iter().any(|t| t.visivel && t.limites == onde) {
+                no_lugar = false;
             }
-            f = GetWindow(f, GW_HWNDNEXT).unwrap_or_default();
+            let chave: Recorte = (onde, k, raio, (wr.right, wr.bottom), [buraco, buraco_lateral]);
+            if feitos.get(&(f.0 as isize)) == Some(&chave) {
+                continue;
+            }
+            feitos.insert(f.0 as isize, chave);
+            if k == 0 && buraco.is_none() && buraco_lateral.is_none() {
+                let _ = SetWindowRgn(f, None, true);
+            } else {
+                let rg = if k == 0 {
+                    CreateRectRgn(0, 0, cr.right - cr.left, cr.bottom - cr.top)
+                } else {
+                    let rg = regiao_squircle(wr.right - 2 * k, wr.bottom - 2 * k, raio);
+                    let _ = OffsetRgn(rg, k - pt0.x, k - pt0.y);
+                    rg
+                };
+                for b in buraco.iter().chain(buraco_lateral.iter()) {
+                    let fura = CreateRectRgn(b.left - pt0.x, b.top - pt0.y, b.right - pt0.x, b.bottom - pt0.y);
+                    let _ = CombineRgn(rg, rg, fura, RGN_DIFF);
+                    let _ = DeleteObject(fura);
+                }
+                let _ = SetWindowRgn(f, rg, true);
+            }
         }
     }
+    no_lugar
 }
 
 // ------------------------------------------------------------------ comandos (menus, atalhos, botões)
@@ -854,6 +1031,18 @@ pub mod cmd {
     pub const PDF_ABRIR: u16 = 330;
     pub const PDF_ANOTAR: u16 = 331;
     pub const BOTAO_AJUSTES: u16 = 332;
+    pub const LAYOUT_SEPARADO: u16 = 333;
+    pub const LAYOUT_VERTICAL: u16 = 334;
+    pub const PAGINA_INICIAL: u16 = 335;
+    pub const BARRA_STATUS: u16 = 336;
+    pub const BARRA_TELA_CHEIA: u16 = 337;
+    pub const REABRIR_JANELA: u16 = 338;
+    pub const PROX_JANELA: u16 = 339;
+    pub const FECHAR_SOBRE: u16 = 340;
+    pub const FOLHA_FOCO: u16 = 341;
+    pub const PERSONALIZAR_BARRA: u16 = 342;
+    pub const TRANCAR_PRIVADAS: u16 = 343;
+    pub const JANELA_PERFIL: u16 = 3500; // 3500..3519: Arquivo > Nova Janela > o perfil
     pub const COLAR_ESTILO: u16 = 206;
     pub const ABA_SOM: u16 = 3200; // 3200..3219: Janela > Abas Tocando Som
     pub const CONTAINER: u16 = 3300; // 3300..3309: Arquivo > Nova Aba em Container
@@ -912,7 +1101,7 @@ fn ctrl() -> bool {
 fn shift() -> bool {
     tecla(VK_SHIFT)
 }
-fn alt() -> bool {
+pub fn alt() -> bool {
     tecla(VK_MENU)
 }
 /// AltGr (teclados ABNT2, alemão, polonês...) chega como Ctrl+Alt: com ele apertado a tecla é um caractere
@@ -945,6 +1134,13 @@ pub fn atalho(vk: u16) -> Option<u16> {
     }
     if vk == VK_F11.0 {
         return Some(TELA_CHEIA);
+    }
+    // Esc fecha a folha aberta e depois o Leitor, como no Safari
+    if vk == VK_ESCAPE.0 && !c && !s && !al && a().sobre.is_some() {
+        return Some(FECHAR_SOBRE);
+    }
+    if vk == VK_ESCAPE.0 && !c && !s && !al && a().vista == Vista::Pagina && a().cur().leitor && a().busca.is_none() && !a().editando {
+        return Some(LEITOR);
     }
     if vk == VK_ESCAPE.0 && a().tela_cheia && !a().video_cheio && a().busca.is_none() && !a().editando {
         return Some(TELA_CHEIA);
@@ -1013,7 +1209,10 @@ pub fn atalho(vk: u16) -> Option<u16> {
         b'P' => IMPRIMIR,
         b'O' => ABRIR_ARQUIVO,
         b'U' if al => CODIGO,
-        b'1'..=b'9' => ABA_N + (vk - b'1' as u16),
+        // ⌃⌘1 / ⌃⌘2: os Favoritos e a Lista de Leitura na barra lateral
+        b'1' if al => VER_FAVORITOS,
+        b'2' if al => VER_LEITURA,
+        b'1'..=b'9' if a().ajustes.teclas_abas => ABA_N + (vk - b'1' as u16),
         _ => match vk {
             0xDC if s => VISAO_ABAS, // \
             0xDB if s => ABA_ANT,    // [
@@ -1029,6 +1228,7 @@ pub fn atalho(vk: u16) -> Option<u16> {
             0x30 | 0x60 => ZOOM_REAL,
             0xBC => AJUSTES, // , (o menu Safari > Ajustes… da barra manda Ctrl+,)
             0xBE => PARAR,   // .
+            0xC0 => PROX_JANELA, // `  (⌘`)
             _ => return None,
         },
     })
@@ -1052,11 +1252,11 @@ fn exec(js: &str) {
 /// a sessão desta janela fica gravada enquanto ela está aberta (a cada página carregada): se o Safari ou o Windows
 /// cair, a 1ª janela da próxima abertura acha o arquivo e "Reabrir Todas as Janelas da Última Sessão" traz as abas
 /// (fechar de propósito, com outras janelas abertas, continua apagando o arquivo no WM_DESTROY)
-fn guardar_sessao_viva() {
+pub fn guardar_sessao_viva() {
     if a().privado || app2d::modo_foto() || !a().app_web.is_empty() {
         return;
     }
-    let v: Vec<String> = a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+    let v = abas_da_janela();
     dados::salvar_sessao_janela(std::process::id(), &v);
 }
 
@@ -1079,12 +1279,102 @@ fn janela_safari_em(c: POINT) -> Option<HWND> {
     }
 }
 
+/// a janela dos Ajustes: um processo como os das outras janelas, sem abas nem sessão (como os web apps)
+const AJUSTES_APP: &str = "ajustes:";
+pub fn so_ajustes() -> bool {
+    a().app_web == AJUSTES_APP
+}
+const WM_AJUSTES: u32 = WM_APP + 62;
+/// Ajustes…: a janela deles deste perfil vem para a frente, ou abre uma
+fn abrir_ajustes(painel: Option<u8>) {
+    if so_ajustes() {
+        if let Some(p) = painel {
+            clique_painel(p);
+        }
+        return;
+    }
+    let marca = marca_do_perfil(&a().perfil, false);
+    let ja = outras_janelas().into_iter().find(|(h, _, _)| unsafe { GetPropW(*h, pc(&wz("SafariAjustes"))) }.0 as isize == marca);
+    if let Some((h, _, _)) = ja {
+        unsafe {
+            let _ = PostMessageW(h, WM_AJUSTES, WPARAM(painel.map_or(0, |p| p as usize + 1)), LPARAM(1));
+        }
+        return trazer_janela(h);
+    }
+    abrir_janela(&format!("--perfil \"{}\" --ajustes{}", a().perfil, painel.map(|p| format!(" --painel {p}")).unwrap_or_default()));
+}
+fn clique_painel(k: u8) {
+    paginas::fechar_dados();
+    a().painel = k;
+    a().rolagem = 0.0;
+    // sair das Senhas tranca a lista de novo
+    if k != 9 {
+        senhas::trancar();
+    }
+    if k == 4 || k == 6 {
+        a().chrome_perfis = chrome::perfis();
+    }
+    if k == 5 {
+        extensoes::listar();
+    }
+    titulo_da_janela();
+    invalidar();
+}
+/// os ajustes mudaram nesta janela: as outras leem de novo
+pub fn avisar_ajustes() {
+    for (h, _, _) in outras_janelas() {
+        unsafe {
+            let _ = PostMessageW(h, WM_AJUSTES, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+/// outra janela (quase sempre a dos Ajustes) mudou alguma coisa
+fn ajustes_mudaram() {
+    let mut novo = dados::ajustes();
+    // a barra lateral é de cada janela
+    novo.barra_lateral = a().ajustes.barra_lateral;
+    let antes = std::mem::replace(&mut a().ajustes, novo);
+    let aj = &a().ajustes;
+    if aj.puxar_recarregar != antes.puxar_recarregar {
+        web::aplicar_puxar();
+    }
+    if aj.folha_estilo != antes.folha_estilo {
+        paginas::aplicar_estilo();
+    }
+    if aj.escuro_adaptativo != antes.escuro_adaptativo {
+        adaptativo::todas();
+    }
+    if aj.rastreio != antes.rastreio {
+        for wv in a().abas.iter().filter_map(|t| t.wv.as_ref()) {
+            web::aplicar_perfil(wv);
+        }
+    }
+    web::aplicar_seguranca();
+    let zooms = dados::zoom_sites();
+    for t in a().abas.iter_mut().filter(|t| !t.inicio) {
+        let d = dados::dominio(&t.url);
+        if let (Some((_, z)), Some(c)) = (zooms.iter().find(|z| z.0 == d), &t.ctl) {
+            if (t.zoom - z).abs() > 0.001 {
+                t.zoom = *z;
+                let _ = unsafe { c.SetZoomFactor(*z) };
+            }
+        }
+    }
+    senhas::esquecer_cache();
+    extensoes::listar();
+    reler_listas();
+    if !a().privado {
+        HIST_MENU.get().take();
+        a().historico = dados::historico();
+    }
+    reconstruir_menu();
+    posicionar();
+    invalidar();
+}
+
 /// limpa o histórico (e os dados dos sites) a partir de `desde` (segundos; 0 = tudo)
 pub fn limpar_historico_desde(desde: i64) {
     if desde <= 0 {
-        if message_box(&t("Clear all history? This also removes cookies and other website data."), "Safari", MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
-            return;
-        }
         dados::limpar_historico();
         web::limpar_dados();
     } else {
@@ -1093,9 +1383,35 @@ pub fn limpar_historico_desde(desde: i64) {
     }
     HIST_MENU.get().take();
     a().historico = dados::historico();
+    avisar_ajustes();
     reconstruir_menu();
     invalidar();
 }
+
+fn trazer_janela(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+/// uma janela nova, com a privacidade e o perfil desta, abrindo estas abas
+fn abrir_janela_com(abas: &[(String, i64)]) {
+    if let Some(p) = dados::pedido_de_janela(abas) {
+        abrir_janela(format!("{} --abas-de \"{}\"", args_desta_janela(), p.to_string_lossy()).trim_start());
+    }
+}
+/// guarda um endereço na Lista de Leitura (o título pode não ser conhecido: aparece o site)
+pub fn ler_depois(url: &str, titulo: &str) {
+    if !url.is_empty() && !a().leitura.iter().any(|f| f.url == url) {
+        a().leitura.insert(0, dados::Link { titulo: titulo.into(), url: url.into(), quando: dados::agora(), ..Default::default() });
+        dados::salvar_leitura(&a().leitura);
+        invalidar();
+    }
+}
+/// quando a última aba desta janela foi fechada (segundos)
+static FECHOU_ABA: Global<i64> = Global::new(0);
 
 fn abrir_janela(args: &str) {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1113,11 +1429,150 @@ pub fn args_desta_janela() -> String {
     }
 }
 
+/// o nome do perfil no motor
+pub fn motor_do_perfil(perfil: &str) -> String {
+    let mut p: String = perfil.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    // nome só com ASCII: o mesmo nome de sempre (quem já usa o perfil não perde login nem cookies).
+    // Com acento ou outro alfabeto ("José", "工作") o filtro juntava perfis diferentes (até no "Personal"):
+    // entra um código do nome inteiro (FNV-1a), que o motor aceita (letras e dígitos, até 64)
+    if !perfil.is_ascii() {
+        let mut h: u32 = 0x811c_9dc5;
+        for b in perfil.bytes() {
+            h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+        }
+        p.truncate(40);
+        p.push_str(&format!("x{h:08x}"));
+    }
+    if p.is_empty() {
+        "Personal".into()
+    } else {
+        p
+    }
+}
+/// uma janela privada tranca: a página, as abas e os menus somem até o Windows Hello (ou a senha da conta)
+fn trancar() {
+    if !a().privado || a().trancada {
+        return;
+    }
+    ui::fechar_campo(0);
+    field_close();
+    a().sobre = None;
+    a().trancada = true;
+    titulo_da_janela();
+    reconstruir_menu();
+    posicionar();
+    invalidar();
+}
+pub fn destrancar() {
+    a().trancada = false;
+    titulo_da_janela();
+    reconstruir_menu();
+    posicionar();
+    focar_pagina();
+    invalidar();
+}
+/// o perfil está aberto em alguma janela?
+pub fn perfil_aberto(p: &str) -> bool {
+    let marcas = [marca_do_perfil(p, false), marca_do_perfil(p, true)];
+    outras_janelas().iter().any(|(h, _, _)| marcas.contains(&(unsafe { GetPropW(*h, pc(&wz("SafariPerfil"))) }.0 as isize)))
+}
+/// Ctrl + clique marca ou desmarca uma aba; Shift + clique marca da atual até ela
+fn marcar_aba(i: usize) {
+    let Some(id) = a().abas.get(i).map(|t| t.id) else { return };
+    let atual = a().cur().id;
+    if shift() {
+        let (x, y) = (i.min(a().atual), i.max(a().atual));
+        a().marcadas = a().abas[x..=y].iter().map(|t| t.id).collect();
+    } else {
+        if a().marcadas.is_empty() {
+            a().marcadas.push(atual);
+        }
+        if a().marcadas.contains(&id) {
+            a().marcadas.retain(|x| *x != id || *x == atual);
+        } else {
+            a().marcadas.push(id);
+        }
+    }
+    invalidar();
+}
+/// um favorito da barra sendo arrastado: (onde está na lista, onde o botão desceu, já andou)
+static ARRASTO_FAV: Global<Option<(usize, f32, f32, bool)>> = Global::new(None);
+fn arrastar_favorito(x: f32, y: f32) {
+    let Some((i, x0, y0, andou)) = ARRASTO_FAV.get().as_mut() else { return };
+    *andou |= (x - *x0).abs() > 4.0 || (y - *y0).abs() > 4.0;
+    if !*andou {
+        return;
+    }
+    let alvo = a().hits.iter().find_map(|(r, ac)| match ac {
+        Acao::Link(4, j) if in_rect(r, x, y) => Some((*r, *j)),
+        _ => None,
+    });
+    let Some((r, j)) = alvo else { return };
+    // só passa da metade do vizinho: com larguras diferentes, trocar antes fazia os dois pularem de um lado para o outro
+    let meio = (r.left + r.right) / 2.0;
+    if j != *i && j < a().favoritos.len() && *i < a().favoritos.len() && if j > *i { x > meio } else { x < meio } {
+        let f = a().favoritos.remove(*i);
+        a().favoritos.insert(j, f);
+        *i = j;
+        invalidar();
+    }
+}
+
 pub fn comando(c: u16) {
+    // a janela dos Ajustes: só o que não depende de uma página
+    if so_ajustes() && !matches!(c, cmd::FECHAR_JANELA | cmd::FECHAR_ABA | cmd::MINIMIZAR | cmd::AMPLIAR | cmd::NOVA_JANELA | cmd::NOVA_ABA | cmd::JANELA_PRIVADA | cmd::AJUSTES | cmd::EXTENSOES | cmd::IMPORTAR_CHROME | cmd::SINCRONIZAR | cmd::LIMPAR_HIST | cmd::FECHAR_SOBRE | cmd::FOLHA_FOCO | cmd::IMPORTAR_HTML | cmd::EXPORTAR_HTML | cmd::AJUDA | cmd::PADRAO | cmd::TRANCAR_PRIVADAS | cmd::PROX_JANELA) {
+        return;
+    }
+    if a().trancada && !matches!(c, cmd::FECHAR_JANELA | cmd::MINIMIZAR | cmd::AMPLIAR | cmd::NOVA_JANELA | cmd::JANELA_PRIVADA) {
+        return;
+    }
     use cmd::*;
     let atual = a().atual;
     match c {
-        NOVA_JANELA => abrir_janela(&if a().perfil != "Personal" { format!("--perfil \"{}\"", a().perfil) } else { String::new() }),
+        FECHAR_SOBRE => fechar_sobre(),
+        FOLHA_FOCO => folhas::focar(),
+        x if (JANELA_PERFIL..JANELA_PERFIL + 20).contains(&x) => {
+            if let Some(p) = dados::perfis().get((x - JANELA_PERFIL) as usize) {
+                abrir_janela(&format!("--perfil \"{p}\""));
+            }
+        }
+        PROX_JANELA => {
+            // a de trás de todas: apertando de novo, passa por cada uma
+            if let Some((h, _, _)) = outras_janelas().last() {
+                trazer_janela(*h);
+            }
+        }
+        REABRIR_JANELA => {
+            if let Some(urls) = dados::tirar_janela_fechada() {
+                let agora = dados::agora();
+                abrir_janela_com(&urls.into_iter().map(|u| (u, agora)).collect::<Vec<_>>());
+                reconstruir_menu();
+            }
+        }
+        BARRA_STATUS => {
+            a().ajustes.barra_status = !a().ajustes.barra_status;
+            dados::salvar_ajustes(&a().ajustes);
+            web::aplicar_seguranca();
+            reconstruir_menu();
+        }
+        BARRA_TELA_CHEIA => {
+            a().ajustes.barra_tela_cheia = !a().ajustes.barra_tela_cheia;
+            dados::salvar_ajustes(&a().ajustes);
+            reconstruir_menu();
+            posicionar();
+            invalidar();
+        }
+        NOVA_JANELA => {
+            let mut args = if a().perfil != "Personal" { format!("--perfil \"{}\"", a().perfil) } else { String::new() };
+            // Ajustes > Geral > Janelas novas abrem com a mesma página
+            let aj = &a().ajustes;
+            let mesma = if aj.abrir_janelas.is_empty() { aj.abrir_aba == "mesma" } else { aj.abrir_janelas == "mesma" };
+            let u = a().cur().url.clone();
+            if mesma && !a().privado && !u.is_empty() && !u.contains('"') {
+                args = format!("{args} \"{u}\"");
+            }
+            abrir_janela(args.trim_start());
+        }
         JANELA_PRIVADA => abrir_janela("--privado"),
         // web app: Nova Aba abre uma janela do Safari de sempre (o app não tem abas)
         NOVA_ABA if !a().app_web.is_empty() => abrir_janela(&args_desta_janela()),
@@ -1209,14 +1664,7 @@ pub fn comando(c: u16) {
             }
         }
         LIMPAR_CACHE => web::limpar_cache(),
-        IMPORTAR_CHROME | EXTENSOES => {
-            a().vista = Vista::Ajustes;
-            a().painel = if c == EXTENSOES { 5 } else { 4 };
-            a().chrome_perfis = chrome::perfis();
-            a().rolagem = 0.0;
-            posicionar();
-            invalidar();
-        }
+        IMPORTAR_CHROME | EXTENSOES => abrir_ajustes(Some(if c == EXTENSOES { 5 } else { 4 })),
         SINCRONIZAR => {
             // lê o Chrome numa thread (copiar o History e o SQLite levam tempo); o que foi lido volta por WM_WEB e
             // a janela junta e grava. A thread não usa o perfil global nem grava nos arquivos do perfil
@@ -1231,10 +1679,27 @@ pub fn comando(c: u16) {
             });
         }
         SESSAO => {
-            for u in dados::sessao() {
-                nova_aba(Some(&u), true);
+            // cada janela da última sessão volta na janela dela; a primeira usa esta se ela só tem a Página Inicial
+            let mut janelas = dados::sessao().into_iter();
+            if a().abas.len() == 1 && a().cur().inicio {
+                if let Some(j) = janelas.next() {
+                    let base = a().atual;
+                    ir_para(&j[0].0);
+                    for (k, (u, quando)) in j.iter().enumerate().skip(1) {
+                        a().atual = base + k - 1;
+                        let i = nova_aba(Some(u), false);
+                        a().abas[i].vista_em = *quando;
+                    }
+                    a().atual = base;
+                }
+            }
+            for j in janelas {
+                abrir_janela_com(&j);
             }
             dados::limpar_sessao();
+            reconstruir_menu();
+            posicionar();
+            invalidar();
         }
         x if (FECHADA_ITEM..FECHADA_ITEM + 20).contains(&x) => {
             let k = (x - FECHADA_ITEM) as usize;
@@ -1254,6 +1719,8 @@ pub fn comando(c: u16) {
         },
         IMPRIMIR => exec("window.print()"),
         COMPARTILHAR => ui::menu_compartilhar(),
+        // ⇧⌘T: o que fechou por último, a aba ou a janela
+        REABRIR if !a().privado && dados::janelas_fechadas().last().is_some_and(|j| a().fechadas.is_empty() || j.0 > *FECHOU_ABA.get()) => comando(REABRIR_JANELA),
         REABRIR => {
             if let Some(u) = a().fechadas.pop() {
                 a().fechadas_titulos.pop();
@@ -1315,7 +1782,7 @@ pub fn comando(c: u16) {
         LEITOR => {
             let esc = escuro();
             let t = a().cur();
-            if let Some(wv) = t.wv.clone().filter(|_| !t.inicio) {
+            if let Some(wv) = t.wv.clone().filter(|_| !t.inicio && (t.leitor || t.tem_artigo)) {
                 t.leitor = !t.leitor;
                 web::leitor(&wv, t.leitor, esc);
                 invalidar();
@@ -1345,9 +1812,7 @@ pub fn comando(c: u16) {
         }
         RECARREGAR => {
             if let Some(wv) = wv_atual() {
-                unsafe {
-                    let _ = wv.Reload();
-                }
+                web::recarregar(a().cur().id, &wv);
             }
         }
         RECARREGAR_LIMPO => {
@@ -1362,7 +1827,7 @@ pub fn comando(c: u16) {
             // Favoritos > Adicionar Favoritos para Estas Abas: uma pasta nova com todas as abas abertas
             let abas: Vec<(String, String)> = a().abas.iter().filter(|t| !t.inicio && t.url.starts_with("http")).map(|t| (t.titulo.clone(), t.url.clone())).collect();
             if !abas.is_empty() {
-                let pastas = dados::pastas(&a().favoritos);
+                let pastas = dados::pastas_todas(&a().favoritos);
                 let mut n = 1;
                 while pastas.contains(&format!("{} {n}", t("Tabs"))) {
                     n += 1;
@@ -1404,8 +1869,8 @@ pub fn comando(c: u16) {
             posicionar();
             invalidar();
         }
-        LAYOUT_COMPACTO => {
-            a().ajustes.layout = if a().ajustes.layout == "compacto" { "separado".into() } else { "compacto".into() };
+        LAYOUT_SEPARADO | LAYOUT_COMPACTO | LAYOUT_VERTICAL => {
+            a().ajustes.layout = match c { LAYOUT_COMPACTO => "compacto", LAYOUT_VERTICAL => "vertical", _ => "separado" }.into();
             dados::salvar_ajustes(&a().ajustes);
             posicionar();
             invalidar();
@@ -1430,9 +1895,24 @@ pub fn comando(c: u16) {
                 nova_aba(Some(&format!("view-source:{u}")), true);
             }
         }
-        DOWNLOADS => ui::menu_downloads(),
+        DOWNLOADS => ui::painel_downloads(),
+        TRANCAR_PRIVADAS => {
+            for (h, _, _) in outras_janelas() {
+                unsafe {
+                    let _ = PostMessageW(h, WM_TRANCAR, WPARAM(0), LPARAM(0));
+                }
+            }
+            trancar();
+        }
+        PERSONALIZAR_BARRA => abrir_sobre(extras::Sobre::Barra),
         VOLTAR => {
-            if let Some(wv) = wv_atual() {
+            let t = a().cur();
+            if let Some(o) = origem_da_aba(t).filter(|_| !t.voltar) {
+                fechar_aba(a().atual);
+                if let Some(i) = a().abas.iter().position(|t| t.id == o) {
+                    mostrar_aba(i);
+                }
+            } else if let Some(wv) = wv_atual() {
                 unsafe {
                     let _ = wv.GoBack();
                 }
@@ -1445,8 +1925,11 @@ pub fn comando(c: u16) {
                 }
             }
         }
-        INICIO => {
+        // a página inicial escolhida nos Ajustes; sem ela, a Página Inicial do Safari
+        INICIO if !a().ajustes.homepage.is_empty() => ir_para(&a().ajustes.homepage.clone()),
+        INICIO | PAGINA_INICIAL => {
             let t = a().cur();
+            t.vazia = false;
             t.inicio = true;
             t.url.clear();
             t.titulo.clear();
@@ -1465,7 +1948,7 @@ pub fn comando(c: u16) {
             invalidar();
         }
         // como no Safari: escolhe o período (última hora, hoje, hoje e ontem, tudo)
-        LIMPAR_HIST => ui::menu_limpar_historico(),
+        LIMPAR_HIST => folhas::limpar_historico(),
         x if (HIST_ITEM..HIST_ITEM + 30).contains(&x) => {
             if let Some(l) = hist_menu().get((x - HIST_ITEM) as usize) {
                 ir_para(&l.url.clone());
@@ -1473,11 +1956,8 @@ pub fn comando(c: u16) {
         }
         ADD_FAVORITO => {
             let (tt, u) = (a().cur().titulo.clone(), a().cur().url.clone());
-            if !u.is_empty() && !a().favoritos.iter().any(|f| f.url == u) {
-                a().favoritos.push(dados::Link { titulo: if tt.is_empty() { dados::dominio(&u) } else { tt }, url: u, quando: 0, ..Default::default() });
-                dados::salvar_favoritos(&a().favoritos);
-                reconstruir_menu();
-                invalidar();
+            if !u.is_empty() {
+                folhas::favorito(&u, &tt);
             }
         }
         ADD_LEITURA => {
@@ -1511,12 +1991,7 @@ pub fn comando(c: u16) {
         JUNTAR => juntar_janelas(),
         x if (JANELA_ITEM..JANELA_ITEM + 20).contains(&x) => {
             if let Some((h, _, _)) = outras_janelas().get((x - JANELA_ITEM) as usize) {
-                unsafe {
-                    if IsIconic(*h).as_bool() {
-                        let _ = ShowWindow(*h, SW_RESTORE);
-                    }
-                    let _ = SetForegroundWindow(*h);
-                }
+                trazer_janela(*h);
             }
         }
         EDITAR_FAVORITOS => {
@@ -1568,20 +2043,7 @@ pub fn comando(c: u16) {
         AJUDA => {
             nova_aba(Some("https://support.apple.com/guide/safari/welcome/mac"), true);
         }
-        AJUSTES => {
-            a().chrome_perfis = chrome::perfis();
-            ui::animar("vista", 200);
-            a().vista = if a().vista == Vista::Ajustes { Vista::Pagina } else { Vista::Ajustes };
-            // sair dos Ajustes tranca a lista de senhas de novo; abrir lê o cofre de novo (outra janela pode ter mudado)
-            if a().vista != Vista::Ajustes {
-                senhas::trancar();
-            } else {
-                senhas::esquecer_cache();
-            }
-            a().rolagem = 0.0;
-            posicionar();
-            invalidar();
-        }
+        AJUSTES => abrir_ajustes(None),
         PADRAO => padrao::tornar_padrao(),
         x if x == ui::cmd_destaques() => ui::mostrar_destaques(),
         _ => {}
@@ -1633,11 +2095,11 @@ pub fn tela_cheia(on: bool) {
 
 /// a barra está escondida (tela cheia sem o mouse no alto, ou um vídeo em tela cheia)
 pub fn barra_oculta() -> bool {
-    a().video_cheio || (a().tela_cheia && !a().barra_revelada && !a().editando && a().busca.is_none())
+    a().video_cheio || (a().tela_cheia && !a().ajustes.barra_tela_cheia && !a().barra_revelada && !a().editando && a().busca.is_none())
 }
 
 fn vigiar_tela_cheia() {
-    if !a().tela_cheia || a().video_cheio {
+    if !a().tela_cheia || a().video_cheio || a().ajustes.barra_tela_cheia {
         return;
     }
     let mut p = POINT::default();
@@ -1777,16 +2239,19 @@ struct COPYDATASTRUCT {
     lpData: *mut core::ffi::c_void,
 }
 /// um número do perfil (as janelas só se juntam com as do mesmo perfil)
+fn marca_do_perfil(p: &str, privado: bool) -> isize {
+    let mut h: u32 = 2166136261;
+    for b in p.bytes() {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    (h & 0x7FFF_FFFF) as isize | if privado { 0 } else { 1 << 31 }
+}
 fn marca_perfil() -> isize {
     // web app: uma marca que nenhuma janela comum tem (não entra em Juntar Janelas nem recebe abas arrastadas)
     if !a().app_web.is_empty() {
         return 1;
     }
-    let mut h: u32 = 2166136261;
-    for b in a().perfil.bytes() {
-        h = (h ^ b as u32).wrapping_mul(16777619);
-    }
-    (h & 0x7FFF_FFFF) as isize | if a().privado { 0 } else { 1 << 31 }
+    marca_do_perfil(&a().perfil, a().privado)
 }
 pub fn marcar_janela() {
     unsafe {
@@ -1857,24 +2322,82 @@ fn mandar_abas(para: HWND) {
 }
 
 // ------------------------------------------------------------------ Grupos de Abas
-fn urls_da_janela() -> Vec<String> {
-    a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect()
+/// as abas comuns com página: (endereço, quando foi vista; a da frente, agora)
+fn abas_da_janela() -> Vec<(String, i64)> {
+    let agora = dados::agora();
+    a().abas.iter().enumerate().filter(|(_, t)| !t.fixada && !t.inicio && !t.url.is_empty()).map(|(i, t)| (t.url.clone(), if i == a().atual { agora } else { t.vista_em })).collect()
 }
 /// guarda as abas da janela no grupo atual (ou na lista "sem grupo")
 pub fn guardar_grupo_atual() {
     if a().privado {
         return;
     }
-    let urls = urls_da_janela();
+    let abas = abas_da_janela();
     if a().grupo.is_empty() {
-        a().sem_grupo = urls;
+        a().sem_grupo = abas;
     } else {
         let mut g = dados::grupos();
         if let Some(x) = g.iter_mut().find(|x| x.0 == a().grupo) {
-            x.1 = urls;
+            x.1 = abas.into_iter().map(|(u, _)| u).collect();
         }
         dados::salvar_grupos(&g);
     }
+}
+/// um grupo novo com este nome (folhas.rs)
+pub fn criar_grupo(nome: &str, abas: &folhas::Abas) {
+    if a().privado {
+        return;
+    }
+    let mut g = dados::grupos();
+    match abas {
+        folhas::Abas::Nenhuma => {
+            g.push((nome.into(), Vec::new()));
+            dados::salvar_grupos(&g);
+            trocar_grupo(g.len() - 1);
+        }
+        folhas::Abas::Todas => {
+            guardar_grupo_atual();
+            g = dados::grupos();
+            g.push((nome.into(), a().abas.iter().filter(|t| !t.inicio && !t.fixada).map(|t| t.url.clone()).collect()));
+            dados::salvar_grupos(&g);
+            // as abas já estão na janela: só muda o grupo
+            if a().grupo.is_empty() {
+                a().sem_grupo.clear();
+            }
+            a().grupo = nome.into();
+            reconstruir_menu();
+            invalidar();
+        }
+        folhas::Abas::Estas(ids) => {
+            g.push((nome.into(), Vec::new()));
+            dados::salvar_grupos(&g);
+            mover_para_grupo(ids, nome);
+        }
+    }
+}
+/// as abas saem desta janela e entram no fim do grupo
+pub fn mover_para_grupo(ids: &[u32], nome: &str) {
+    let urls: Vec<String> = a().abas.iter().filter(|t| ids.contains(&t.id) && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+    let mut g = dados::grupos();
+    let Some(x) = g.iter_mut().find(|x| x.0 == nome) else { return };
+    x.1.extend(urls);
+    dados::salvar_grupos(&g);
+    // fechar a última aba fecharia a janela
+    if a().abas.iter().all(|t| ids.contains(&t.id)) {
+        nova_aba(None, true);
+    }
+    // (não são abas fechadas: não entram em "Fechadas Recentemente")
+    let n = a().fechadas.len();
+    for id in ids {
+        if let Some(i) = a().abas.iter().position(|t| t.id == *id) {
+            fechar_aba(i);
+        }
+    }
+    a().fechadas.truncate(n);
+    a().fechadas_titulos.truncate(n);
+    guardar_grupo_atual();
+    reconstruir_menu();
+    invalidar();
 }
 /// troca o conteúdo da janela pelo grupo k (usize::MAX = sem grupo), como o Safari
 pub fn trocar_grupo(k: usize) {
@@ -1888,14 +2411,13 @@ pub fn trocar_grupo(k: usize) {
         return;
     }
     guardar_grupo_atual();
-    let urls = if novo.is_empty() { std::mem::take(&mut a().sem_grupo) } else { grupos.get(k).map(|g| g.1.clone()).unwrap_or_default() };
+    let agora = dados::agora();
+    let urls: Vec<(String, i64)> = if novo.is_empty() { std::mem::take(&mut a().sem_grupo) } else { grupos.get(k).map(|g| g.1.iter().map(|u| (u.clone(), agora)).collect()).unwrap_or_default() };
     // fecha as abas comuns (as fixadas ficam), sem mandar para "fechadas recentemente"
     let fix = a().abas.iter().take_while(|t| t.fixada).count();
     while a().abas.len() > fix {
         let t = a().abas.pop().unwrap();
-        if let Some(c) = &t.ctl {
-            web::fechar(c);
-        }
+        transicao::fechar_motor(&t);
         a().bitmaps.retain(|kk, _| kk.0 != t.id);
     }
     a().grupo = novo;
@@ -1903,8 +2425,9 @@ pub fn trocar_grupo(k: usize) {
     if urls.is_empty() {
         nova_aba(None, true);
     } else {
-        for u in &urls {
-            nova_aba(Some(u), false);
+        for (u, quando) in &urls {
+            let i = nova_aba(Some(u), false);
+            a().abas[i].vista_em = *quando;
             a().atual = a().abas.len() - 1;
         }
         mostrar_aba(fix);
@@ -1944,6 +2467,7 @@ fn conferir_tema() {
         }
         sem_borda_dwm();
         web::esquema_de_cor(agora.2);
+        adaptativo::todas();
         a().bitmaps.clear();
     }
     aplicar_cantos();
@@ -1994,7 +2518,9 @@ pub fn alternar_mudo(i: usize) {
 /// arrastar a aba muda a ordem (sem trocar fixada com comum)
 fn arrastar_aba_para(x: f32, y: f32) {
     let Some(i) = a().arrastando else { return };
+    let vert = ui::vertical();
     let alvo = a().hits.iter().find_map(|(r, ac)| match ac {
+        Acao::Aba(j) if vert => (y >= r.top && y < r.bottom && x >= r.left - 30.0 && x < r.right + 30.0).then_some(*j),
         Acao::Aba(j) if x >= r.left && x < r.right && (y >= r.top - 30.0 && y < r.bottom + 30.0) => Some(*j),
         _ => None,
     });
@@ -2127,6 +2653,8 @@ fn menu_da_pagina(pm: web::PedidoMenu) {
                     "copyLinkLocation" => (t("Copy Link"), String::new()),
                     "openImageInNewWindow" => (t("Open Image in New Tab"), String::new()),
                     "copyImage" => (t("Copy Image"), String::new()),
+                    "copyImageLocation" => (t("Copy Image Address"), String::new()),
+                    "saveLinkAs" => (t("Download Linked File As…"), String::new()),
                     "saveImageAs" => (t("Save Image As…"), String::new()),
                     "copy" => (t("Copy"), "Ctrl+C".to_string()),
                     "paste" => (t("Paste"), "Ctrl+V".to_string()),
@@ -2186,6 +2714,32 @@ fn menu_da_pagina(pm: web::PedidoMenu) {
         }
         s
     };
+    // um link: os itens do Safari que o motor não tem
+    let (link, texto_link) = unsafe {
+        let (mut u, mut s) = (String::new(), String::new());
+        if let Ok(alvo) = pm.args.ContextMenuTarget() {
+            let mut tem = BOOL(0);
+            if alvo.HasLinkUri(&mut tem).is_ok() && tem.as_bool() {
+                u = web::texto_de(|p| alvo.LinkUri(p));
+            }
+            if alvo.HasLinkText(&mut tem).is_ok() && tem.as_bool() {
+                s = web::texto_de(|p| alvo.LinkText(p));
+            }
+        }
+        (u, s.trim().to_string())
+    };
+    const LINK_JANELA: i32 = 9001;
+    const LINK_FAVORITO: i32 = 9002;
+    const LINK_LEITURA: i32 = 9003;
+    if link.starts_with("http") && a().app_web.is_empty() {
+        if let Some(i) = pm.itens.iter().position(|x| x.nome == "openLinkInNewWindow").and_then(|_| itens.iter().position(|x| x.label == t("Open Link in New Tab"))) {
+            itens.insert(i + 1, Item::new(t("Open Link in New Window"), LINK_JANELA).icon(0xE78B));
+            let novos = [Item::sep(), Item::new(t("Add Link to Bookmarks…"), LINK_FAVORITO).icon(0xE734), Item::new(t("Add Link to Reading List"), LINK_LEITURA).icon(0xE7BC)];
+            for (k, x) in novos.into_iter().enumerate() {
+                itens.insert(i + 2 + k, x);
+            }
+        }
+    }
     const DESTACAR: i32 = 9000;
     if !selecao.trim().is_empty() && selecao.len() < 600 && !a().privado {
         itens.insert(0, Item::sep());
@@ -2215,9 +2769,18 @@ fn menu_da_pagina(pm: web::PedidoMenu) {
         invalidar();
         return;
     }
+    match id {
+        LINK_JANELA if !link.contains('"') => abrir_janela(format!("{} \"{link}\"", args_desta_janela()).trim_start()),
+        LINK_FAVORITO => folhas::favorito(&link, &texto_link),
+        LINK_LEITURA => ler_depois(&link, &texto_link),
+        _ => {}
+    }
     unsafe {
         if id > 0 {
             if let Some(c) = cmds.get((id - 1) as usize) {
+                if pm.itens.iter().any(|i| i.cmd == *c && matches!(i.nome.as_str(), "openLinkInNewWindow" | "openImageInNewWindow")) {
+                    web::proximo_link_em_aba();
+                }
                 let _ = pm.args.SetSelectedCommandId(*c);
             }
         }
@@ -2246,9 +2809,9 @@ pub fn resumo_import(r: &chrome::Resumo) -> String {
 
 fn buscar_de_novo(voltar: bool, novo: bool) {
     let Some(b) = &a().busca else { return };
-    let termo = b.texto.clone();
+    let (termo, comeco) = (b.texto.clone(), b.comeco);
     if let Some(wv) = wv_atual() {
-        web::buscar(&wv, &termo, voltar, novo);
+        web::buscar(&wv, &termo, voltar, novo, comeco);
     }
 }
 pub fn busca_mudou(texto: String, enter: bool) {
@@ -2261,7 +2824,8 @@ pub fn busca_mudou(texto: String, enter: bool) {
 
 fn capturar_todas() {
     for t in &a().abas {
-        if let (Some(wv), false) = (&t.wv, t.inicio) {
+        // as escondidas não mudam: a foto de quando saíram ainda vale
+        if let (Some(wv), false) = (&t.wv, t.inicio || (!t.visivel && t.miniatura.is_some())) {
             web::capturar(t.id, wv);
         }
     }
@@ -2308,12 +2872,29 @@ fn hist_menu() -> Vec<dados::Link> {
         .clone()
 }
 
+/// o menu mudou: refeito uma vez daqui a pouco. Uma página carregando muda o título, o som e o histórico várias vezes
+/// seguidas, e cada montagem lê arquivos do perfil e percorre as janelas abertas
 pub fn reconstruir_menu() {
+    unsafe {
+        SetTimer(a().hwnd, 17, 60, None);
+    }
+}
+fn montar_menu() {
     use cmd::*;
     unsafe {
         let Ok(bar) = CreateMenu() else { return };
         sub(bar, &t("File"), |m| {
             item(m, NOVA_JANELA, &t("New Window"), "Ctrl+N");
+            let perfis = dados::perfis();
+            if perfis.len() > 1 {
+                if let Ok(sm) = CreatePopupMenu() {
+                    for (k, p) in perfis.iter().enumerate().take(20) {
+                        item(sm, JANELA_PERFIL + k as u16, &dados::nome_perfil(p).replace('&', "&&"), "");
+                    }
+                    let w_ = wz(&t("New Window in Profile"));
+                    let _ = AppendMenuW(m, MF_POPUP, sm.0 as usize, pc(&w_));
+                }
+            }
             item(m, JANELA_PRIVADA, &t("New Private Window"), "Ctrl+Shift+N");
             item(m, NOVA_ABA, &t("New Tab"), "Ctrl+T");
             // Containers: abas com cookies e logins separados (como os do Firefox)
@@ -2361,20 +2942,30 @@ pub fn reconstruir_menu() {
             item(m, BUSCAR_ANT, &t("Find Previous"), "Ctrl+Shift+G");
         });
         sub(bar, &t("View"), |m| {
-            item(m, LAYOUT_COMPACTO, &if a().ajustes.layout == "compacto" { t("Use Separate Tab Layout") } else { t("Use Compact Tab Layout") }, "");
+            if let Ok(sm) = CreatePopupMenu() {
+                for (id, k, nome) in [(LAYOUT_SEPARADO, "separado", "Separate"), (LAYOUT_COMPACTO, "compacto", "Compact"), (LAYOUT_VERTICAL, "vertical", "Vertical")] {
+                    append_menu(sm, MF_STRING | if a().ajustes.layout == k { MF_CHECKED } else { MF_UNCHECKED }, id as usize, &t(nome));
+                }
+                let w_ = wz(&t("Tab Layout"));
+                let _ = AppendMenuW(m, MF_POPUP, sm.0 as usize, pc(&w_));
+            }
             item(m, SEMPRE_ABAS, &if a().ajustes.sempre_barra_abas { t("Hide Tab Bar") } else { t("Always Show Tab Bar") }, "");
             item(m, BARRA_FAVORITOS, &if a().ajustes.barra_favoritos { t("Hide Favorites Bar") } else { t("Show Favorites Bar") }, "Ctrl+Shift+B");
             append_menu(m, MF_STRING | if a().ajustes.botao_ajustes { MF_CHECKED } else { MF_UNCHECKED }, BOTAO_AJUSTES as usize, &t("Show Settings Button in Toolbar"));
+            item(m, PERSONALIZAR_BARRA, &t("Customize Toolbar…"), "");
             item(m, LATERAL, &if a().ajustes.barra_lateral { t("Hide Sidebar") } else { t("Show Sidebar") }, "Ctrl+Shift+L");
             item(m, VISAO_ABAS, &t("Show Tab Overview"), "Ctrl+Shift+\\");
             item(m, DOWNLOADS, &t("Show Downloads"), "Ctrl+Alt+L");
+            item(m, BARRA_STATUS, &if a().ajustes.barra_status { t("Hide Status Bar") } else { t("Show Status Bar") }, "");
+            append_menu(m, MF_STRING | if a().ajustes.barra_tela_cheia { MF_CHECKED } else { MF_UNCHECKED }, BARRA_TELA_CHEIA as usize, &t("Always Show Toolbar in Full Screen"));
             sep(m);
             item(m, PARAR, &t("Stop"), "Ctrl+.");
             item(m, RECARREGAR, &t("Reload Page"), "Ctrl+R");
             item(m, RECARREGAR_LIMPO, &t("Reload Page From Origin"), "Ctrl+Alt+R");
             sep(m);
             item(m, TRADUZIR, &t("Translate Page"), "");
-            item(m, LEITOR, &t("Show Reader"), "Ctrl+Shift+R");
+            let (leitor, tem) = (a().cur().leitor, a().cur().tem_artigo && !a().cur().inicio);
+            append_menu(m, MF_STRING | if leitor || tem { MF_ENABLED } else { MF_GRAYED }, LEITOR as usize, &format!("{}\tCtrl+Shift+R", if leitor { t("Hide Reader") } else { t("Show Reader") }));
             item(m, RESUMO, &t("Summarize Page"), "");
             item(m, LEGENDAS, &t("Live Captions"), "Win+Ctrl+L");
             item(m, ZOOM_REAL, &t("Actual Size"), "Ctrl+0");
@@ -2400,6 +2991,7 @@ pub fn reconstruir_menu() {
                 let w_ = wz(&t("Recently Closed"));
                 let _ = AppendMenuW(m, MF_POPUP | if a().fechadas.is_empty() { MF_GRAYED } else { MF_ENABLED }, rc.0 as usize, pc(&w_));
             }
+            append_menu(m, MF_STRING | if a().privado || dados::janelas_fechadas().is_empty() { MF_GRAYED } else { MF_ENABLED }, REABRIR_JANELA as usize, &t("Reopen Last Closed Window"));
             append_menu(m, MF_STRING | if a().privado || dados::sessao().is_empty() { MF_GRAYED } else { MF_ENABLED }, SESSAO as usize, &t("Reopen All Windows from Last Session"));
             // as abas abertas nos outros computadores (Sincronizar entre computadores)
             let remotas = sincronia::abas_remotas();
@@ -2433,8 +3025,9 @@ pub fn reconstruir_menu() {
             item(m, LIMPAR_HIST, &t("Clear History…"), "");
         });
         sub(bar, &t("Bookmarks"), |m| {
-            item(m, VER_FAVORITOS, &t("Show Bookmarks"), "Ctrl+Shift+Alt+B");
-            item(m, VER_LEITURA, &t("Show Reading List"), "");
+            item(m, PAGINA_INICIAL, &t("Show Start Page"), "");
+            item(m, VER_FAVORITOS, &t("Show Bookmarks"), "Ctrl+Alt+1");
+            item(m, VER_LEITURA, &t("Show Reading List"), "Ctrl+Alt+2");
             item(m, ADD_FAVORITO, &t("Add Bookmark…"), "Ctrl+D");
             item(m, ADD_LEITURA, &t("Add to Reading List"), "Ctrl+Shift+D");
             item(m, EDITAR_FAVORITOS, &t("Edit Bookmarks"), "Ctrl+Alt+B");
@@ -2458,7 +3051,7 @@ pub fn reconstruir_menu() {
                     item(m, FAV_ITEM + k as u16, &f.titulo.replace('&', "&&"), "");
                 }
             }
-            for p in dados::pastas(&a().favoritos) {
+            for p in dados::pastas_todas(&a().favoritos) {
                 if let Ok(sm) = CreatePopupMenu() {
                     for (k, f) in a().favoritos.iter().enumerate().take(1000) {
                         if f.pasta == p {
@@ -2508,7 +3101,11 @@ pub fn reconstruir_menu() {
             sep(m);
             item(m, GERENCIADOR, &t("Browser Task Manager"), "Shift+Esc");
             sep(m);
-            for (k, tb) in a().abas.iter().take(70).enumerate() {
+            if a().ajustes.trancar_privado {
+                item(m, TRANCAR_PRIVADAS, &t("Lock All Private Windows"), "");
+                sep(m);
+            }
+            for (k, tb) in a().abas.iter().take(if a().trancada { 0 } else { 70 }).enumerate() {
                 let tt = if tb.inicio { t("Start Page") } else if tb.titulo.is_empty() { dados::dominio(&tb.url) } else { tb.titulo.chars().take(60).collect() };
                 append_menu(m, MF_STRING | if k == a().atual { MF_CHECKED } else { MF_UNCHECKED }, (ABA_ITEM + k as u16) as usize, &tt.replace('&', "&&"));
             }
@@ -2556,7 +3153,12 @@ fn ao_evento(e: web::Ev) {
                     t.url = u;
                 }
                 t.leitor = false;
+                t.tem_artigo = false;
+                if std::mem::take(&mut t.oferta_escura) {
+                    posicionar();
+                }
             }
+            adaptativo::aplicar(id);
             invalidar();
         }
         Ev::Fonte(id, u) => {
@@ -2573,14 +3175,20 @@ fn ao_evento(e: web::Ev) {
                 t.titulo = s;
             }
             if a().aba(id).is_some_and(|t| t.id == a().cur().id) {
-                let tt = a().cur().titulo.clone();
-                let w_ = wz(if tt.is_empty() { "Safari" } else { &tt });
-                unsafe {
-                    let _ = SetWindowTextW(a().hwnd, pc(&w_));
-                }
+                titulo_da_janela();
             }
             reconstruir_menu();
             invalidar();
+        }
+        Ev::ListaHistorico(id, avancar, paginas, aba_nova) => {
+            if aba_nova {
+                if let Some((_, _, u)) = paginas.first() {
+                    nova_aba(Some(u), aba_nova_na_frente());
+                    invalidar();
+                }
+            } else if a().cur().id == id {
+                ui::menu_historico(id, avancar, &paginas, alt());
+            }
         }
         Ev::Historico(id, b, f) => {
             if let Some(t) = a().aba_mut(id) {
@@ -2598,6 +3206,11 @@ fn ao_evento(e: web::Ev) {
             }
             // Tradução: a página está em outro idioma? a faixa oferece
             traducao::detectar(id);
+            // Modo Escuro Adaptativo: site claro sem tema escuro? a faixa oferece
+            adaptativo::detectar(id);
+            paginas::aplicar_ocultos(id);
+            // o Leitor só se oferece numa página com um artigo
+            web::detectar_artigo(id);
             // o tamanho do texto da aba e os Destaques do site voltam na página nova
             if let Some((wv, url, k)) = a().aba(id).and_then(|t| t.wv.clone().map(|w| (w, t.url.clone(), t.escala_texto))) {
                 if k > 0.0 && (k - 1.0).abs() > 0.01 {
@@ -2656,7 +3269,12 @@ fn ao_evento(e: web::Ev) {
             let privado = a().privado;
             if let Some(t) = a().aba_mut(id) {
                 t.carregando = false;
-                if !privado && !t.inicio {
+                // carregou escondida: a foto que ela tinha é da página anterior
+                if !t.visivel && !app2d::modo_foto() {
+                    t.miniatura = None;
+                }
+                // (a página de erro e o aviso de site sem HTTPS não são visitas)
+                if !privado && !t.inicio && !web::mostra_erro(id) {
                     dados::anotar_visita(&t.titulo, &t.url);
                     let l = dados::Link { titulo: t.titulo.clone(), url: t.url.clone(), quando: dados::agora(), ..Default::default() };
                     if let Some(v) = HIST_MENU.get().as_mut() {
@@ -2708,7 +3326,7 @@ fn ao_evento(e: web::Ev) {
                 }
             }
         }
-        Ev::NovaJanela(u, origem) => {
+        Ev::NovaJanela(u, origem, atras, janela) => {
             // Containers: o link aberto de uma aba num container fica no mesmo container
             let container = a().aba(origem).map(|t| t.container.clone()).unwrap_or_default();
             // web app: um link para outra janela abre no Safari de sempre
@@ -2719,15 +3337,36 @@ fn ao_evento(e: web::Ev) {
             } else if !a().app_web.is_empty() {
                 web::soltar_janela(origem);
                 abrir_janela(format!("{} \"{u}\"", args_desta_janela()).trim_start());
+            } else if janela && tick() >= a().silencio_ate {
+                web::soltar_janela(origem);
+                abrir_janela(format!("{} \"{u}\"", args_desta_janela()).trim_start());
             } else if tick() >= a().silencio_ate {
-                let i = nova_aba(Some(&u), true);
+                let i = nova_aba(Some(&u), !atras);
+                if atras {
+                    invalidar();
+                }
                 if let Some(nova) = a().abas.get(i).map(|t| t.id) {
+                    a().abas[i].origem = origem;
                     web::janela_para_aba(origem, nova);
                 }
             } else {
                 web::soltar_janela(origem);
             }
         }
+        Ev::LerDepois(u) => ler_depois(&u, ""),
+        Ev::AvisoHttp(id, u) => web::pagina_http(id, &u),
+        Ev::SugestoesMotor(q, v) => ui::chegaram_sugestoes(q, v),
+        Ev::Artigo(id, tem) => {
+            if let Some(t) = a().abas.iter_mut().find(|t| t.id == id) {
+                t.tem_artigo = tem;
+            }
+            if a().cur().id == id {
+                reconstruir_menu();
+                invalidar();
+            }
+        }
+        Ev::Desenhou(seq) => transicao::desenhou(seq),
+        Ev::Coberta(seq) => transicao::coberta(seq),
         Ev::Busca(n, i) => {
             if let Some(b) = &mut a().busca {
                 b.total = n;
@@ -2835,7 +3474,7 @@ fn ao_evento(e: web::Ev) {
                     let w_ = wz(&f);
                     let _ = pd.args.SetResultFilePath(pc(&w_));
                     if let Ok(op) = pd.args.DownloadOperation() {
-                        a().downloads.push(Download { op: Some(op), caminho: f, recebido: 0, total: 0, estado: 0, pausado: false });
+                        a().downloads.push(Download { op: Some(op), caminho: f, recebido: 0, total: 0, estado: 0, pausado: false, quando: dados::agora() });
                         SetTimer(a().hwnd, 2, 500, None);
                     }
                 }
@@ -2920,8 +3559,10 @@ fn ao_evento(e: web::Ev) {
 
 fn atualizar_downloads() {
     let mut ativo = false;
+    let mut prontos = Vec::new();
     for d in &mut a().downloads {
         let Some(op) = &d.op else { continue };
+        let antes = d.estado;
         unsafe {
             let _ = op.BytesReceived(&mut d.recebido);
             let _ = op.TotalBytesToReceive(&mut d.total);
@@ -2937,7 +3578,12 @@ fn atualizar_downloads() {
         }
         if d.estado == 0 {
             ativo = true;
+        } else if antes == 0 {
+            prontos.push(d.caminho.clone());
         }
+    }
+    for c in prontos {
+        baixados::terminou(&c);
     }
     if !ativo {
         unsafe {
@@ -2977,7 +3623,8 @@ fn criar_janela() -> Option<HWND> {
         let (ww, hh) = if app2d::modo_foto() {
             (arg_valor("--largura").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1108.0), arg_valor("--altura").and_then(|v| v.parse::<f32>().ok()).unwrap_or(690.0))
         } else {
-            (1180.0f32.min((wk.right - wk.left) as f32 / k - 60.0), 800.0f32.min((wk.bottom - wk.top) as f32 / k - 40.0))
+            let (w, h) = if tem_arg("--ajustes") { (960.0f32, 680.0f32) } else { (1180.0, 800.0) };
+            (w.min((wk.right - wk.left) as f32 / k - 60.0), h.min((wk.bottom - wk.top) as f32 / k - 40.0))
         };
         let (ww, hh) = ((ww * k) as i32, (hh * k) as i32);
         let titulo = wz("Safari");
@@ -3045,7 +3692,10 @@ unsafe fn hit_test(h: HWND, l: LPARAM) -> LRESULT {
 fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
     let hits = a().hits.clone();
     // botão direito na barra de ferramentas (fora do campo de endereço): personalizar, como no Mac
-    if direito && y < ui::BARRA && !hits.iter().any(|(r, ac)| matches!(ac, Acao::Endereco) && in_rect(r, x, y)) {
+    if a().trancada && direito {
+        return;
+    }
+    if direito && y < ui::BARRA && !hits.iter().any(|(r, ac)| matches!(ac, Acao::Endereco | Acao::Voltar | Acao::Avancar) && in_rect(r, x, y)) {
         ui::menu_barra(x, y);
         return;
     }
@@ -3055,7 +3705,8 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
     }
     let Some((r, ac)) = hits.iter().rev().find(|(r, _)| in_rect(r, x, y)).copied() else {
         if duplo {
-            comando(cmd::AMPLIAR);
+            // no vazio da coluna de abas: uma aba nova
+            comando(if in_rect(&ui::layout().vert, x, y) { cmd::NOVA_ABA } else { cmd::AMPLIAR });
         }
         return;
     };
@@ -3071,8 +3722,16 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
             Acao::Ampliar => comando(if a().tela_cheia { cmd::TELA_CHEIA } else { cmd::AMPLIAR }),
             Acao::Lateral => comando(cmd::LATERAL),
             Acao::Grupos => ui::menu_grupos(r),
-            Acao::Voltar => comando(cmd::VOLTAR),
-            Acao::Avancar => comando(cmd::AVANCAR),
+            Acao::Voltar | Acao::Avancar => {
+                let avancar = ac == Acao::Avancar;
+                if direito || ctrl() {
+                    web::lista_do_historico(a().cur().id, avancar, !direito);
+                } else {
+                    *SEGURANDO.get() = Some(avancar);
+                    SetCapture(h);
+                    SetTimer(h, TIMER_SEGURAR, 400, None);
+                }
+            }
             Acao::Endereco => editar_endereco(),
             Acao::MenuPagina => ui::menu_pagina(r),
             Acao::Recarregar => comando(if a().cur().carregando { cmd::PARAR } else { cmd::RECARREGAR }),
@@ -3080,14 +3739,26 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
             Acao::Ajustes => comando(cmd::AJUSTES),
             Acao::NovaAba => comando(cmd::NOVA_ABA),
             Acao::VisaoAbas => comando(cmd::VISAO_ABAS),
-            Acao::Downloads => ui::menu_downloads(),
+            Acao::Downloads => ui::painel_downloads(),
             Acao::Som(i) => alternar_mudo(i),
+            // ⌘ + clique numa pasta abre tudo em abas
+            Acao::Pasta(k) if ctrl() && !direito => ui::abrir_pasta(k),
             Acao::Pasta(k) => ui::menu_pasta(k, r),
             Acao::BuscaHistorico => ui::editar_busca_historico(r),
             Acao::BuscaAbas => ui::editar_busca_abas(),
             Acao::Traduzir => traducao::traduzir(a().cur().id),
             Acao::MostrarOriginal => traducao::original(a().cur().id),
             Acao::FecharTraducao => traducao::dispensar(a().cur().id),
+            Acao::EscuroTentar => adaptativo::responder(true),
+            Acao::EscuroDispensar => adaptativo::responder(false),
+            Acao::LarguraVertical if direito => {}
+            Acao::LarguraVertical => {
+                ui::pegar_divisa_vertical(duplo);
+                if !duplo {
+                    SetCapture(h);
+                }
+            }
+            Acao::Grupo(k) if direito && k != usize::MAX => ui::menu_grupo(k, r),
             Acao::Grupo(k) => trocar_grupo(k),
             Acao::AbrirPopup => {
                 let u = std::mem::take(&mut a().popup_bloqueado);
@@ -3097,17 +3768,7 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
             }
             Acao::Fav(op, i) => ui::editar_favorito(op, i, r),
             Acao::FavGeral(op) => ui::favoritos_geral(op, r),
-            Acao::PainelAjustes(k) => {
-                a().painel = k;
-                a().rolagem = 0.0;
-                if k == 4 || k == 6 {
-                    a().chrome_perfis = chrome::perfis();
-                }
-                if k == 5 {
-                    extensoes::listar();
-                }
-                invalidar();
-            }
+            Acao::PainelAjustes(k) => clique_painel(k),
             Acao::Extensao(i) => {
                 let s_ = sc();
                 let p = to_screen(h, (r.left * s_) as i32, (r.bottom * s_) as i32);
@@ -3132,7 +3793,7 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
                     if rapido::usar(&sg.url) {
                         ui::fechar_campo(0);
                     } else {
-                        ir_para(&sg.url);
+                        abrir_endereco(&sg.url);
                     }
                 }
             }
@@ -3152,6 +3813,14 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
                 fechar_sobre();
             }
             Acao::EncerrarProcesso(pid) => extras::encerrar(pid),
+            Acao::Folha(k) => folhas::acao(k, r),
+            Acao::Baixado(k, i) => baixados::acao(k, i),
+            Acao::Inicio(k) => ui::acao_inicio(k),
+            Acao::BarraItem(100) => barra::restaurar(),
+            Acao::BarraItem(101) => fechar_sobre(),
+            Acao::BarraItem(k) => barra::alternar(barra::BOTOES[k as usize].chave),
+            Acao::Comando(c) => comando(c),
+            Acao::FavoritosResto => ui::menu_favoritos_resto(r),
             Acao::SenhaNunca => {
                 if let Some((site, _, _)) = a().senha_pedido.clone() {
                     dados::marcar_senha_nunca(&site);
@@ -3161,6 +3830,8 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
             Acao::Aba(i) => {
                 if direito {
                     ui::menu_aba(i);
+                } else if (ctrl() || shift()) && a().vista == Vista::Pagina {
+                    marcar_aba(i);
                 } else if a().vista == Vista::VisaoAbas && liq::ligado() && i < a().abas.len() && a().abas[i].miniatura.is_some() {
                     // Animações líquidas: a foto da aba cresce do cartão até a página numa mola; a janela do motor
                     // só aparece quando ela assenta
@@ -3173,6 +3844,8 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
                     editar_endereco();
                 }
             }
+            // Alt no x: fecha as outras e fica com esta
+            Acao::FecharAba(i) if alt() => fechar_abas(|k| k != i),
             Acao::FecharAba(i) => fechar_aba(i),
             Acao::Link(k, i) => ui::abrir_link(k, i, direito),
             Acao::Secao(s) => {
@@ -3184,10 +3857,13 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
                 }
                 invalidar();
             }
-            Acao::Personalizar => ui::menu_personalizar(r),
+            Acao::Personalizar => abrir_sobre(extras::Sobre::Inicio),
             Acao::BuscaAnterior => buscar_de_novo(true, false),
             Acao::BuscaProxima => buscar_de_novo(false, false),
             Acao::BuscaFim => comando(cmd::BUSCAR),
+            Acao::BuscaModo => ui::menu_busca_modo(r),
+            Acao::LeituraBusca => ui::editar_busca_leitura(),
+            Acao::LeituraFiltro(k) => ui::filtrar_leitura(k),
             Acao::BuscaCampo => ui::editar_busca(),
             Acao::Ajuste(k) => ui::mudar_ajuste(k, r),
             Acao::Perfil => ui::menu_perfis(r),
@@ -3226,7 +3902,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 invalidar();
                 return LRESULT(1);
             }
-            WM_PAINT => return wm_paint(h, pintar_medindo),
+            WM_PAINT => {
+                let r = wm_paint(h, pintar_medindo);
+                transicao::quadro_pintado();
+                return r;
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
                 on_size(l);
@@ -3293,6 +3973,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
             }
+            WM_SETCURSOR if w_.0 == h.0 as usize && loword(l.0 as usize) as u32 == HTCLIENT && ui::na_divisa_vertical() => {
+                SetCursor(LoadCursorW(None, IDC_SIZEWE).unwrap_or_default());
+                return LRESULT(1);
+            }
             WM_CTLCOLOREDIT => return ui::cor_campo(HDC(w_.0 as *mut _)),
             WM_FIELDLOST => {
                 let fh = app2d::s().field.h;
@@ -3305,6 +3989,17 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let id = loword(w_.0) as u16;
                 // EN_CHANGE do campo de busca na página
                 if hiword(w_.0) == 0x0300 {
+                    // as folhas (folhas.rs) leem o texto quando o campo fecha; a Lista de Leitura filtra enquanto digita
+                    if a().sobre.is_some() {
+                        return LRESULT(0);
+                    }
+                    if (l.0 as *mut std::ffi::c_void) == app2d::s().field.h.0 {
+                        let mut b = [0u16; 512];
+                        let n = GetWindowTextW(app2d::s().field.h, &mut b) as usize;
+                        if ui::busca_leitura_mudou(String::from_utf16_lossy(&b[..n])) {
+                            return LRESULT(0);
+                        }
+                    }
                     if a().vista == Vista::Historico && (l.0 as *mut std::ffi::c_void) == app2d::s().field.h.0 {
                         let mut b = [0u16; 512];
                         let n = GetWindowTextW(app2d::s().field.h, &mut b) as usize;
@@ -3345,8 +4040,40 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
                 if w_.0 == 14 {
-                    let _ = KillTimer(h, 14);
-                    recortar_paginas();
+                    // três conferidas (a janela do motor pode nem ter começado a andar) e, se ela não chegou, até 3 s
+                    let n = CONFERIDAS.get();
+                    *n += 1;
+                    let no_lugar = recortar_paginas();
+                    // (redimensionando, o desenho chega um pouco depois da página: só confere com ela parada)
+                    if no_lugar && *n >= 2 {
+                        transicao::repor_desenho();
+                    }
+                    if (no_lugar && *n >= 3) || *n >= 100 {
+                        let _ = KillTimer(h, 14);
+                    }
+                }
+                if w_.0 == web::TIMER_MOTOR {
+                    let _ = KillTimer(h, web::TIMER_MOTOR);
+                    web::tentar_de_novo();
+                }
+                if w_.0 == transicao::TIMER {
+                    transicao::terminar();
+                }
+                if w_.0 == 22 {
+                    let _ = KillTimer(h, 22);
+                    ui::pedir_sugestoes_do_motor();
+                    return LRESULT(0);
+                }
+                if w_.0 == TIMER_SEGURAR {
+                    let _ = KillTimer(h, TIMER_SEGURAR);
+                    if let Some(avancar) = SEGURANDO.get().take() {
+                        let _ = ReleaseCapture();
+                        web::lista_do_historico(a().cur().id, avancar, false);
+                    }
+                }
+                if w_.0 == 17 {
+                    let _ = KillTimer(h, 17);
+                    montar_menu();
                 }
                 if w_.0 == 12 {
                     // o painel de vidro esperou a foto da página e ela não veio: abre sem cobrir a página
@@ -3360,6 +4087,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 if w_.0 == 13 {
                     extras::economizar();
+                    extras::fechar_antigas();
                 }
                 if w_.0 == 11 {
                     // o painel de senha esperou a foto da página e ela não veio: abre sem cobrir a página
@@ -3431,8 +4159,16 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let s_ = sc();
                 let p = (get_x_lparam(l) as f32 / s_, get_y_lparam(l) as f32 / s_);
+                if w_.0 & 1 != 0 {
+                    arrastar_favorito(p.0, p.1);
+                }
                 if a().arrastando.is_some() && w_.0 & 1 != 0 {
+                    let de = a().arrasto_de;
+                    a().arrastou |= (p.0 - de.0).abs() > 4.0 || (p.1 - de.1).abs() > 4.0;
                     arrastar_aba_para(p.0, p.1);
+                }
+                if w_.0 & 1 != 0 && ui::arrastar_divisa_vertical(p.0) {
+                    posicionar();
                 }
                 if ui::campo_ativo() && w_.0 & 1 != 0 {
                     ui::arrastar_campo(p.0, false);
@@ -3463,8 +4199,13 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEWHEEL => {
                 let l = ui::layout();
                 let (mx, my) = a().mouse;
-                if in_rect(&l.abas, mx, my) || (a().ajustes.layout == "compacto" && my < ui::BARRA) {
+                if in_rect(&l.abas, mx, my) || in_rect(&l.vert, mx, my) || (a().ajustes.layout == "compacto" && my < ui::BARRA) {
                     a().rolagem_abas = (a().rolagem_abas - wheel_delta(w_) / 120.0 * 60.0).max(0.0);
+                    invalidar();
+                    return LRESULT(0);
+                }
+                if l.lateral.right > l.lateral.left && in_rect(&l.lateral, mx, my) {
+                    a().rolagem_lat = (a().rolagem_lat - wheel_delta(w_) / 120.0 * 60.0).clamp(0.0, a().rolagem_lat_max);
                     invalidar();
                     return LRESULT(0);
                 }
@@ -3500,11 +4241,27 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 a().editando = false;
                 let s_ = sc();
                 let (x, y) = (get_x_lparam(l) as f32 / s_, get_y_lparam(l) as f32 / s_);
+                // um favorito da barra: pode ser um arrasto, então ele abre quando o botão sobe
+                if m == WM_LBUTTONDOWN {
+                    if let Some((_, Acao::Link(4, i))) = a().hits.iter().rev().find(|(r, _)| in_rect(r, x, y)) {
+                        *ARRASTO_FAV.get() = Some((*i, x, y, false));
+                        a().sugestoes.clear();
+                        SetCapture(h);
+                        posicionar();
+                        invalidar();
+                        return LRESULT(0);
+                    }
+                    if !ctrl() && !shift() {
+                        a().marcadas.clear();
+                    }
+                }
                 clique(x, y, m == WM_RBUTTONUP, m == WM_LBUTTONDBLCLK);
                 a().sugestoes.clear();
                 if m == WM_LBUTTONDOWN && !a().editando {
                     if let Some((_, Acao::Aba(i))) = a().hits.clone().iter().rev().find(|(r, _)| in_rect(r, x, y)) {
                         a().arrastando = Some(*i);
+                        a().arrasto_de = (x, y);
+                        a().arrastou = false;
                         SetCapture(h);
                     }
                 }
@@ -3521,6 +4278,30 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let _ = ReleaseCapture();
                     ui::arrastar_campo(get_x_lparam(l) as f32 / sc(), true);
                 }
+                if let Some(avancar) = SEGURANDO.get().take() {
+                    let _ = KillTimer(h, TIMER_SEGURAR);
+                    let _ = ReleaseCapture();
+                    let (x, y) = (get_x_lparam(l) as f32 / sc(), get_y_lparam(l) as f32 / sc());
+                    let bt = if avancar { Acao::Avancar } else { Acao::Voltar };
+                    if a().hits.iter().any(|(r, ac)| *ac == bt && in_rect(r, x, y)) {
+                        comando(if avancar { cmd::AVANCAR } else { cmd::VOLTAR });
+                    }
+                }
+                if ui::soltar_divisa_vertical() {
+                    let _ = ReleaseCapture();
+                    posicionar();
+                    invalidar();
+                }
+                if let Some((_, x, y, andou)) = ARRASTO_FAV.get().take() {
+                    let _ = ReleaseCapture();
+                    if andou {
+                        ui::salvar_favs();
+                    } else {
+                        clique(x, y, false, false);
+                        posicionar();
+                        invalidar();
+                    }
+                }
                 if let Some(i) = a().arrastando.take() {
                     let _ = ReleaseCapture();
                     // soltou longe da barra (fora da janela): a aba vira uma janela nova, como no Safari
@@ -3529,7 +4310,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let _ = GetCursorPos(&mut c);
                     let _ = GetWindowRect(h, &mut wr);
                     let longe = (60.0 * sc()) as i32;
-                    let fora = c.y < wr.top - longe || c.y > wr.top + (ui::layout().abas.bottom * sc()) as i32 + longe * 2 || c.x < wr.left - longe || c.x > wr.right + longe;
+                    // (nas abas verticais a coluna vai até embaixo: longe é para o lado da página)
+                    let ly = ui::layout();
+                    let (baixo, lado) = if ui::vertical() { (wr.bottom + longe, wr.left + (ly.vert.right * sc()) as i32 + longe * 2) } else { (wr.top + (ly.abas.bottom * sc()) as i32 + longe * 2, wr.right + longe) };
+                    let fora = c.y < wr.top - longe || c.y > baixo || c.x < wr.left - longe || c.x > lado;
                     if fora && a().abas.len() > 1 && i < a().abas.len() && !a().abas[i].inicio {
                         if let Some(alvo) = janela_safari_em(c).filter(|_| !a().abas[i].fixada) {
                             // em cima de outra janela do mesmo perfil: a aba passa para ela (como no Safari)
@@ -3571,6 +4355,25 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(0);
                 }
             }
+            // WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK: a tela bloqueou
+            0x02B1 if w_.0 == 7 => {
+                if a().privado && dados::ajustes().trancar_privado {
+                    trancar();
+                }
+                return LRESULT(0);
+            }
+            WM_AJUSTES => {
+                if l.0 == 0 {
+                    ajustes_mudaram();
+                } else if w_.0 > 0 {
+                    clique_painel(w_.0 as u8 - 1);
+                }
+                return LRESULT(0);
+            }
+            WM_TRANCAR => {
+                trancar();
+                return LRESULT(0);
+            }
             WM_CLOSE => {
                 let _ = DestroyWindow(h);
                 return LRESULT(0);
@@ -3579,7 +4382,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_ENDSESSION if w_.0 != 0 => {
                 // o Windows vai desligar: todas as janelas guardam as abas (voltam juntas)
                 if !a().privado && a().app_web.is_empty() {
-                    let v: Vec<String> = a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+                    let v = abas_da_janela();
                     dados::salvar_sessao_janela(std::process::id(), &v);
                     guardar_grupo_atual();
                 }
@@ -3612,7 +4415,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     guardar_grupo_atual();
                     // a sessão: se ficaram outras janelas, esta foi fechada de propósito (não volta); se é a última,
                     // as abas dela ficam para a próxima abertura junto com as das que fecharam ao sair do Windows
-                    let v: Vec<String> = a().abas.iter().filter(|t| !t.fixada && !t.inicio && !t.url.is_empty()).map(|t| t.url.clone()).collect();
+                    let v = abas_da_janela();
+                    // Reabrir Última Janela Fechada (as de um Grupo de Abas já ficam no grupo)
+                    if a().grupo.is_empty() {
+                        dados::guardar_janela_fechada(v.iter().map(|x| x.0.clone()).collect());
+                    }
                     if outras_janelas().iter().any(|x| x.2) {
                         dados::apagar_sessao_janela(std::process::id());
                     } else {
@@ -3684,7 +4491,7 @@ fn main() {
             pula = false;
             continue;
         }
-        if ["--app", "--foto", "--estilo", "--tema", "--vista", "--perfil", "--foto-espera", "--largura", "--altura", "--painel", "--instalar-ext", "--checar-chrome", "--importar-chrome", "--abrir-popup", "--rolar", "--mouse"].contains(&x.as_str()) {
+        if ["--abas-de", "--app", "--foto", "--estilo", "--tema", "--vista", "--perfil", "--foto-espera", "--largura", "--altura", "--painel", "--instalar-ext", "--checar-chrome", "--importar-chrome", "--abrir-popup", "--rolar", "--mouse"].contains(&x.as_str()) {
             pula = true;
             continue;
         }
@@ -3708,7 +4515,8 @@ fn main() {
         prox_id: 1,
         fechadas: Vec::new(),
         ajustes,
-        privado: tem_arg("--privado"),
+        // (Ajustes > Geral > Safari abre com uma janela privada: só quando ele abre do zero, sem pedido nenhum)
+        privado: tem_arg("--privado") || (std::env::args().count() == 1 && dados::ajustes().abrir_com == "privada" && unsafe { FindWindowW(pc(&wz("SafariJanela")), None).is_err() }),
         perfil,
         secao: Secao::Abas,
         secao_aberta: true,
@@ -3741,6 +4549,10 @@ fn main() {
         sugestoes: Vec::new(),
         sug_sel: -1,
         arrastando: None,
+        arrasto_de: (0.0, 0.0),
+        arrastou: false,
+        marcadas: Vec::new(),
+        trancada: false,
         fechadas_titulos: Vec::new(),
         extensoes: Vec::new(),
         ext_carregadas: false,
@@ -3753,7 +4565,7 @@ fn main() {
         silencio_ate: 0,
         popup_bloqueado: String::new(),
         grupo: String::new(),
-        app_web: arg_valor("--app").unwrap_or_default(),
+        app_web: if tem_arg("--ajustes") || arg_valor("--vista").as_deref() == Some("ajustes") { AJUSTES_APP.into() } else { arg_valor("--app").unwrap_or_default() },
         senha_pedido: None,
         dividida: None,
         sobre: None,
@@ -3764,6 +4576,8 @@ fn main() {
         sem_grupo: Vec::new(),
         fixadas_lidas: Vec::new(),
         rolagem_abas: 0.0,
+        rolagem_lat: 0.0,
+        rolagem_lat_max: 0.0,
     });
     ui::fontes();
     ui::carregar_icones();
@@ -3771,10 +4585,22 @@ fn main() {
     let Some(h) = criar_janela() else { std::process::exit(1) };
     a().hwnd = h;
     marcar_janela();
+    if a().privado {
+        // Ajustes > Privacidade: trancar quando a tela bloqueia (WM_WTSSESSION_CHANGE)
+        unsafe {
+            let _ = comum::windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(h, 0);
+        }
+    }
     aplicar_cantos();
     // as abas fixadas abrem em toda janela nova (menos na privada e nas fotos)
     // web app: a janela tem o AppUserModelID do atalho fixado no Dock e abre só o site (sem sessão nem fixadas)
-    if !a().app_web.is_empty() {
+    if so_ajustes() {
+        urls.clear();
+        a().vista = Vista::Ajustes;
+        unsafe {
+            let _ = SetPropW(h, pc(&wz("SafariAjustes")), HANDLE(marca_do_perfil(&a().perfil, false) as *mut _));
+        }
+    } else if !a().app_web.is_empty() {
         webapp::marcar_janela(h, &a().app_web.clone());
         urls = vec![a().app_web.clone()];
     }
@@ -3809,21 +4635,42 @@ fn main() {
         None => {
             // Ajustes > Geral > "O Safari abre com": as janelas da última sessão ou uma janela nova
             // a 1ª janela pega a sessão (as outras abertas depois começam novas)
-            let sessao = if a().ajustes.abrir_com == "sessao" && !a().privado && !app2d::modo_foto() && !outras_janelas().iter().any(|x| x.2) { dados::sessao() } else { Vec::new() };
-            if !sessao.is_empty() {
+            let mut janelas = if let Some(p) = arg_valor("--abas-de") {
+                vec![dados::ler_pedido_de_janela(&p)]
+            } else if a().ajustes.abrir_com == "sessao" && !a().privado && !app2d::modo_foto() && !outras_janelas().iter().any(|x| x.2) {
+                let v = dados::sessao();
                 dados::limpar_sessao();
+                v
+            } else {
+                Vec::new()
+            };
+            // esta fica com a primeira; as outras voltam cada uma na sua janela
+            let sessao = if janelas.is_empty() { Vec::new() } else { janelas.remove(0) };
+            for j in &janelas {
+                abrir_janela_com(j);
+            }
+            // as que passaram do prazo com o Safari fechado vão direto para as Fechadas Recentemente
+            let (velhas, sessao): (Vec<_>, Vec<_>) = sessao.into_iter().partition(|s| extras::venceu(dados::agora(), s.1, a().ajustes.fechar_abas_dias));
+            for (u, _) in velhas {
+                a().fechadas_titulos.push(dados::dominio(&u));
+                a().fechadas.push(u);
             }
             if sessao.is_empty() {
                 nova_aba(None, true);
             } else {
                 let base = a().abas.len();
-                for u in &sessao {
-                    nova_aba(Some(u), false);
+                for (u, quando) in &sessao {
+                    let i = nova_aba(Some(u), false);
+                    a().abas[i].vista_em = *quando;
                     a().atual = a().abas.len() - 1;
                 }
                 a().atual = base;
             }
         }
+    }
+    if so_ajustes() {
+        a().vista = Vista::Ajustes;
+        clique_painel(arg_valor("--painel").and_then(|v| v.parse().ok()).unwrap_or(0));
     }
     match arg_valor("--vista").as_deref() {
         Some("abas") => {
@@ -3834,11 +4681,6 @@ fn main() {
             nova_aba(None, false);
             a().vista = Vista::VisaoAbas;
         }
-        Some("ajustes") => {
-            a().vista = Vista::Ajustes;
-            a().painel = arg_valor("--painel").and_then(|v| v.parse().ok()).unwrap_or(0);
-            a().chrome_perfis = chrome::perfis();
-        }
         Some("historico") => {
             a().historico = dados::historico();
             a().vista = Vista::Historico;
@@ -3847,6 +4689,19 @@ fn main() {
             a().ajustes.barra_lateral = true;
             a().secao = Secao::Favoritos;
             a().secao_aberta = true;
+        }
+        Some("vertical") => {
+            // abas verticais: a 1ª fixada, a 3ª com som
+            a().ajustes.layout = "vertical".into();
+            for u in ["https://www.apple.com/", "https://www.wikipedia.org/", "https://github.com/renzyxreal/WacOS"] {
+                nova_aba(Some(u), false);
+            }
+            let n = a().abas.len();
+            let mut t = a().abas.remove(n - 1);
+            t.fixada = true;
+            a().abas.insert(0, t);
+            a().abas[2].som = true;
+            a().atual = 1;
         }
         Some("fixada") => {
             // a 1ª aba fixada e a 2ª tocando som (para conferir o desenho)
@@ -3872,7 +4727,7 @@ fn main() {
             for (k, l) in links.iter().enumerate() {
                 if k == 0 {
                     v.push(ui::Sugestao { tipo: 0, titulo: l.titulo.clone(), url: l.url.clone() });
-                    v.push(ui::Sugestao { tipo: 1, titulo: q.into(), url: dados::url_de_busca(q, &a().ajustes.motor) });
+                    v.push(ui::Sugestao { tipo: 1, titulo: q.into(), url: dados::url_de_busca(q, &motor()) });
                 } else {
                     v.push(ui::Sugestao { tipo: 2, titulo: l.titulo.clone(), url: l.url.clone() });
                 }
@@ -3882,8 +4737,22 @@ fn main() {
             ui::campo_foto("wikipedia.org", 4);
         }
         Some("favoritos") => a().vista = Vista::Favoritos,
+        Some("folha") => folhas::favorito("https://www.apple.com/", "Apple"),
+        Some("limpar") => folhas::limpar_historico(),
+        Some("barra") => abrir_sobre(extras::Sobre::Barra),
+        Some("inicio") => abrir_sobre(extras::Sobre::Inicio),
+        Some("downloads") => {
+            for (n, estado, recebido) in [("Relatório.pdf", 1, 2_400_000), ("instalador.dmg", 0, 31_000_000), ("foto.heic", 2, 10_000)] {
+                a().downloads.push(Download { op: None, caminho: format!("C:\\{n}"), recebido, total: 80_000_000.min(recebido * 3), estado, pausado: false, quando: 0 });
+            }
+            abrir_sobre(extras::Sobre::Downloads);
+        }
+        Some("leitura") => {
+            a().ajustes.barra_lateral = true;
+            a().secao = Secao::Leitura;
+        }
         Some("busca") => {
-            a().busca = Some(Busca { texto: "Safari".into(), total: 3, atual: 1 });
+            a().busca = Some(Busca { texto: "Safari".into(), total: 3, atual: 1, ..Default::default() });
         }
         _ => {}
     }
@@ -3905,7 +4774,7 @@ fn main() {
             a().mouse = (v[0], v[1]);
         }
     }
-    reconstruir_menu();
+    montar_menu();
     if web::tem_runtime() {
         web::iniciar();
     } else {

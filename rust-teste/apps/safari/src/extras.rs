@@ -112,6 +112,9 @@ pub fn economizar() {
     let atual = a().atual;
     let parceira = a().dividida.map(|d| d.0);
     for (i, tb) in a().abas.iter_mut().enumerate() {
+        if i != atual && Some(tb.id) != parceira && agora.wrapping_sub(tb.visto) >= 60_000 {
+            memoria_baixa(tb, true);
+        }
         if i == atual || Some(tb.id) == parceira || tb.som || tb.inicio || tb.suspensa || tb.carregando {
             continue;
         }
@@ -128,17 +131,46 @@ pub fn economizar() {
     }
     crate::invalidar();
 }
-/// a aba aparece (posicionar): pede memória normal e esquece a suspensão; as escondidas pedem pouca
+/// Ajustes > Abas > Fechar abas automaticamente: a aba não é vista há `dias` dias ou mais (0 = nunca vence)
+pub fn venceu(agora: i64, vista_em: i64, dias: i64) -> bool {
+    dias > 0 && agora - vista_em >= dias * 86_400
+}
+/// timer 13: fecha as abas de fundo que venceram (vão para as Fechadas Recentemente). Ficam as fixadas, as de um Grupo
+/// de Abas, as com som e as da janela privada, que não teriam como voltar
+pub fn fechar_antigas() {
+    let agora = dados::agora();
+    let atual = a().atual;
+    let parceira = a().dividida.map(|d| d.0);
+    for (i, tb) in a().abas.iter_mut().enumerate() {
+        if i == atual || Some(tb.id) == parceira {
+            tb.vista_em = agora;
+        }
+    }
+    let dias = a().ajustes.fechar_abas_dias;
+    // com um menu aberto ou uma aba sendo arrastada, os índices não podem mudar: fica para o próximo minuto
+    if dias <= 0 || a().privado || !a().grupo.is_empty() || a().arrastando.is_some() || ctxmenu::is_open() {
+        return;
+    }
+    crate::fechar_abas(|i| !a().abas[i].som && venceu(agora, a().abas[i].vista_em, dias));
+    crate::guardar_sessao_viva();
+}
+/// a aba aparece (posicionar): pede memória normal e esquece a suspensão. As escondidas pedem pouca (economizar) só depois
+/// de um minuto: pedir na hora fazia o motor soltar o que já estava desenhado e a aba voltava em branco
 pub fn nivel_de_memoria(tb: &mut crate::Aba, visivel: bool) {
     if visivel {
         tb.visto = crate::tick();
         tb.suspensa = false;
+        memoria_baixa(tb, false);
     }
-    let Some(wv) = tb.wv.clone() else { return };
-    if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
-        unsafe {
-            let _ = w19.SetMemoryUsageTargetLevel(if visivel || a().ajustes.suspender_min <= 0 { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW });
-        }
+}
+fn memoria_baixa(tb: &mut crate::Aba, baixa: bool) {
+    if tb.memoria_baixa == baixa {
+        return;
+    }
+    let Some(w19) = tb.wv.as_ref().and_then(|w| w.cast::<ICoreWebView2_19>().ok()) else { return };
+    tb.memoria_baixa = baixa;
+    unsafe {
+        let _ = w19.SetMemoryUsageTargetLevel(if baixa { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL });
     }
 }
 
@@ -189,6 +221,12 @@ pub enum Sobre {
     /// resumindo (o título e o serviço): o painel abre já e fechar cancela
     Resumindo(String, String),
     Tarefas(Vec<Processo>),
+    /// uma folha com campos e botões (folhas.rs)
+    Folha(crate::folhas::Folha),
+    /// a lista de Downloads (baixados.rs), a personalização da Página Inicial e a da barra de ferramentas (barra.rs)
+    Downloads,
+    Inicio,
+    Barra,
 }
 
 /// Compartilhar > Código QR: o endereço da página num QR (qrcodegen, correção média)
@@ -634,6 +672,15 @@ mod testes {
         let claude = "Failed to authenticate: this login reached its time limit. Run `claude auth login`\n";
         assert!(super::motivo_da_falha(claude).starts_with("Failed to authenticate"));
         assert_eq!(super::motivo_da_falha(""), "");
+    }
+    #[test]
+    fn aba_vence_no_prazo() {
+        let dia = 86_400;
+        assert!(!super::venceu(10 * dia, 9 * dia + 1, 1));
+        assert!(super::venceu(10 * dia, 9 * dia, 1));
+        assert!(!super::venceu(10 * dia, 9 * dia, 7));
+        assert!(!super::venceu(1000 * dia, 0, 0), "à mão: nunca");
+        assert!(!super::venceu(0, dia, 1), "o relógio voltou");
     }
     #[test]
     fn resumo() {
