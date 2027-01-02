@@ -727,6 +727,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Impostazioni di Condivisione nelle vicinanze…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Nascondi la barra dei menu con una finestra ingrandita" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Modalità immersiva: la finestra ingrandita usa tutto lo schermo. Sposta il puntatore in cima allo schermo per far apparire la barra." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Fai scorrere la barra dei menu quando appare e scompare" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Sopra una finestra ingrandita, anche la sua barra del titolo scende e resta visibile. La finestra non si sposta." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: passa da una finestra all'altra dell'app" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Maiusc+` torna alla finestra precedente. Le finestre ridotte a icona sono escluse." },
 { L"Mostrar Mesa", L"Mostra scrivania" },

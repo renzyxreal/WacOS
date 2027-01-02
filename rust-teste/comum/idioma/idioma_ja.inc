@@ -727,6 +727,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"近距離共有の設定…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"ウインドウが最大化されているときにメニューバーを隠す" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"没入モード: 最大化されたウインドウが画面全体を使います。ポインタを画面の上端に移動するとバーが表示されます。" },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"メニューバーをスライドして表示/非表示" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"最大化されたウインドウの上では、そのタイトルバーも一緒に下がり、見えたままになります。ウインドウは動きません。" },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: アプリのウインドウを切り替える" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` で前のウインドウに戻ります。しまったウインドウは対象外です。" },
 { L"Mostrar Mesa", L"デスクトップを表示" },

@@ -727,6 +727,8 @@
 { L"Ajustes do Compartilhamento por Proximidade…", L"Ustawienia udostępniania w pobliżu…" },
 { L"Ocultar a barra de menus com uma janela maximizada", L"Ukrywaj pasek menu, gdy okno jest zmaksymalizowane" },
 { L"Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.", L"Tryb immersyjny: zmaksymalizowane okno zajmuje cały ekran. Przesuń wskaźnik na górę ekranu, aby pokazać pasek." },
+{ L"Deslizar a barra de menus ao aparecer e sumir", L"Wysuwaj i chowaj pasek menu z animacją" },
+{ L"Por cima de uma janela maximizada, a barra de título dela desce junto e continua à vista. A janela não sai do lugar.", L"Nad zmaksymalizowanym oknem jego pasek tytułu też zjeżdża w dół i pozostaje widoczny. Okno się nie przesuwa." },
 { L"Alt+`: alternar entre as janelas do app", L"Alt+`: przełączanie między oknami aplikacji" },
 { L"Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora.", L"Alt+Shift+` wraca do poprzedniego okna. Zminimalizowane okna są pomijane." },
 { L"Mostrar Mesa", L"Pokaż biurko" },

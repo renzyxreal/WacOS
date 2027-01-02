@@ -33,7 +33,7 @@ fn valid(key: &str, v: &str) -> Option<bool> {
         "ocultar" => matches!(v, "0" | "1" | "inteligente" | "desligado"),
         "clique_mostra_mesa" => matches!(v, "0" | "1" | "palco"),
         "ampliacao" | "dock_barra_oculto" | "dock_downloads" | "dock_mostrar_mesa"
-        | "mesa_icones" | "barra_ocultar" | "barra_embaixo" | "barra_ocultar_maximizada"
+        | "mesa_icones" | "barra_ocultar" | "barra_embaixo" | "barra_ocultar_maximizada" | "barra_deslizar"
         | "barra_todos_monitores" | "relogio_segundos" | "barra_privacidade" => matches!(v, "0" | "1"),
         _ => return None,
     })
