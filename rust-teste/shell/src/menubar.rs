@@ -3967,9 +3967,14 @@ fn assenta() {
         *era = (baixo, q);
         s().vao_e = e;
         s().vao_d = d;
-        let _ = SetWindowPos(s().bar, HWND_TOPMOST, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOACTIVATE);
-        // issue #1056: a barra vinha para cima da Ilha, que parava de receber o ponteiro e os cliques
-        crate::ilha::raise();
+        let sem_topo = !deve_subir_barra(escondida(s().bar, hm) || !IsWindowVisible(s().bar).as_bool(), janela_de_jogo(GetForegroundWindow()));
+        if sem_topo {
+            let _ = SetWindowPos(s().bar, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOACTIVATE | SWP_NOZORDER);
+        } else {
+            let _ = SetWindowPos(s().bar, HWND_TOPMOST, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOACTIVATE);
+            // issue #1056: a barra vinha para cima da Ilha, que parava de receber o ponteiro e os cliques
+            crate::ilha::raise();
+        }
         let mut rg = HRGN::default();
         if d > e {
             rg = CreateRectRgn(0, 0, q.right - q.left, q.bottom - q.top);
@@ -4465,13 +4470,17 @@ pub fn hwnd() -> HWND {
 /// Ilha não põem nada por cima, porque isso pode tirar o jogo da tela cheia
 pub fn janela_de_jogo(h: HWND) -> bool {
     let d3d = unsafe { SHQueryUserNotificationState() }.map(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
-    if d3d || h.0.is_null() || crate::jogos::classe_de_jogo(&crate::shell::class_name(h)) {
+    if d3d || h.0.is_null() || crate::jogo::e_do_jogo(h) || crate::jogos::classe_de_jogo(&crate::shell::class_name(h)) {
         return true;
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     let path = crate::apps::exe_of_pid(pid);
     path.is_empty() || crate::jogos::programa_de_jogo(&path)
+}
+/// Só levanta a barra para `HWND_TOPMOST` (e a Ilha acima dela) quando ela vai ficar visível e não há jogo na frente.
+fn deve_subir_barra(escondida: bool, jogo_na_frente: bool) -> bool {
+    !escondida && !jogo_na_frente
 }
 fn ondas(v: f32) -> u8 {
     if v < 0.01 {
@@ -4613,6 +4622,14 @@ mod imersivo_tests {
     use super::*;
 
     #[test]
+    fn barra_escondida_ou_com_jogo_nao_sobe_para_o_topo() {
+        assert!(deve_subir_barra(false, false));
+        assert!(!deve_subir_barra(true, false));
+        assert!(!deve_subir_barra(false, true));
+        assert!(!deve_subir_barra(true, true));
+    }
+
+    #[test]
     fn ampliada_antes_e_depois_de_liberar_o_topo() {
         let area = RECT { left: -1920, top: -100, right: 0, bottom: 920 };
         let janela = RECT { left: -1918, top: -66, right: -2, bottom: 918 };
@@ -4741,21 +4758,30 @@ fn revela(on: bool) {
     }
     s().revelada = on;
     crate::ilha::barra_revelada(on); // ilha_no_topo: a ilha aparece e some junto com a barra oculta
-    let alheias = shell::alheias_no_topo();
+    let mut mostrou = false;
+    let mut alheias: Option<Vec<HWND>> = None;
     unsafe {
         for b in todas() {
             let hide = escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
             if hide == !IsWindowVisible(b).as_bool() {
                 continue;
             }
+            if !hide && alheias.is_none() {
+                alheias = Some(shell::alheias_no_topo());
+            }
             let _ = ShowWindow(b, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
             if !hide {
                 let _ = SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                mostrou = true;
             }
         }
     }
-    crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
-    shell::devolve_alheias(&alheias);
+    if mostrou {
+        crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
+        if let Some(a) = alheias {
+            shell::devolve_alheias(&a);
+        }
+    }
 }
 /// ponteiro no topo de um monitor com barra por ~120 ms: mostra; fora dela por ~400 ms: esconde
 fn tique_ocultar() {
@@ -4848,19 +4874,28 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
         if rev || s().fs_outras.iter().any(|o| o.1) || !s().max_mon.0.is_null() {
             SetTimer(s().bar, 2, 50, None);
         }
-        let alheias = shell::alheias_no_topo(); // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
+        let mut mostrou = false;
+        let mut alheias: Option<Vec<HWND>> = None;
         for b in todas() {
             let hide = escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
             if hide == !IsWindowVisible(b).as_bool() {
                 continue;
             }
+            if !hide && alheias.is_none() {
+                alheias = Some(shell::alheias_no_topo()); // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
+            }
             let _ = ShowWindow(b, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
             if !hide {
                 let _ = SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                mostrou = true;
             }
         }
-        crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
-        shell::devolve_alheias(&alheias);
+        if mostrou {
+            crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
+            if let Some(a) = alheias {
+                shell::devolve_alheias(&a);
+            }
+        }
     }
 }
 pub fn height() -> i32 {
@@ -5008,13 +5043,13 @@ pub fn displays() {
             others.clear();
         }
         assenta();
+        let jogo = janela_de_jogo(GetForegroundWindow());
         if !baixo {
             // o jogo que volta para a tela cheia exclusiva também manda WM_DISPLAYCHANGE, antes de o Shell ver a tela cheia:
             // subir a barra por cima dele nessa hora tirava o foco dele, e ele se minimizava de novo. Sem olhar o monitor: na
             // volta a janela do jogo passa um instante pelo do lado
-            let jogo = janela_de_jogo(GetForegroundWindow());
             let (x, y, w, h) = (prim.1.left, prim.1.top, prim.1.right - prim.1.left, height_on(prim.0));
-            if jogo {
+            if !deve_subir_barra(escondida(s().bar, prim.0), jogo) {
                 let _ = SetWindowPos(s().bar, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
             } else {
                 let alheias = shell::alheias_no_topo();
@@ -5046,13 +5081,27 @@ pub fn displays() {
             let _ = DwmSetWindowAttribute(b, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const c_void, 4);
             bar_glass(b);
         }
+        let mut subiu_extra = false;
+        let mut alheias_extra: Option<Vec<HWND>> = None;
         for (i, b) in s().extras.clone().iter().enumerate() {
             let r = others[i].1;
             let hide = escondida(*b, others[i].0);
-            let _ = SetWindowPos(*b, HWND_TOPMOST, r.left, r.top, r.right - r.left, height_on(others[i].0), SWP_NOACTIVATE | if hide { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW });
+            let swp = SWP_NOACTIVATE | if hide { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
+            if deve_subir_barra(hide, jogo) {
+                if alheias_extra.is_none() {
+                    alheias_extra = Some(shell::alheias_no_topo());
+                }
+                let _ = SetWindowPos(*b, HWND_TOPMOST, r.left, r.top, r.right - r.left, height_on(others[i].0), swp);
+                subiu_extra = true;
+            } else {
+                let _ = SetWindowPos(*b, None, r.left, r.top, r.right - r.left, height_on(others[i].0), swp | SWP_NOZORDER);
+            }
         }
-        if !s().extras.is_empty() {
+        if subiu_extra {
             crate::ilha::raise(); // a Ilha pode estar no monitor de uma destas barras
+            if let Some(a) = alheias_extra {
+                shell::devolve_alheias(&a);
+            }
         }
         if ocultar() {
             s().revelada = false;
@@ -5073,7 +5122,7 @@ pub fn displays() {
             let esc = escondida(s().bar, prim.0);
             if !IsWindowVisible(s().bar).as_bool() && !esc {
                 let _ = ShowWindow(s().bar, SW_SHOWNOACTIVATE);
-            } else if IsWindowVisible(s().bar).as_bool() && esc && !s().max_mon.0.is_null() {
+            } else if IsWindowVisible(s().bar).as_bool() && esc {
                 let _ = ShowWindow(s().bar, SW_HIDE);
             }
         }

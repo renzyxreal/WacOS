@@ -5035,7 +5035,9 @@ unsafe fn create_windows(hi: HINSTANCE) -> bool {
         let _ = RegisterDragDrop(st.icons, &dt);
         std::mem::forget(dt);
         build_items();
-        let _ = ShowWindow(st.icons, SW_SHOWNOACTIVATE);
+        if !st.fullscreen && !st.desligado {
+            let _ = ShowWindow(st.icons, SW_SHOWNOACTIVATE);
+        }
     true
 }
 const TIMER_DISPLAYS: usize = 7102;
@@ -5089,6 +5091,7 @@ fn sync_displays() {
         }
         let mut v = Box::new(new_d());
         v.mon = m;
+        v.fullscreen = crate::bloqueio::active() || crate::principal::janela_cheia(HMONITOR(m as _)).is_some();
         v.shell_start = primary().shell_start;
         let ptr = &mut *v as *mut D as usize;
         EXTRA.get().push(v);
@@ -5466,7 +5469,7 @@ pub fn external_drop(p: POINT) -> Option<i32> {
 /// alheias não voltam por cima: enquanto o ponteiro está no Dock, os ícones ampliados precisam ficar visíveis
 fn sobe_para_ampliar() {
     let st = d();
-    if st.icons.0.is_null() {
+    if !pode_elevar_dock(st) {
         return;
     }
     unsafe {
@@ -5535,13 +5538,16 @@ fn keep_magnification_visible(st: &D) {
     }
 }
 
+fn pode_elevar_dock(st: &D) -> bool {
+    !st.icons.0.is_null() && !st.fullscreen && !st.desligado
+}
 /// por cima de janelas de tela inteira nossas (Launchpad)
 pub fn raise() {
     each(raise_v); // PR #355: em todos os Docks
 }
 fn raise_v() {
     let st = d();
-    if st.icons.0.is_null() {
+    if !pode_elevar_dock(st) {
         return;
     }
     let alheias = shell::alheias_no_topo();
@@ -5586,6 +5592,19 @@ pub fn foto(tela: RECT, escala: f32, mouse_no_app: Option<usize>) {
         }
     }
     paint();
+}
+
+#[cfg(test)]
+#[test]
+fn dock_escondido_em_tela_cheia_nao_e_elevado() {
+    let mut st = new_d();
+    st.icons = HWND(1 as *mut _);
+    assert!(pode_elevar_dock(&st));
+    st.fullscreen = true;
+    assert!(!pode_elevar_dock(&st));
+    st.fullscreen = false;
+    st.desligado = true;
+    assert!(!pode_elevar_dock(&st));
 }
 
 #[cfg(test)]

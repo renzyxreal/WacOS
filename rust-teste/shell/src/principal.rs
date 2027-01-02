@@ -2492,6 +2492,11 @@ pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
         if com_titulo && (!GetPropW(fg, w!("MacJanelaAmpliada")).0.is_null() || !GetPropW(fg, w!("WacOSZoomComCantos")).0.is_null()) {
             return false;
         }
+        // Direct3D em tela cheia exclusiva (ex.: resolução diferente da nativa ou escala de DPI): o próprio Windows
+        // confirma que a janela da frente está em tela cheia exclusiva.
+        if d3d_exclusiva_em(fg) {
+            return true;
+        }
         let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(hm, &mut mi).as_bool() {
@@ -2504,6 +2509,8 @@ pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
         }
         r = RECT { left: r.left + o.x, top: r.top + o.y, right: r.right + o.x, bottom: r.bottom + o.y };
         let m = mi.rcMonitor;
+        let mut eh_jogo: Option<bool> = None;
+        let mut e_jogo = || *eh_jogo.get_or_insert_with(|| jogo_conhecido(fg, &c));
         if !(r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom) {
             // Discord (Mike, 06/12, Stremio): apps Qt em tela cheia ficam com uma borda de 1 px (o "border in fullscreen"
             // do Qt, para o Windows não tratar como tela cheia exclusiva) e a área de conteúdo não cobria o monitor:
@@ -2517,7 +2524,7 @@ pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
             // menus) em vez do topo do monitor (Rocket League em Borderless, build 74): tem o tamanho do monitor, mas
             // o topo ficou em rcWork.top e o pé fora da tela. Já conta como tela cheia para a barra sumir na hora;
             // `encaixar_jogo_sem_borda`, chamado por `check_fullscreen`, leva a janela para o monitor inteiro.
-            if tem_w && jogo_deslocado_pela_barra(w, mi.rcWork, m) && jogo_conhecido(fg, &c) {
+            if tem_w && jogo_deslocado_pela_barra(w, mi.rcWork, m) && e_jogo() {
                 return true;
             }
             let folga = |a: i32, b: i32| (a - b).abs() <= 2;
@@ -2531,7 +2538,7 @@ pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
                 && w.right >= m.right - 2
                 && w.bottom >= m.bottom - 2
                 && (moldura || (folga(r.left, m.left) && folga(r.top, m.top) && folga(r.right, m.right) && folga(r.bottom, m.bottom)));
-            let jogo_sem_borda = com_titulo && jogo::e_do_jogo(fg) && GetWindowRect(fg, &mut w).is_ok() && jogo_cobre_monitor(w, r, m);
+            let jogo_sem_borda = com_titulo && tem_w && jogo_cobre_monitor(w, r, m) && e_jogo();
             if !quase && !jogo_sem_borda && (com_titulo || !comum::ampliacao::tela_cheia_com_menu(fg, m, r)) {
                 return false;
             }
@@ -2540,8 +2547,29 @@ pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
             return true;
         }
         let u = work_area_for(hm);
-        u.right > u.left && u.bottom > u.top && u != m
+        maximizada_eh_tela_cheia(com_titulo, com_titulo && e_jogo(), u, m)
     }
+}
+fn d3d_exclusiva_em(fg: HWND) -> bool {
+    unsafe {
+        if !SHQueryUserNotificationState().is_ok_and(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN) {
+            return false;
+        }
+        let cur = GetForegroundWindow();
+        if cur.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(cur, GA_ROOT);
+        let cur_root = if root.0.is_null() { cur } else { root };
+        cur_root == fg
+    }
+}
+/// Uma maximizada cobrindo o monitor conta como tela cheia quando não tem barra de título (borderless/F11),
+/// quando é um jogo conhecido, ou quando o monitor ainda reserva área de trabalho (`work != monitor`).
+/// Sem isso, jogos sem borda com `WS_MAXIMIZE` perdem o estado de tela cheia quando o modo imersivo ou o
+/// ocultar automático zera a área reservada (`work == monitor`), trazendo o Dock e a barra de volta ao topo.
+fn maximizada_eh_tela_cheia(com_titulo: bool, eh_jogo: bool, work: RECT, monitor: RECT) -> bool {
+    !com_titulo || eh_jogo || (work.right > work.left && work.bottom > work.top && work != monitor)
 }
 /// Jogo em tela cheia sem borda que o Windows/Unreal posicionou abaixo do topo do monitor (debaixo da barra de menus)
 /// em vez do topo do monitor: mesmo tamanho do monitor, mas o topo ficou abaixo de `rcMonitor.top` e o pé passou do
@@ -2571,6 +2599,9 @@ fn jogo_conhecido(h: HWND, classe: &str) -> bool {
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     let path = apps::exe_of_pid(pid);
     !path.is_empty() && crate::jogos::programa_de_jogo(&path)
+}
+pub(crate) fn jogo_conhecido_janela(h: HWND) -> bool {
+    jogo_conhecido(h, &shell::class_name(h))
 }
 /// Tira o jogo em tela cheia sem borda do topo da área de trabalho (debaixo da barra de menus) e o põe no monitor
 /// inteiro. O `SetWindowPos` é assíncrono para não travar a interface se o jogo estiver ocupado; o aviso de posição
@@ -2703,7 +2734,8 @@ pub(crate) fn check_fullscreen() {
         dock::set_fullscreen_mon(locked, &cheios); // PR #355: some só o Dock dos monitores com tela cheia
         menubar::set_outras_cheias(lista.iter().zip(&cheios).filter(|(_, &m)| m != fm).map(|(&h, &m)| (m, janela(h))).collect());
         menubar::set_fullscreen(locked || fs, fm, ativa);
-        menubar::set_maximizada(if locked { HWND::default() } else { GetForegroundWindow() }); // modo imersivo (Discord)
+        let fg_cheia = !fg.0.is_null() && lista.contains(&(fg.0 as isize));
+        menubar::set_maximizada(if locked || fg_cheia { HWND::default() } else { fg }); // modo imersivo (Discord)
         ilha::set_fullscreen(locked);
     }
 }
@@ -4505,6 +4537,44 @@ mod testes_tela_cheia {
         assert_eq!(l, [3]);
         rodar(&mut l, 3, &[]); // saiu da tela cheia
         assert!(l.is_empty());
+    }
+
+    #[test]
+    fn maximizada_sem_borda_ou_jogo_continua_tela_cheia_sem_area_reservada() {
+        let m = RECT { left: 0, top: 0, right: 2560, bottom: 1600 };
+        let wa = RECT { left: 0, top: 45, right: 2560, bottom: 1520 };
+        // Borderless fullscreen with WS_MAXIMIZE stays fullscreen even when work == monitor (auto-hide / immersive)
+        assert!(maximizada_eh_tela_cheia(false, false, m, m));
+        // Known game with WS_CAPTION | WS_MAXIMIZE covering the monitor stays fullscreen when work == monitor
+        assert!(maximizada_eh_tela_cheia(true, true, m, m));
+        // Normal captioned app maximized with no reserved work area is NOT fullscreen
+        assert!(!maximizada_eh_tela_cheia(true, false, m, m));
+        // Normal captioned app covering the full monitor while work area IS reserved counts as fullscreen
+        assert!(maximizada_eh_tela_cheia(true, false, wa, m));
+
+        // Real borderless maximized window covering the primary monitor
+        unsafe {
+            let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let h = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("borderless zoomed test"),
+                WS_POPUP | WS_MAXIMIZE | WS_VISIBLE,
+                0,
+                0,
+                cx,
+                cy,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = SetWindowPos(h, None, 0, 0, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+            let cheia = is_fullscreen(h);
+            let _ = DestroyWindow(h);
+            assert!(cheia);
+        }
     }
 
     #[test]

@@ -93,7 +93,7 @@ fn jogo_do_tamanho_do_monitor(h: HWND) -> bool {
             return false;
         }
         let m = mi.rcMonitor;
-        wr.right - wr.left >= m.right - m.left && wr.bottom - wr.top >= m.bottom - m.top && crate::menubar::janela_de_jogo(h)
+        wr.right - wr.left >= m.right - m.left - 2 && wr.bottom - wr.top >= m.bottom - m.top - 2 && crate::menubar::janela_de_jogo(h)
     }
 }
 /// A cópia que o Windows mostra no lugar de uma janela que parou de responder. Ela nasce onde a janela está; com a janela
@@ -803,7 +803,7 @@ pub fn maximizada(h: HWND) {
             return;
         }
         // como no clamp: o que o Organizador estacionou fora da tela e os programas em que o WacOS não toca (#550)
-        if palco::estacionada(h) || crate::janelas::fora_de_tudo(h) || crate::jogo::e_do_jogo(h) {
+        if palco::estacionada(h) || crate::janelas::fora_de_tudo(h) || crate::principal::jogo_conhecido_janela(h) {
             return;
         }
         if reencaixa_area_antiga(h) {
