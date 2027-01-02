@@ -1064,18 +1064,23 @@ const OWN: &[(&str, &str, &str)] = &[
 static APPS_AT: AtomicU64 = AtomicU64::new(0);
 fn load_apps() {
     let mut found: Vec<LApp> = Vec::new();
+    let ci = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None) {
             if let Ok(en) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) {
                 let mut it = [None];
                 while en.Next(&mut it, None).is_ok() {
                     let Some(item) = it[0].take() else { break };
-                    let (Ok(name), Ok(parse)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) else { continue };
-                    let (n, p) = (from_w(name.as_wide()), from_w(parse.as_wide()));
+                    // Libere cada nome mesmo quando só a outra consulta falhar.
+                    let ler = |tipo| {
+                        let valor = item.GetDisplayName(tipo).ok()?;
+                        let s = from_w(valor.as_wide());
+                        CoTaskMemFree(Some(valor.0 as *const c_void));
+                        Some(s)
+                    };
+                    let Some(n) = ler(SIGDN_NORMALDISPLAY) else { continue };
+                    let Some(p) = ler(SIGDN_PARENTRELATIVEPARSING) else { continue };
                     let n = launchpad::nome_apps_folder(n, &p);
-                    CoTaskMemFree(Some(name.0 as *const c_void));
-                    CoTaskMemFree(Some(parse.0 as *const c_void));
                     // atalho do Menu Iniciar para um programa que não existe mais: fica de fora
                     let quebrado = p.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(2) == Some(&b'\\') && !std::path::Path::new(&p).exists();
                     if !skip(&n, &p) && !quebrado {
@@ -1135,27 +1140,64 @@ fn load_apps() {
     APPS_AT.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
     post(WM_SP_APPS, 0, 0);
     load_win_items();
-    unsafe { CoUninitialize() };
+    if ci.is_ok() {
+        unsafe { CoUninitialize() };
+    }
     post(WM_SP_APPS, 0, 0);
 }
-static APPS_SCANNING: AtomicBool = AtomicBool::new(false);
-static APPS_AGAIN: AtomicBool = AtomicBool::new(false);
+// Um pedido que chega ao fim da leitura ou inicia outra thread ou fica
+// com a atual. Com dois flags separados ele podia cair entre as duas trocas.
+enum LeituraApps {
+    Livre,
+    Lendo,
+    Repetir,
+}
+
+impl LeituraApps {
+    fn pedir(&mut self) -> bool {
+        let iniciar = matches!(self, Self::Livre);
+        *self = if iniciar { Self::Lendo } else { Self::Repetir };
+        iniciar
+    }
+
+    fn terminar(&mut self) -> bool {
+        let repetir = matches!(self, Self::Repetir);
+        *self = if repetir { Self::Lendo } else { Self::Livre };
+        repetir
+    }
+}
+
 fn scan_apps() {
-    APPS_AGAIN.store(true, Ordering::Relaxed);
     if shell::foto() {
-        APPS_AGAIN.store(false, Ordering::Relaxed);
         load_apps();
         return;
     }
-    if APPS_SCANNING.swap(true, Ordering::Relaxed) {
+    static FILA: Mutex<LeituraApps> = Mutex::new(LeituraApps::Livre);
+    if !FILA.lock().unwrap().pedir() {
         return;
     }
-    std::thread::spawn(|| {
-        while APPS_AGAIN.swap(false, Ordering::Relaxed) {
-            load_apps();
+    let resultado = std::thread::Builder::new().spawn(|| loop {
+        load_apps();
+        if !FILA.lock().unwrap().terminar() {
+            break;
         }
-        APPS_SCANNING.store(false, Ordering::Relaxed);
     });
+    if resultado.is_err() {
+        *FILA.lock().unwrap() = LeituraApps::Livre;
+    }
+}
+
+#[test]
+fn pedidos_durante_a_leitura_dos_apps_sao_agrupados() {
+    let mut fila = LeituraApps::Livre;
+    assert!(fila.pedir());
+    for _ in 0..50 {
+        assert!(!fila.pedir());
+    }
+    assert!(fila.terminar());
+    assert!(!fila.terminar());
+    assert!(fila.pedir());
+    assert!(!fila.terminar());
 }
 // ---- calculadora, conversões e expressões inteligentes
 fn calculate(q: &str) -> Option<String> {
@@ -5528,7 +5570,7 @@ fn open_with(mode: i32) {
     *LAST_BACKDROP.get() = None;
     menubar::sound_changed(false);
     let at = APPS_AT.load(Ordering::Relaxed);
-    if at != 0 && unsafe { GetTickCount64() } - at > 5 * 60 * 1000 {
+    if at != 0 && unsafe { GetTickCount64() }.saturating_sub(at) > 5 * 60 * 1000 {
         scan_apps();
     }
     if mode >= 0 {
