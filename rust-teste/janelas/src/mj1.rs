@@ -1079,6 +1079,18 @@ pub fn patch_r(i: &Info) -> f32 {
     }
     b
 }
+/// a distância (pt) entre o grupo da direita e a borda: com o ˅ do Chrome na ponta, o grupo para antes dele
+pub fn margem_grupo_dir(i: &Info) -> f32 {
+    margem_com_seta(i.seta_w, scale(i.owner))
+}
+fn margem_com_seta(seta_w: i32, sc: f32) -> f32 {
+    if seta_w > 0 { 8.0 + seta_w as f32 / sc + 4.0 } else { 10.0 }
+}
+#[test]
+fn o_grupo_da_direita_nao_encosta_no_botao_da_busca() {
+    assert_eq!(margem_com_seta(0, 1.25), 10.0);
+    assert_eq!(margem_com_seta(35, 1.25), 40.0);
+}
 /// apps do Windows (barra padrão, mais alta que a do Mac): os botões 4 pt mais para dentro (Reddit, 20/11/2026)
 pub fn win_app_inset(i: &Info) -> f32 {
     if i.custom || i.tool || own_app() || unified_bar(i.owner) != 0 || leopard::on() {
@@ -1596,7 +1608,7 @@ pub fn paint(i: &mut Info) {
                     add(x0, oy + i.seta_y, x0 + i.seta_w, oy + i.seta_y + i.seta_h);
                 }
                 if i.gr_w > 0 {
-                    let x0 = w_ - (10.0 * sc).round() as i32 - i.gr_w;
+                    let x0 = w_ - (margem_grupo_dir(i) * sc).round() as i32 - i.gr_w;
                     add(x0, oy + i.gr_top, x0 + i.gr_w, oy + i.gr_top + i.gr_h);
                 }
                 if vazio_a_mostra(i) {
@@ -1756,7 +1768,7 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
                 img(&i.img_seta, i.seta_w, i.seta_h, ww - 8.0 - i.seta_w as f32 / sc, oy + i.seta_y as f32 / sc, i.sobre == 2 && !i.cromo);
             }
             if i.gr_w > 0 {
-                img(&i.img_grupo_r, i.gr_w, i.gr_h, ww - 10.0 - i.gr_w as f32 / sc, oy + i.gr_top as f32 / sc, i.sobre == 3 && !i.cromo);
+                img(&i.img_grupo_r, i.gr_w, i.gr_h, ww - margem_grupo_dir(i) - i.gr_w as f32 / sc, oy + i.gr_top as f32 / sc, i.sobre == 3 && !i.cromo);
             }
         }
         if i.capas && !zoomed(owner) {
