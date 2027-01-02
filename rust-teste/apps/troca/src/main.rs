@@ -47,21 +47,74 @@ fn log(m: &str) {
         let _ = writeln!(f, "{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {m}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     }
 }
-fn estado() -> Vec<(String, String)> {
-    let t = std::fs::read_to_string(dados().join("beta.txt")).unwrap_or_default();
-    t.trim_start_matches('\u{feff}').lines().filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.to_string()))).collect()
+fn pares(texto: &str) -> impl Iterator<Item = (&str, &str)> {
+    texto.trim_start_matches('\u{feff}').lines().filter_map(|linha| {
+        let (k, v) = linha.split_once('=')?;
+        Some((k.trim(), v))
+    })
 }
+
 fn estado_de(k: &str) -> String {
-    estado().into_iter().find(|(a, _)| a == k).map(|(_, v)| v).unwrap_or_default()
+    let Ok(texto) = std::fs::read_to_string(dados().join("beta.txt")) else { return String::new() };
+    let valor = pares(&texto).find(|(a, _)| *a == k);
+    valor.map(|(_, v)| v.to_owned()).unwrap_or_default()
 }
-fn grava_estado(k: &str, v: &str) {
-    let mut e = estado();
-    match e.iter_mut().find(|(a, _)| a == k) {
-        Some(x) => x.1 = v.to_string(),
-        None => e.push((k.to_string(), v.to_string())),
+
+fn atualizar_estado(path: &Path, chave: &str, valor: &str) -> std::io::Result<()> {
+    use std::fmt::Write;
+    let anterior = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut novo = String::with_capacity(anterior.len() + chave.len() + valor.len() + 2);
+    let mut achou = false;
+    for (k, v) in pares(&anterior) {
+        if k == chave {
+            if achou {
+                continue;
+            }
+            achou = true;
+            let _ = writeln!(novo, "{chave}={valor}");
+        } else {
+            let _ = writeln!(novo, "{k}={v}");
+        }
     }
-    let s: String = e.iter().map(|(a, b)| format!("{a}={b}\n")).collect();
-    let _ = std::fs::write(dados().join("beta.txt"), s);
+    if !achou {
+        let _ = writeln!(novo, "{chave}={valor}");
+    }
+    if novo == anterior {
+        return Ok(());
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, novo.as_bytes())?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn grava_estado(k: &str, v: &str) {
+    if let Err(e) = atualizar_estado(&dados().join("beta.txt"), k, v) {
+        log(&format!("erro ao gravar beta.txt: {e}"));
+    }
+}
+
+#[test]
+fn atualiza_campo_sem_perder_acentos_espacos_ou_sinais_de_igual() {
+    let dir = std::env::temp_dir().join(format!("wacos-estado-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("beta.txt");
+    std::fs::write(&path, "\u{feff} nota = ação=中 \r\nitem=1\r\nitem=2\r\n").unwrap();
+    atualizar_estado(&path, "item", "3").unwrap();
+    atualizar_estado(&path, "outro", "x=y").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "nota= ação=中 \nitem=3\noutro=x=y\n");
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(atualizar_estado(&path, "item", "4").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 /// roda um trecho de PowerShell (codificado: nada de aspas nem de BOM) e devolve a saída
