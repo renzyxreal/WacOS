@@ -4633,6 +4633,27 @@ unsafe fn ampliada_com_cantos(fg: HWND, mon: HMONITOR) -> bool {
         && ocupa_area_ampliada(comum::ampliacao::visivel(fg), mi.rcWork, mi.rcMonitor.top + height_on(mon))
 }
 
+/// a janela maximizada que está na frente: ela própria, ou a dona de um popup ou diálogo dela (a busca de abas do Chrome,
+/// por exemplo, fica com a frente e não é maximizada). Sobe dona por dona: a última pode ser uma janela escondida do app
+unsafe fn maximizada_da_frente(fg: HWND) -> Option<HMONITOR> {
+    let mut h = fg;
+    for _ in 0..8 {
+        if h.0.is_null() {
+            break;
+        }
+        let mut cloak = 0u32;
+        let cloaked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut c_void, 4).is_ok() && cloak != 0;
+        if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() && !cloaked {
+            let alvo = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            if IsZoomed(h).as_bool() || ampliada_com_cantos(h, alvo) {
+                return Some(alvo);
+            }
+        }
+        h = GetWindow(h, GW_OWNER).unwrap_or_default();
+    }
+    None
+}
+
 /// a janela da frente mudou ou mudou de tamanho: maximizada (modo imersivo) esconde a barra do monitor dela
 pub fn set_maximizada(fg: HWND) {
     if s().bar.0.is_null() || desligada() {
@@ -4644,14 +4665,7 @@ pub fn set_maximizada(fg: HWND) {
             if shell::nossa(fg) {
                 return; // menu, Spotlight, Central na frente: fica como estava
             }
-            let mut cloak = 0u32;
-            let cloaked = DwmGetWindowAttribute(fg, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut c_void, 4).is_ok() && cloak != 0;
-            if !IsIconic(fg).as_bool() && IsWindowVisible(fg).as_bool() && !cloaked {
-                let alvo = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-                if IsZoomed(fg).as_bool() || ampliada_com_cantos(fg, alvo) {
-                    mon = alvo;
-                }
-            }
+            mon = maximizada_da_frente(fg).unwrap_or_default();
         }
         if mon == s().max_mon {
             return;
