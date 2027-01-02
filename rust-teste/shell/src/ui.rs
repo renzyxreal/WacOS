@@ -1106,12 +1106,16 @@ struct Clock {
     wake: OwnedHandle,
     pending: AtomicBool,
     acks: AtomicBool,
+    watched: AtomicBool,
+    dispatching: AtomicBool,
+    overran: AtomicBool,
     posted_at: AtomicU32,
     // medições (desempenho.rs): classe da janela, pedido desta corrida, último quadro tratado e último aviso (ms, QPC)
     nome: String,
     pedido: std::sync::atomic::AtomicU64,
     ultimo: std::sync::atomic::AtomicU64,
     aviso: std::sync::atomic::AtomicU64,
+    done_at: std::sync::atomic::AtomicU64,
     // um WM_TIMER venceu enquanto a fila tinha quadros: o relógio pula uma atualização da tela para ele sair
     yield_: AtomicBool,
     yielded_at: AtomicU32,
@@ -1144,15 +1148,34 @@ unsafe extern "system" fn clock_window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
             let _ = SetEvent(HANDLE(c.wake.as_raw_handle()));
             false
         });
+        return DefSubclassProc(hwnd, msg, w, l);
     }
-    DefSubclassProc(hwnd, msg, w, l)
+    let clock = if msg >= WM_USER { find_clock(hwnd, msg) } else { None };
+    if let Some(c) = &clock {
+        c.dispatching.store(true, Ordering::Release);
+    }
+    let res = DefSubclassProc(hwnd, msg, w, l);
+    if let Some(c) = clock {
+        c.dispatching.store(false, Ordering::Release);
+        c.acks.store(true, Ordering::Relaxed);
+        ms_set(&c.done_at, crate::anim::now());
+        c.pending.store(false, Ordering::Release);
+        timer_vez(&c);
+    }
+    res
 }
 /// no começo do tratamento do quadro: o próximo só vem depois deste (sem fila)
 pub fn frame_ack(hwnd: HWND, msg: u32) {
     if let Some(c) = find_clock(hwnd, msg) {
         c.acks.store(true, Ordering::Relaxed);
-        c.pending.store(false, Ordering::Relaxed);
-        timer_vez(&c);
+        // When `clock_window` is dispatching this frame on the UI thread, keep `pending`
+        // set until `DefSubclassProc` returns so slow frames cannot flood the message queue
+        // and starve Windows.UI.Composition (DispatcherQueue), WM_TIMER, or WinEvents.
+        if !c.dispatching.load(Ordering::Acquire) {
+            ms_set(&c.done_at, crate::anim::now());
+            c.pending.store(false, Ordering::Release);
+            timer_vez(&c);
+        }
         if crate::desempenho::ligado() {
             let agora = crate::anim::now();
             let (ult, ped) = (ms_get(&c.ultimo), ms_get(&c.pedido));
@@ -1181,8 +1204,10 @@ unsafe extern "system" fn quadro_saiu(code: i32, w: WPARAM, l: LPARAM) -> LRESUL
         let m = &*(l.0 as *const MSG);
         if m.message >= WM_USER {
             if let Some(c) = find_clock(m.hwnd, m.message) {
-                c.pending.store(false, Ordering::Relaxed);
-                timer_vez(&c);
+                if !c.watched.load(Ordering::Relaxed) {
+                    c.pending.store(false, Ordering::Release);
+                    timer_vez(&c);
+                }
             }
         }
     }
@@ -1256,24 +1281,29 @@ pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
             wake: OwnedHandle::from_raw_handle(wake.0),
             pending: AtomicBool::new(false),
             acks: AtomicBool::new(false),
+            watched: AtomicBool::new(false),
+            dispatching: AtomicBool::new(false),
+            overran: AtomicBool::new(false),
             posted_at: AtomicU32::new(0),
             nome: crate::desempenho::nome_janela(hwnd),
             pedido: std::sync::atomic::AtomicU64::new(crate::anim::now().to_bits()),
             ultimo: std::sync::atomic::AtomicU64::new(0),
             aviso: std::sync::atomic::AtomicU64::new(0),
+            done_at: std::sync::atomic::AtomicU64::new(0),
             yield_: AtomicBool::new(false),
             yielded_at: AtomicU32::new(0),
         });
         thread_local!(static GANCHO: std::cell::Cell<isize> = const { std::cell::Cell::new(0) });
         let me = GetCurrentThreadId();
         let watched = owner == me && SetWindowSubclass(hwnd, Some(clock_window), 1, 0).as_bool();
+        c.watched.store(watched, Ordering::Relaxed);
         if owner == me {
             if GANCHO.with(|g| g.get()) == 0 {
                 if let Ok(h) = SetWindowsHookExW(WH_GETMESSAGE, Some(quadro_saiu), None, me) {
                     GANCHO.with(|g| g.set(h.0 as isize));
                 }
             }
-            c.acks.store(GANCHO.with(|g| g.get()) != 0, Ordering::Relaxed);
+            c.acks.store(watched || GANCHO.with(|g| g.get()) != 0, Ordering::Relaxed);
         }
         {
             let mut list = clocks();
@@ -1352,12 +1382,23 @@ pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
                 if crate::leve::economia() && GetTickCount().wrapping_sub(since) > 2000 && GetTickCount().wrapping_sub(c.posted_at.load(Ordering::Relaxed)) < 30 {
                     continue;
                 }
-                if c.acks.load(Ordering::Relaxed) && c.pending.load(Ordering::Relaxed) && GetTickCount().wrapping_sub(c.posted_at.load(Ordering::Relaxed)) < 250 {
+                if c.acks.load(Ordering::Relaxed) && c.pending.load(Ordering::Acquire) && GetTickCount().wrapping_sub(c.posted_at.load(Ordering::Relaxed)) < 250 {
+                    c.overran.store(true, Ordering::Relaxed);
                     crate::desempenho::perdido(&c.nome);
                     continue; // o anterior ainda não foi tratado
                 }
+                if c.overran.load(Ordering::Relaxed) {
+                    let done = ms_get(&c.done_at);
+                    if done > 0.0 && (crate::anim::now() - done) < 2.0 {
+                        // A slow frame just finished right before this vsync: yield one vsync so
+                        // CoreMessaging (Windows.UI.Composition), WM_TIMER, and WinEvents can drain.
+                        c.overran.store(false, Ordering::Relaxed);
+                        continue;
+                    }
+                    c.overran.store(false, Ordering::Relaxed);
+                }
                 ms_set(&c.aviso, crate::anim::now());
-                c.pending.store(true, Ordering::Relaxed);
+                c.pending.store(true, Ordering::Release);
                 c.posted_at.store(GetTickCount(), Ordering::Relaxed);
                 let _ = PostMessageW(h, c.msg, WPARAM(0), LPARAM(0));
                 frames += 1;
@@ -1453,6 +1494,54 @@ mod frame_clock_tests {
         close.send(()).unwrap();
         owner.join().unwrap();
         wait_until(|| paused.upgrade().is_none());
+    }
+
+    #[test]
+    fn slow_dispatch_keeps_pending_until_handler_returns() {
+        let h = window();
+        let msg = WM_APP + 44;
+        let saw_pending_during_dispatch = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_pending_during_dispatch);
+
+        unsafe extern "system" fn probe(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM, id: usize, data: usize) -> LRESULT {
+            if m == WM_APP + 44 {
+                // Even if a caller calls frame_ack at the start of its handler, `pending`
+                // must remain true until the handler returns so slow frames cannot flood
+                // the message queue.
+                frame_ack(hwnd, m);
+                if let Some(c) = find_clock(hwnd, m) {
+                    let out = &*(data as *const AtomicBool);
+                    out.store(c.pending.load(Ordering::Acquire), Ordering::Release);
+                }
+                return LRESULT(0);
+            }
+            if m == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(probe), id);
+            }
+            DefSubclassProc(hwnd, m, w, l)
+        }
+
+        // Install `probe` BEFORE `frame_clock` so `clock_window` wraps `probe` on dispatch.
+        unsafe {
+            assert!(SetWindowSubclass(h, Some(probe), 99, Arc::as_ptr(&flag) as usize).as_bool());
+        }
+        frame_clock(h, msg, true);
+        let clock = find_clock(h, msg).unwrap();
+
+        let mut m = MSG::default();
+        wait_until(|| unsafe { PeekMessageW(&mut m, h, msg, msg, PM_REMOVE).as_bool() });
+        // Dequeuing via PeekMessageW (WH_GETMESSAGE) must not clear `pending` before dispatch.
+        assert!(clock.pending.load(Ordering::Acquire));
+
+        unsafe {
+            DispatchMessageW(&m);
+        }
+        assert!(saw_pending_during_dispatch.load(Ordering::Acquire));
+        assert!(!clock.pending.load(Ordering::Acquire));
+
+        frame_clock(h, msg, false);
+        unsafe { DestroyWindow(h).unwrap() };
+        wait_until(|| find_clock(h, msg).is_none());
     }
 }
 // ---------------------------------------------------------------------------
