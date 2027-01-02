@@ -112,6 +112,9 @@ pub fn economizar() {
     let atual = a().atual;
     let parceira = a().dividida.map(|d| d.0);
     for (i, tb) in a().abas.iter_mut().enumerate() {
+        if i != atual && Some(tb.id) != parceira && agora.wrapping_sub(tb.visto) >= 60_000 {
+            memoria_baixa(tb, true);
+        }
         if i == atual || Some(tb.id) == parceira || tb.som || tb.inicio || tb.suspensa || tb.carregando {
             continue;
         }
@@ -128,17 +131,23 @@ pub fn economizar() {
     }
     crate::invalidar();
 }
-/// a aba aparece (posicionar): pede memória normal e esquece a suspensão; as escondidas pedem pouca
+/// a aba aparece (posicionar): pede memória normal e esquece a suspensão. As escondidas pedem pouca (economizar) só depois
+/// de um minuto: pedir na hora fazia o motor soltar o que já estava desenhado e a aba voltava em branco
 pub fn nivel_de_memoria(tb: &mut crate::Aba, visivel: bool) {
     if visivel {
         tb.visto = crate::tick();
         tb.suspensa = false;
+        memoria_baixa(tb, false);
     }
-    let Some(wv) = tb.wv.clone() else { return };
-    if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
-        unsafe {
-            let _ = w19.SetMemoryUsageTargetLevel(if visivel || a().ajustes.suspender_min <= 0 { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW });
-        }
+}
+fn memoria_baixa(tb: &mut crate::Aba, baixa: bool) {
+    if tb.memoria_baixa == baixa {
+        return;
+    }
+    let Some(w19) = tb.wv.as_ref().and_then(|w| w.cast::<ICoreWebView2_19>().ok()) else { return };
+    tb.memoria_baixa = baixa;
+    unsafe {
+        let _ = w19.SetMemoryUsageTargetLevel(if baixa { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL });
     }
 }
 
