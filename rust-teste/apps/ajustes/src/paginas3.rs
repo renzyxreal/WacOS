@@ -2471,6 +2471,15 @@ pub fn teclado() -> Page {
     // PR #339: mapeamento do teclado ao estilo Mac
     p.groups.push(g(vec![
         flag1("Trocar Alt e Ctrl esquerdos", "trocar_alt_ctrl_esquerdos", "0"),
+        flag(
+            &tr_pick("Alt+C, Alt+X e Alt+V copiam, recortam e colam", "Alt+C, Alt+X and Alt+V copy, cut and paste"),
+            "alt_copia_cola",
+            "0",
+            &tr_pick(
+                "Como Command no Mac. Ctrl+C, Ctrl+X e Ctrl+V continuam valendo. Num terminal, Alt+C copia sem interromper o programa. Não vale em jogos.",
+                "Like Command on the Mac. Ctrl+C, Ctrl+X and Ctrl+V still work. In a terminal, Alt+C copies without interrupting the program. Off in games.",
+            ),
+        ),
         flag1("Atalhos de Espaço do Mac", "atalhos_espaco_mac", "0"),
         note("Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada."),
         flag1("Evitar conflitos com outros mapeadores", "parar_mapeamentos_externos", "0"),
