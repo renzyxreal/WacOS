@@ -498,76 +498,62 @@ fn botao(r: RectF, ac: Acao, g: &str, tam: &str, fundo: Cor, ligado: bool) {
         hit(r, ac);
     }
 }
+/// desenha um SF Symbol (SF Pro instalada ou vetor próprio do WacOS) centrado em `r`, dentro de `tam × tam`
+fn simbolo(nome: &str, r: RectF, tam: f32, c: Cor) -> bool {
+    let p = centro(&r);
+    let h = tam / 2.0;
+    unsafe {
+        br().SetColor(&c);
+        let b: ID2D1Brush = br().cast().unwrap();
+        comum::simbolo::draw(rt(), nome, rf(p.x - h, p.y - h, p.x + h, p.y + h), &b)
+    }
+}
 /// o ícone da barra lateral (retângulo com a coluna da esquerda)
 fn icone_lateral(r: RectF, c: Cor) {
-    let p = centro(&r);
-    let (w_, h) = (17.0, 13.0);
-    let q = rf(p.x - w_ / 2.0, p.y - h / 2.0, p.x + w_ / 2.0, p.y + h / 2.0);
-    stroke_rect(q, c, 3.0, 1.3);
-    linha(q.left + 6.0, q.top, q.left + 6.0, q.bottom, c, 1.3);
-    for k in 0..3 {
-        let y = q.top + 3.2 + k as f32 * 2.3;
-        linha(q.left + 2.0, y, q.left + 4.2, y, c, 1.0);
-    }
+    let _ = simbolo("sidebar.left", r, 17.0, c);
 }
 /// o ícone da Visão Geral das abas (dois quadrados sobrepostos)
 fn icone_abas(r: RectF, c: Cor) {
-    let p = centro(&r);
-    stroke_rect(rf(p.x - 5.5, p.y - 4.0, p.x + 6.0, p.y + 7.5), c, 2.5, 1.3);
-    linha(p.x - 8.0, p.y + 3.0, p.x - 8.0, p.y - 5.5, c, 1.3);
-    linha(p.x - 8.0, p.y - 6.5, p.x - 8.0, p.y - 6.5, c, 1.3);
-    linha(p.x - 7.0, p.y - 7.5, p.x + 2.5, p.y - 7.5, c, 1.3);
+    let _ = simbolo("square.on.square", r, 15.5, c);
 }
 /// o ícone do menu da página (três linhas, a de baixo mais curta)
 fn icone_menu_pagina(r: RectF, c: Cor) {
     let p = centro(&r);
-    linha(p.x - 7.0, p.y - 4.0, p.x + 7.0, p.y - 4.0, c, 1.3);
-    linha(p.x - 7.0, p.y, p.x + 7.0, p.y, c, 1.3);
-    linha(p.x - 7.0, p.y + 4.0, p.x + 2.0, p.y + 4.0, c, 1.3);
+    strokes(
+        &[
+            (pt(p.x - 6.0, p.y - 3.8), pt(p.x + 6.0, p.y - 3.8)),
+            (pt(p.x - 6.0, p.y), pt(p.x + 6.0, p.y)),
+            (pt(p.x - 6.0, p.y + 3.8), pt(p.x + 1.5, p.y + 3.8)),
+        ],
+        c,
+        1.3,
+    );
 }
 fn icone_compartilhar(r: RectF, c: Cor) {
-    let p = centro(&r);
-    let q = rf(p.x - 6.0, p.y - 2.0, p.x + 6.0, p.y + 8.0);
-    linha(q.left, q.top, q.left - 0.0, q.bottom, c, 1.3);
-    linha(q.left, q.bottom, q.right, q.bottom, c, 1.3);
-    linha(q.right, q.bottom, q.right, q.top, c, 1.3);
-    linha(q.left, q.top, q.left + 3.0, q.top, c, 1.3);
-    linha(q.right - 3.0, q.top, q.right, q.top, c, 1.3);
-    linha(p.x, p.y + 3.0, p.x, p.y - 9.0, c, 1.3);
-    linha(p.x - 3.5, p.y - 5.5, p.x, p.y - 9.0, c, 1.3);
-    linha(p.x + 3.5, p.y - 5.5, p.x, p.y - 9.0, c, 1.3);
+    let _ = simbolo("square.and.arrow.up", r, 16.5, c);
 }
 fn icone_mais(r: RectF, c: Cor) {
-    let p = centro(&r);
-    linha(p.x - 7.5, p.y, p.x + 7.5, p.y, c, 1.4);
-    linha(p.x, p.y - 7.5, p.x, p.y + 7.5, c, 1.4);
+    let _ = simbolo("plus", r, 14.0, c);
+}
+fn icone_ajustes(r: RectF, c: Cor) {
+    let _ = simbolo("gearshape", r, 15.5, c);
+}
+fn icone_downloads(r: RectF, c: Cor) {
+    let _ = simbolo("arrow.down.circle", r, 15.5, c);
 }
 fn chevron(r: RectF, c: Cor, dir: i32, k: f32) {
-    let p = centro(&r);
-    match dir {
-        0 => {
-            // esquerda
-            linha(p.x + 2.5 * k, p.y - 6.0 * k, p.x - 3.5 * k, p.y, c, 1.5);
-            linha(p.x - 3.5 * k, p.y, p.x + 2.5 * k, p.y + 6.0 * k, c, 1.5);
-        }
-        1 => {
-            linha(p.x - 2.5 * k, p.y - 6.0 * k, p.x + 3.5 * k, p.y, c, 1.5);
-            linha(p.x + 3.5 * k, p.y, p.x - 2.5 * k, p.y + 6.0 * k, c, 1.5);
-        }
-        _ => {
-            // para baixo
-            linha(p.x - 4.0 * k, p.y - 2.0 * k, p.x, p.y + 2.0 * k, c, 1.4);
-            linha(p.x, p.y + 2.0 * k, p.x + 4.0 * k, p.y - 2.0 * k, c, 1.4);
-        }
-    }
+    let (nome, tam) = match dir {
+        0 => ("chevron.left", 13.0 * k),
+        1 => ("chevron.right", 13.0 * k),
+        _ => ("chevron.down", 9.5 * k),
+    };
+    let _ = simbolo(nome, r, tam, c);
 }
 fn icone_recarregar(r: RectF, c: Cor) {
-    glifo("\u{E72C}", "i12", r, c);
+    let _ = simbolo("arrow.clockwise", r, 13.0, c);
 }
 fn icone_lupa(r: RectF, c: Cor) {
-    let p = centro(&r);
-    circle(pt(p.x - 1.5, p.y - 1.5), 5.0, c, false, 1.4);
-    linha(p.x + 2.2, p.y + 2.2, p.x + 6.0, p.y + 6.0, c, 1.5);
+    let _ = simbolo("magnifyingglass", r, 13.5, c);
 }
 
 fn semaforos(cy: f32, x0: f32) {
@@ -748,7 +734,8 @@ fn barra(l: &Layout) {
         let x0 = c3.left + 2.0 + passo * ke;
         if ke > 0.02 {
             let bg = rf(c3.left + 2.0, 8.0, x0, 44.0);
-            botao(bg, Acao::Ajustes, "\u{E713}", "i14", fundo, true);
+            botao(bg, Acao::Ajustes, "", "i14", fundo, true);
+            icone_ajustes(bg, tc);
         }
         let bs = [rf(x0, 8.0, x0 + passo, 44.0), rf(x0 + passo, 8.0, x0 + 2.0 * passo, 44.0), rf(x0 + 2.0 * passo, 8.0, c3.right - 2.0, 44.0)];
         let tem_pagina = !a().cur().inicio && a().vista == Vista::Pagina;
@@ -765,7 +752,8 @@ fn barra(l: &Layout) {
         dir_ini = if tem_dl {
             let d = rf(c3.left - 44.0, 8.0, c3.left - 8.0, 44.0);
             capsula(d, fundo);
-            botao(d, Acao::Downloads, "\u{E896}", "i14", fundo, true);
+            botao(d, Acao::Downloads, "", "i14", fundo, true);
+            icone_downloads(d, tc);
             progresso_dl(d, tc);
             d.left
         } else {
@@ -779,7 +767,8 @@ fn barra(l: &Layout) {
         let bs = if ke > 0.02 {
             let bg = rf(bs.left, 12.0, bs.right, 40.0);
             let bs2 = rf(bs.left - 36.0 * ke, 12.0, bs.right - 36.0 * ke, 40.0);
-            botao(rf(bg.left, bg.top, bg.right, bg.bottom), Acao::Ajustes, "\u{E713}", "i14", fundo, true);
+            botao(rf(bg.left, bg.top, bg.right, bg.bottom), Acao::Ajustes, "", "i14", fundo, true);
+            icone_ajustes(bg, tc);
             bs2
         } else {
             bs
@@ -797,7 +786,8 @@ fn barra(l: &Layout) {
         icone_abas(bt, tc);
         dir_ini = if tem_dl {
             let d = rf(bs.left - 36.0, 12.0, bs.left - 6.0, 40.0);
-            botao(d, Acao::Downloads, "\u{E896}", "i14", fundo, true);
+            botao(d, Acao::Downloads, "", "i14", fundo, true);
+            icone_downloads(d, tc);
             progresso_dl(d, tc);
             d.left
         } else {
