@@ -67,6 +67,8 @@ fn lado_recente(at: u32, agora: u32) -> bool {
     at != 0 && agora.wrapping_sub(at) < 400
 }
 static FECHANDO: AtomicBool = AtomicBool::new(false);
+/// gestos_previa_windows=1: a prévia de apps do Windows aparece na troca com três dedos (desligado por padrão)
+static CFG_PREVIA: AtomicBool = AtomicBool::new(false);
 
 const SELETOR: PCWSTR = w!("XamlExplorerHostIslandWindow");
 /// posta na tela do Alt+Tab enquanto ela está transparente por nossa conta
@@ -939,6 +941,12 @@ pub fn sync() {
     let quer_pinca = shell::setting("gestos_pinca", "0") == "1" && !shell::so_dock();
     let (need_3_ptp_suppress, need_4_ptp_suppress, want_input) =
         sync_config(quer_3_horiz, quer_scrub, quer_slide && ws_anims, reduce_motion, target);
+    // com a prévia do Windows, o gesto dele fica ligado: é ele que a abre
+    let previa = shell::setting("gestos_previa_windows", "0") == "1";
+    CFG_PREVIA.store(previa, Ordering::Release);
+    if previa {
+        LADO_AT.store(0, Ordering::Relaxed);
+    }
     let expose_cycle = need_3_ptp_suppress && shell::setting("gestos_expose_apps", "0") == "1";
     CFG_PINCH.store(quer_pinca, Ordering::Release);
     CFG_3_HORIZ.store(quer_3_horiz, Ordering::Release);
@@ -950,7 +958,7 @@ pub fn sync() {
     CFG_SPACE_ANIMS.store(ws_anims, Ordering::Release);
     // A pinça sozinha não desliga os deslizes nativos do Windows.
     let quer = (want_input || quer_pinca) && tem_touchpad();
-    update_native_gestures(Some((quer && need_3_ptp_suppress, quer && need_4_ptp_suppress)), None);
+    update_native_gestures(Some((quer && need_3_ptp_suppress && !previa, quer && need_4_ptp_suppress)), None);
     ensure_input_thread(quer);
     let was = LAST_ON.swap(quer, Ordering::AcqRel);
     if quer != was {
@@ -1201,7 +1209,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     let now_ms = anim::now();
     let (sx, sy) = st.contatos.values().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
     let c = if n > 0 { (sx / n as f32, sy / n as f32) } else { (0.0, 0.0) };
-    if quer_3_horiz && n == 3 && (st.horiz_3.scrubbing || st.horiz_3.is_horiz_leaning(c.0, c.1) || st.swipe.horiz_fired || st.swipe.horiz_dominant(c)) {
+    if quer_3_horiz && n == 3 && !CFG_PREVIA.load(Ordering::Acquire) && (st.horiz_3.scrubbing || st.horiz_3.is_horiz_leaning(c.0, c.1) || st.swipe.horiz_fired || st.swipe.horiz_dominant(c)) {
         LADO_AT.store(agora.max(1), Ordering::Relaxed);
         fecha_seletor_do_windows();
     }

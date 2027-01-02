@@ -2762,9 +2762,21 @@ pub fn trackpad() -> Page {
     // opt-in: deslize 1:1 entre Espaços (4 dedos) e apps (3 dedos) em shell/src/espaco_slide.rs; desligado por padrão
     let mut slide = flag1("Deslizar entre Espaços e apps com o gesto", "espaco_slide", "0");
     slide.detail = "O gesto de quatro dedos para os lados desliza entre os Espaços acompanhando os dedos, e o de três dedos (com \"Três dedos como no Mac\") desliza entre os apps. Desligado, a troca é instantânea como antes.".into();
+    // desligada, a prévia fica escondida durante a troca; ligada, o gesto do Windows volta a valer (shell/src/gestos.rs)
+    let mut previa = toggle(
+        &tr_pick("Mostrar a prévia de apps do Windows ao deslizar", "Show the Windows app preview while swiping"),
+        || setting("gestos_previa_windows", "0") == "1",
+        |on| set_setting("gestos_previa_windows", if on { "1" } else { "0" }),
+        &tr_pick(
+            "Ao trocar de app com três dedos, mostra também a tela de janelas do Windows. O gesto de três dedos do Windows fica ligado junto com o do WacOS; pode ser preciso sair da sessão e entrar de novo.",
+            "When you switch apps with three fingers, also show the Windows window preview. Keeps the Windows three-finger gesture on alongside the WacOS one; you may need to sign out and back in.",
+        ),
+    );
+    previa.enabled = setting("gesto_tres_dedos", "0") == "1";
     p.groups.push(g(vec![
         tres,
         slide,
+        previa,
         flag(
             "Pinça com quatro dedos (experimental)", "gestos_pinca", "0",
             "Junte o polegar e mais três dedos para abrir o Launchpad. Afaste-os para mostrar a mesa. Faça o gesto inverso para voltar.",
