@@ -2999,7 +2999,12 @@ fn logo_menu() -> Vec<Item> {
 }
 fn app_menu(a: Option<&App>) -> Vec<Item> {
     let n = a.map(|a| a.name.clone()).unwrap_or_else(|| s().app_name.clone());
-    vec![it(&format!("{}{n}", tr("Sobre ")), 200), sep(), kc(1051), sep(), it(&format!("{}{n}", tr("Ocultar ")), 201), it(&tr("Ocultar Outros"), 202), it(&tr("Mostrar Tudo"), 203), sep(), it(&format!("{}{n}", tr("Encerrar ")), 204)]
+    let mut v = vec![it(&format!("{}{n}", tr("Sobre ")), 200), sep(), kc(1051), sep(), it(&format!("{}{n}", tr("Ocultar ")), 201), it(&tr("Ocultar Outros"), 202), it(&tr("Mostrar Tudo"), 203), sep(), it(&format!("{}{n}", tr("Encerrar ")), 204)];
+    // o menu Safari tem também as Extensões e o Limpar Histórico dele
+    if a.is_some_and(|a| a.exe.to_lowercase().ends_with(&comum::nomes::EXE_SAFARI.to_lowercase()) && !a.wins.is_empty()) {
+        v.splice(2..3, [it(&format!("{}…", tr("Extensões")), 210), kc(1051), sep(), it(&format!("{}…", tr("Limpar Histórico")), 211)]);
+    }
+    v
 }
 pub(crate) fn shutdown(how: EXIT_WINDOWS_FLAGS) {
     unsafe {
@@ -3143,6 +3148,10 @@ fn run(id: i32, app: Option<&mut App>) {
                     }
                 }
                 return;
+            }
+            // os comandos do próprio Safari (EXTENSOES e LIMPAR_HIST em apps/safari/src/main.rs)
+            210 | 211 => {
+                let _ = PostMessageW(fg, WM_COMMAND, WPARAM(if id == 210 { 823 } else { 405 }), LPARAM(0));
             }
             203 => {
                 for a in apps::list().iter() {

@@ -299,6 +299,10 @@ pub fn trancar() {
     MOSTRANDO.get().clear();
 }
 fn abrir_por_5_min() {
+    // a janela privada trancada usa a mesma pergunta
+    if a().trancada {
+        return crate::destrancar();
+    }
     *ABERTA_ATE.get() = crate::tick().wrapping_add(5 * 60 * 1000).max(1);
 }
 pub fn mostrando(id: &str) -> bool {
@@ -313,6 +317,7 @@ fn hello_disponivel() -> bool {
 /// volta por Ev::Desbloqueio. Sem o Hello, a senha da conta do Windows num campo mascarado
 pub fn desbloquear(r: RectF) {
     let h = a().hwnd.0 as isize;
+    let motivo = if a().trancada { t("Safari wants to unlock this window.") } else { t("Safari wants to show your saved passwords.") };
     std::thread::spawn(move || {
         let resposta = (|| -> Result<Option<bool>> {
             unsafe {
@@ -322,7 +327,7 @@ pub fn desbloquear(r: RectF) {
                 return Ok(None);
             }
             let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
-            let op: IAsyncOperation<UserConsentVerificationResult> = unsafe { interop.RequestVerificationForWindowAsync(HWND(h as *mut _), &HSTRING::from(t("Safari wants to show your saved passwords.")))? };
+            let op: IAsyncOperation<UserConsentVerificationResult> = unsafe { interop.RequestVerificationForWindowAsync(HWND(h as *mut _), &HSTRING::from(motivo))? };
             Ok(Some(op.get()? == UserConsentVerificationResult::Verified))
         })()
         .unwrap_or(Some(false));

@@ -72,6 +72,10 @@ pub enum Ev {
     SalvarSenha(String, String, String),
     /// ⇧ + clique num link: vai para a Lista de Leitura
     LerDepois(String),
+    /// um site sem HTTPS: a navegação parou e a página de aviso entra no lugar
+    AvisoHttp(u32, String),
+    /// as sugestões do buscador para o que foi digitado
+    SugestoesMotor(String, Vec<String>),
     /// a página da aba tem (ou não) um artigo para o Leitor
     Artigo(u32, bool),
     /// a resposta do Windows Hello (None: sem Hello) e onde fica o botão (para o campo da senha da conta)
@@ -324,14 +328,25 @@ fn motivo_do_erro(st: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32, host: &str) -> S
 fn pagina_de_erro(id: u32, w: &ICoreWebView2, url: &str, st: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32) {
     use crate::texto::t;
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?', '#']).next().unwrap_or("").to_string();
+    pagina_do_safari(id, w, url, &t("Failed to open page"), &t("Safari Can't Open the Page"), &motivo_do_erro(st, http, &host), &[("tentar", t("Try Again"))]);
+}
+/// Ajustes > Segurança: o site não tem HTTPS e a pessoa decide se abre
+pub fn pagina_http(id: u32, url: &str) {
+    use crate::texto::t;
+    let Some(w) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    let motivo = t("This website doesn't support a secure connection. Others may be able to see or change what you send and receive.");
+    pagina_do_safari(id, &w, url, &dados::dominio(url), &t("This Connection Is Not Secure"), &motivo, &[("voltar", t("Go Back")), ("http", t("Visit Website"))]);
+}
+/// uma página do próprio Safari no lugar da que não abriu
+fn pagina_do_safari(id: u32, w: &ICoreWebView2, url: &str, aba: &str, titulo: &str, motivo: &str, botoes: &[(&str, String)]) {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let html = format!(
         r#"<!doctype html><meta charset=utf-8><title>{aba}</title><style>html,body{{height:100%;margin:0}}body{{font:13px system-ui,-apple-system,'Segoe UI';display:grid;place-items:center;background:#ececec;color:#6e6e73}}main{{max-width:440px;padding:24px;text-align:center}}svg{{width:64px;height:64px;opacity:.55}}h1{{font-size:22px;font-weight:600;color:#3a3a3c;margin:14px 0 10px}}p{{line-height:1.45;margin:0 0 18px}}button{{font:inherit;border:0;border-radius:7px;padding:5px 16px;background:#fff;color:#1d1d1f;box-shadow:0 .5px 2px rgba(0,0,0,.25);cursor:default}}@media(prefers-color-scheme:dark){{body{{background:#1e1e1e;color:#98989d}}h1{{color:#e5e5ea}}button{{background:#3a3a3c;color:#e5e5ea}}}}</style>
-<main><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3"><circle cx="32" cy="32" r="27"/><path d="M32 5v6M32 53v6M5 32h6M53 32h6"/><path d="M24 40l5-11 11-5-5 11z" fill="currentColor" stroke="none"/></svg><h1>{titulo}</h1><p>{motivo}</p><button onclick='chrome.webview.postMessage(JSON.stringify({{sf:"tentar"}}))'>{tentar}</button></main>"#,
-        aba = esc(&t("Failed to open page")),
-        titulo = esc(&t("Safari Can't Open the Page")),
-        motivo = esc(&motivo_do_erro(st, http, &host)),
-        tentar = esc(&t("Try Again")),
+<main><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3"><circle cx="32" cy="32" r="27"/><path d="M32 5v6M32 53v6M5 32h6M53 32h6"/><path d="M24 40l5-11 11-5-5 11z" fill="currentColor" stroke="none"/></svg><h1>{titulo}</h1><p>{motivo}</p>{botoes}</main>"#,
+        aba = esc(aba),
+        titulo = esc(titulo),
+        motivo = esc(motivo),
+        botoes = botoes.iter().map(|(sf, rot)| format!(r#"<button onclick='chrome.webview.postMessage(JSON.stringify({{sf:"{sf}"}}))'>{}</button>"#, esc(rot))).collect::<Vec<_>>().join(" "),
     );
     paginas_com_erro().insert(id, url.to_string());
     let x = wz(&html);
@@ -692,6 +707,9 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
         if a().ajustes.puxar_recarregar {
             puxar(id, &wv, true);
         }
+        if !a().ajustes.folha_estilo.is_empty() {
+            crate::paginas::estilo(id, &wv, true);
+        }
         // Senhas: o formulário enviado avisa o Safari (o cofre pergunta se guarda)
         if !a().privado {
             let js = wz(crate::senhas::CAPTURA_JS);
@@ -713,6 +731,18 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                         Some("recarregar") if a().ajustes.puxar_recarregar => {
                             if let Some(w) = a().aba(id).and_then(|t| t.wv.clone()) {
                                 recarregar(id, &w);
+                            }
+                        }
+                        Some("ocultar") => crate::paginas::ocultar(&origem, j.get("s").and_then(|v| v.as_str()).unwrap_or("")),
+                        // os botões do aviso de site sem HTTPS
+                        Some(b @ ("http" | "voltar")) if origem.starts_with("data:") || origem.starts_with("about:") || origem.is_empty() => {
+                            if let (Some(u), Some(w)) = (paginas_com_erro().remove(&id), a().aba(id).and_then(|t| t.wv.clone())) {
+                                if b == "http" {
+                                    crate::paginas::liberar_http(&u);
+                                    navegar_wv(&w, &u);
+                                } else {
+                                    let _ = w.GoBack();
+                                }
                             }
                         }
                         // "Tentar de Novo" da página de erro do Safari (só da própria página dele)
@@ -768,6 +798,11 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                         return Ok(());
                     }
                     paginas_com_erro().remove(&id);
+                    if crate::paginas::avisar_http(&u) {
+                        let _ = args.SetCancel(true);
+                        postar(Ev::AvisoHttp(id, u));
+                        return Ok(());
+                    }
                     crate::log(&format!("aba {id}: navegando para {}", dados::para_log(&u, a().privado)));
                     postar(Ev::Navegando(id, u));
                 }
@@ -1064,7 +1099,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                             }
                         }
                         if let Ok(op) = args.DownloadOperation() {
-                            a().downloads.push(crate::Download { op: Some(op), caminho, recebido: 0, total: 0, estado: 0, pausado: false });
+                            a().downloads.push(crate::Download { op: Some(op), caminho, recebido: 0, total: 0, estado: 0, pausado: false, quando: dados::agora() });
                             postar(Ev::Download);
                         }
                     }
@@ -1173,6 +1208,9 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
     });
     if let (Some(u), false) = (pend, ligada) {
         navegar_wv(&wv, &u);
+    }
+    for f in std::mem::take(ESPERANDO_MOTOR.get()) {
+        f(&wv);
     }
     // o perfil do motor existe: as extensões (as da fila e a lista)
     crate::extensoes::carregar();
@@ -1590,6 +1628,15 @@ pub fn cdp(wv: &ICoreWebView2, metodo: &str, json: &str) {
     }
 }
 
+/// algo que precisa do motor: qualquer aba serve; sem nenhuma, ele espera a desta janela nascer
+static ESPERANDO_MOTOR: Global<Vec<Box<dyn FnOnce(&ICoreWebView2)>>> = Global::new(Vec::new());
+pub fn com_motor(f: impl FnOnce(&ICoreWebView2) + 'static) {
+    if let Some(wv) = a().abas.iter().find_map(|t| t.wv.clone()) {
+        return f(&wv);
+    }
+    ESPERANDO_MOTOR.get().push(Box::new(f));
+    criar(a().cur().id);
+}
 /// um método do DevTools com a resposta (JSON)
 pub fn cdp_resposta(wv: &ICoreWebView2, metodo: &str, json: &str, f: impl FnOnce(String) + 'static) {
     let m = wz(metodo);

@@ -41,7 +41,7 @@ pub fn limpar_restos_antigos() {
 /// o perfil em uso: favoritos, histórico, Lista de Leitura, abas fixadas, sessão, privacidade e o vínculo com o
 /// Chrome são de cada perfil (o "Personal" fica na raiz, como antes; os outros em perfis\<nome>)
 static PERFIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-const DO_PERFIL: &[&str] = &["ext_verificado.txt", "pastas.txt", "janelas_fechadas.txt", "grupos.txt", "abas_sem_grupo.txt", "permissoes.txt", "zoom_sites.txt", "leitor_sites.txt", "favoritos.txt", "leitura.txt", "historico.txt", "fixadas.txt", "sessao.txt", "privacidade.txt", "chrome.txt", "extensoes.txt", "extensoes_pendentes.txt", "extensoes_ocultas.txt", "senhas_nunca.txt", "senhas_apagadas.txt", "limpar_pendente.txt", "destaques.txt"];
+const DO_PERFIL: &[&str] = &["ocultos.txt", "ext_verificado.txt", "pastas.txt", "janelas_fechadas.txt", "downloads.txt", "grupos.txt", "abas_sem_grupo.txt", "permissoes.txt", "zoom_sites.txt", "leitor_sites.txt", "favoritos.txt", "leitura.txt", "historico.txt", "fixadas.txt", "sessao.txt", "privacidade.txt", "chrome.txt", "extensoes.txt", "extensoes_pendentes.txt", "extensoes_ocultas.txt", "senhas_nunca.txt", "senhas_apagadas.txt", "limpar_pendente.txt", "destaques.txt"];
 
 pub fn usar_perfil(p: &str) {
     *PERFIL.lock().unwrap() = p.to_string();
@@ -630,6 +630,38 @@ pub struct Ajustes {
     pub barra_tela_cheia: bool,
     /// o buscador das janelas privadas (vazio: o mesmo)
     pub motor_privado: String,
+    /// com o que as janelas novas abrem (vazio: o mesmo das abas novas, abrir_aba)
+    pub abrir_janelas: String,
+    /// as sugestões do buscador enquanto digita (o que se digita vai para ele)
+    pub sugestoes_motor: bool,
+    /// os Favoritos embaixo do campo de endereço vazio
+    pub favoritos_no_campo: bool,
+    /// quando tirar da lista de Downloads: sair | dia | concluir | nunca
+    pub remover_downloads: String,
+    /// trancar as janelas privadas com o Windows Hello quando a tela bloqueia
+    pub trancar_privado: bool,
+    /// avisar antes de abrir um site sem HTTPS
+    pub aviso_http: bool,
+    /// o arquivo .css da pessoa, aplicado em todas as páginas ("" = nenhum)
+    pub folha_estilo: String,
+    /// os botões da direita da barra de ferramentas, na ordem (barra.rs)
+    pub barra_itens: String,
+    /// a ordem das seções da Página Inicial
+    pub inicial_ordem: String,
+}
+/// as seções da Página Inicial na ordem de fábrica
+pub const SECOES_INICIAIS: [&str; 5] = ["favoritos", "frequentes", "privacidade", "leitura", "fechadas"];
+/// a ordem guardada, com as que faltarem no fim
+pub fn ordem_inicial(texto: &str) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for c in texto.split(',').chain(SECOES_INICIAIS) {
+        if let Some(s) = SECOES_INICIAIS.iter().find(|s| **s == c.trim()) {
+            if !v.contains(s) {
+                v.push(s);
+            }
+        }
+    }
+    v
 }
 impl Default for Ajustes {
     fn default() -> Self {
@@ -692,6 +724,15 @@ impl Default for Ajustes {
             barra_status: true,
             barra_tela_cheia: false,
             motor_privado: String::new(),
+            abrir_janelas: String::new(),
+            sugestoes_motor: false,
+            favoritos_no_campo: false,
+            remover_downloads: "sair".into(),
+            trancar_privado: false,
+            aviso_http: false,
+            folha_estilo: String::new(),
+            barra_itens: crate::barra::PADRAO.into(),
+            inicial_ordem: String::new(),
         }
     }
 }
@@ -759,12 +800,29 @@ pub fn ajustes() -> Ajustes {
             "barra_status" => a.barra_status = b,
             "barra_tela_cheia" => a.barra_tela_cheia = b,
             "motor_privado" => a.motor_privado = v.trim().into(),
+            "abrir_janelas" => a.abrir_janelas = v.trim().into(),
+            "sugestoes_motor" => a.sugestoes_motor = b,
+            "favoritos_no_campo" => a.favoritos_no_campo = b,
+            "remover_downloads" => a.remover_downloads = v.trim().into(),
+            "trancar_privado" => a.trancar_privado = b,
+            "aviso_http" => a.aviso_http = b,
+            "folha_estilo" => a.folha_estilo = v.trim().into(),
+            "barra_itens" => a.barra_itens = v.trim().into(),
+            "inicial_ordem" => a.inicial_ordem = v.trim().into(),
             _ => {}
         }
     }
     a
 }
 pub fn salvar_ajustes(a: &Ajustes) {
+    let antes = ler("ajustes.txt");
+    gravar_ajustes(a);
+    // as outras janelas (cada uma é um processo) seguem na hora; sem isto, a próxima a gravar desfazia a mudança
+    if !cfg!(test) && antes != ler("ajustes.txt") {
+        crate::avisar_ajustes();
+    }
+}
+fn gravar_ajustes(a: &Ajustes) {
     let b = |x: bool| if x { "1" } else { "0" };
     gravar(
         "ajustes.txt",
@@ -827,6 +885,15 @@ pub fn salvar_ajustes(a: &Ajustes) {
             format!("barra_status={}", b(a.barra_status)),
             format!("barra_tela_cheia={}", b(a.barra_tela_cheia)),
             format!("motor_privado={}", a.motor_privado),
+            format!("abrir_janelas={}", a.abrir_janelas),
+            format!("sugestoes_motor={}", b(a.sugestoes_motor)),
+            format!("favoritos_no_campo={}", b(a.favoritos_no_campo)),
+            format!("remover_downloads={}", a.remover_downloads),
+            format!("trancar_privado={}", b(a.trancar_privado)),
+            format!("aviso_http={}", b(a.aviso_http)),
+            format!("folha_estilo={}", a.folha_estilo),
+            format!("barra_itens={}", a.barra_itens),
+            format!("inicial_ordem={}", a.inicial_ordem),
         ],
     );
 }
@@ -926,6 +993,59 @@ pub fn perfis() -> Vec<String> {
 pub fn salvar_perfis(v: &[String]) {
     gravar("perfis.txt", v);
 }
+/// como o perfil aparece: o nome (o de perfis.txt é o da pasta e do motor e nunca muda), a cor e o símbolo
+#[derive(Clone, Default)]
+pub struct InfoPerfil {
+    pub nome: String,
+    pub cor: usize,
+    pub simbolo: usize,
+}
+pub fn info_perfil(id: &str) -> InfoPerfil {
+    for l in ler("perfis_info.txt") {
+        let c: Vec<&str> = l.split('\t').collect();
+        if let [i, nome, cor, simbolo] = c[..] {
+            if i == id {
+                return InfoPerfil { nome: nome.into(), cor: cor.parse().unwrap_or(0), simbolo: simbolo.parse().unwrap_or(0) };
+            }
+        }
+    }
+    InfoPerfil { nome: id.into(), ..Default::default() }
+}
+pub fn nome_perfil(id: &str) -> String {
+    info_perfil(id).nome
+}
+pub fn salvar_info_perfil(id: &str, i: &InfoPerfil) {
+    let mut v = ler("perfis_info.txt");
+    v.retain(|l| l.split('\t').next() != Some(id));
+    v.push(format!("{id}\t{}\t{}\t{}", i.nome.replace(['\t', '\n', '\r'], " ").trim(), i.cor, i.simbolo));
+    gravar("perfis_info.txt", &v);
+}
+/// um nome que já foi de outro perfil não volta a ser usado: o motor pode ainda guardar os dados do apagado
+pub fn perfil_usado(id: &str) -> bool {
+    perfis().iter().chain(&ler("perfis_apagados.txt")).any(|p| p == id) || perfis().iter().any(|p| nome_perfil(p) == id)
+}
+/// tira o perfil da lista e apaga a pasta dele (favoritos, histórico, abas)
+pub fn apagar_perfil(id: &str) {
+    if id.is_empty() || id == "Personal" {
+        return;
+    }
+    let mut v = perfis();
+    v.retain(|p| p != id);
+    salvar_perfis(&v);
+    let mut ap = ler("perfis_apagados.txt");
+    ap.push(id.into());
+    gravar("perfis_apagados.txt", &ap);
+    let mut inf = ler("perfis_info.txt");
+    inf.retain(|l| l.split('\t').next() != Some(id));
+    gravar("perfis_info.txt", &inf);
+    // dois nomes podem cair na mesma pasta ("A/B" e "AB"): ela fica enquanto o outro existir
+    if !v.iter().any(|p| nome_seguro(p).eq_ignore_ascii_case(&nome_seguro(id))) {
+        let p = com_perfil(id, pasta_do_perfil);
+        if p != pasta() {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
 
 // ---------------------------------------------------------------- relatório de privacidade
 /// rastreadores conhecidos (o Safari usa a lista do DuckDuckGo; esta é uma lista curta dos mais comuns)
@@ -1009,6 +1129,11 @@ mod testes {
         assert!((agora() - q).abs() < 5);
     }
     #[test]
+    fn ordem_da_pagina_inicial_sempre_tem_todas() {
+        assert_eq!(ordem_inicial(""), SECOES_INICIAIS);
+        assert_eq!(ordem_inicial("leitura,favoritos,xyz,leitura"), ["leitura", "favoritos", "frequentes", "privacidade", "fechadas"]);
+    }
+    #[test]
     fn uma_linha_em_branco_separa_as_janelas() {
         let l = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
         let j = janelas_da_sessao(&l("https://a.com/\t5\nhttps://b.com/\t6\n\nhttps://c.com/\t7\n\n"));
@@ -1059,6 +1184,14 @@ fn pasta_sessao() -> PathBuf {
 /// as janelas da última sessão, cada uma com as abas: (endereço, quando a aba foi vista pela última vez)
 pub fn sessao() -> Vec<Vec<(String, i64)>> {
     janelas_da_sessao(&ler("sessao.txt"))
+}
+/// os endereços abertos agora em todas as janelas do perfil (a janela dos Ajustes não tem abas)
+pub fn abertas_agora() -> Vec<String> {
+    let Ok(d) = std::fs::read_dir(pasta_sessao()) else { return Vec::new() };
+    d.flatten()
+        .filter(|f| f.path().extension().is_some_and(|x| x == "txt"))
+        .flat_map(|f| std::fs::read_to_string(f.path()).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(|l| aba_da_sessao(l).0).collect::<Vec<_>>())
+        .collect()
 }
 /// uma linha em branco separa as janelas (o arquivo de antes, sem elas, é uma janela só)
 fn janelas_da_sessao(linhas: &[String]) -> Vec<Vec<(String, i64)>> {
@@ -1127,6 +1260,19 @@ pub fn ler_pedido_de_janela(p: &str) -> Vec<(String, i64)> {
     s.lines().filter(|l| !l.trim().is_empty()).map(aba_da_sessao).collect()
 }
 
+/// a lista de Downloads guardada: (caminho, estado, tamanho, quando)
+pub fn downloads() -> Vec<(String, i32, i64, i64)> {
+    ler("downloads.txt")
+        .iter()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.parse().ok()?))
+        })
+        .collect()
+}
+pub fn salvar_downloads(v: &[(String, i32, i64, i64)]) {
+    gravar("downloads.txt", &v.iter().map(|d| format!("{}\t{}\t{}\t{}", limpa(&d.0), d.1, d.2, d.3)).collect::<Vec<_>>());
+}
 /// as últimas janelas fechadas (Histórico > Reabrir Última Janela Fechada), a mais nova no fim: quando fechou e as abas
 pub fn janelas_fechadas() -> Vec<(i64, Vec<String>)> {
     ler("janelas_fechadas.txt")
@@ -1224,6 +1370,13 @@ pub fn permissoes() -> Vec<(String, String, bool)> {
 }
 pub fn salvar_permissoes(v: &[(String, String, bool)]) {
     gravar("permissoes.txt", &v.iter().map(|(d, k, s)| format!("{d}\t{k}\t{}", if *s { 1 } else { 0 })).collect::<Vec<_>>());
+}
+/// Ocultar Itens que Distraem: (site, seletor do que some nele)
+pub fn ocultos() -> Vec<(String, String)> {
+    ler("ocultos.txt").iter().filter_map(|l| l.split_once('\t')).map(|(d, s)| (d.to_string(), s.to_string())).collect()
+}
+pub fn salvar_ocultos(v: &[(String, String)]) {
+    gravar("ocultos.txt", &v.iter().map(|(d, s)| format!("{d}\t{}", s.replace(['\t', '\n', '\r'], " "))).collect::<Vec<_>>());
 }
 /// as respostas dadas numa janela privada: só na memória (cada janela é um processo, somem ao fechar)
 static PERMISSOES_SESSAO: std::sync::Mutex<Vec<(String, String, bool)>> = std::sync::Mutex::new(Vec::new());

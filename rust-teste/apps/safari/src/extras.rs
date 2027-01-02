@@ -223,6 +223,10 @@ pub enum Sobre {
     Tarefas(Vec<Processo>),
     /// uma folha com campos e botões (folhas.rs)
     Folha(crate::folhas::Folha),
+    /// a lista de Downloads (baixados.rs), a personalização da Página Inicial e a da barra de ferramentas (barra.rs)
+    Downloads,
+    Inicio,
+    Barra,
 }
 
 /// Compartilhar > Código QR: o endereço da página num QR (qrcodegen, correção média)
