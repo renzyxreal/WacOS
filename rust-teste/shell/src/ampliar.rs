@@ -235,11 +235,15 @@ const GY: usize = 32;
 fn cinza(bgra: &[u8]) -> u8 {
     ((bgra[0] as u32 * 114 + bgra[1] as u32 * 587 + bgra[2] as u32 * 299) / 1000) as u8
 }
-/// Assinatura pequena (tons de cinza numa grade) da janela de verdade, já visível
-fn signature(h: HWND, vis: RECT) -> Option<Vec<u8>> {
+/// Assinatura pequena (tons de cinza numa grade) da janela de verdade, já visível.
+/// Normally DWM scales the thumbnail straight to the grid: no full-size (43 MB at 5K) bitmap on every readiness poll.
+/// `cheia` samples the full-size capture instead: DWM's downscale filter does not match single pixels of the old photo,
+/// so layout_velho would take an unchanged page of text for a new layout.
+fn signature(h: HWND, vis: RECT, cheia: bool) -> Option<Vec<u8>> {
     let wr = win_rect(h);
     let src = RECT { left: vis.left - wr.left, top: vis.top - wr.top, right: vis.right - wr.left, bottom: vis.bottom - wr.top };
-    let (px, w, hh) = fotojanela::window(h, src, 0.0)?;
+    let (gw, gh) = if cheia { (0, 0) } else { (GX as u32, GY as u32) };
+    let (px, w, hh) = fotojanela::window_escalado(h, src, gw, gh, 0.0)?;
     if w == 0 || hh == 0 {
         return None;
     }
@@ -388,7 +392,9 @@ fn check_ready(an: &mut Anim, now: u32) -> bool {
         if !sample_due(&mut an.next_sample_ms, el, true) {
             return false;
         }
-        let Some(sig) = signature(an.h, an.to) else { return !movendo && el >= 350 };
+        let Some(sig) = signature(an.h, an.to, false) else { return !movendo && el >= 350 };
+        // same picture as in the last poll, which still had the old layout: no need for the full-size capture
+        let igual = sig == an.sig_last;
         // a janela de verdade mudou desde que apareceu e parou de mudar: o layout novo chegou
         if an.sig_first.is_empty() {
             an.sig_first = sig.clone();
@@ -397,8 +403,14 @@ fn check_ready(an: &mut Anim, now: u32) -> bool {
             an.changed = true;
         }
         let parou = an.changed && sig_diff(&sig, &an.sig_last) <= 3;
-        an.sig_last = sig.clone();
-        let pronta = parou || !layout_velho(an, &sig);
+        an.sig_last = sig;
+        let pronta = parou || (!igual && {
+            let Some(cheia) = signature(an.h, an.to, true) else {
+                an.sig_last.clear(); // nothing was compared: the next poll tries again
+                return !movendo && el >= 350;
+            };
+            !layout_velho(an, &cheia)
+        });
         if pronta {
             log!("ampliar: layout novo {el} ms depois de a janela aparecer{}", if parou { " (mudou e parou)" } else { "" });
         }
@@ -410,7 +422,7 @@ fn check_ready(an: &mut Anim, now: u32) -> bool {
     if !sample_due(&mut an.next_sample_ms, el, false) {
         return false;
     }
-    let Some(sig) = signature(an.h, an.to) else { return el >= 100 };
+    let Some(sig) = signature(an.h, an.to, false) else { return el >= 100 };
     if an.sig_first.is_empty() {
         an.sig_first = sig.clone();
         an.sig_last = sig;
@@ -955,23 +967,18 @@ fn grow(an: &mut Anim) -> bool {
             fill = [(((best >> 10) & 31) * 255 / 31) as u8, (((best >> 5) & 31) * 255 / 31) as u8, ((best & 31) * 255 / 31) as u8, 255];
         }
     }
-    let mut big = vec![0u8; (ww * hh2 * 4) as usize];
-    for y in 0..hh2 {
-        let dst = &mut big[(y * ww * 4) as usize..((y + 1) * ww * 4) as usize];
-        let mut copy = 0;
-        if y <= cy {
-            copy = cx + 1;
-            dst[..(copy * 4) as usize].copy_from_slice(&an.px[(y * w * 4) as usize..((y * w + copy) * 4) as usize]);
-        }
-        for x in copy..ww {
-            dst[(x * 4) as usize..(x * 4 + 4) as usize].copy_from_slice(&fill);
-        }
-    }
+    // The GPU paints the extended area; only the original photo is uploaded, not a full-size copy (43 MB at 5K) built here
+    let cor = col(fill[2] as f32 / 255.0, fill[1] as f32 / 255.0, fill[0] as f32 / 255.0, 1.0);
+    let foto = rf(0.0, 0.0, (cx + 1) as f32, (cy + 1) as f32);
     let Some(sf) = ui::comp_surface(ww as i32, hh2 as i32, &|dc: &ID2D1DeviceContext| unsafe {
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
-        if let Some(bm) = ui::bitmap(&rt, ww, hh2, &big) {
-            rt.DrawBitmap(&bm, Some(&rf(0.0, 0.0, ww as f32, hh2 as f32)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-        }
+        let Some(bm) = ui::bitmap(&rt, w, hh, &an.px) else { return };
+        dc.Clear(Some(&cor));
+        // the photo's rounded corners stay transparent instead of showing the fill color
+        dc.PushAxisAlignedClip(&foto, D2D1_ANTIALIAS_MODE_ALIASED);
+        dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        dc.PopAxisAlignedClip();
+        rt.DrawBitmap(&bm, Some(&foto), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&foto));
     }) else {
         return false;
     };
