@@ -377,6 +377,20 @@ mod tests {
     }
 
     #[test]
+    fn frameless_maximized_over_menu_bar_moves_and_fullscreen_stays_clear() {
+        let mon = super::RECT { left: 0, top: 0, right: 2560, bottom: 1600 };
+        let wa = super::RECT { left: 0, top: 45, right: 2560, bottom: 1493 };
+        // Electron (ChatGPT) with top=0 under MDF while bottom stops at the Dock (1491 < 1600): move, don't rely on region clip
+        let electron = super::RECT { left: 0, top: 0, right: 2560, bottom: 1491 };
+        assert_eq!(super::decide_maximized_action(true, electron, electron, wa, mon, 14), super::MaxAction::MoveToWorkArea);
+        // Full monitor coverage (F11 / borderless game) is still never moved
+        assert_eq!(super::decide_maximized_action(true, mon, mon, wa, mon, 14), super::MaxAction::ClearClip);
+        // Already aligned to wa: clear any old clip and do not move
+        let ok = super::RECT { left: 0, top: 45, right: 2560, bottom: 1491 };
+        assert_eq!(super::decide_maximized_action(true, ok, ok, wa, mon, 14), super::MaxAction::ClearClip);
+    }
+
+    #[test]
     fn captioned_custom_chrome_inside_work_area_clips_to_work_area() {
         let mon = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         let wa = super::RECT { left: 0, top: 28, right: 1920, bottom: 1008 };
@@ -447,6 +461,17 @@ mod tests {
         super::sync_work_area_tracking(&mut antes, &mut antes_wa, &mut feitas, 42, wa2);
         assert!(!antes.contains_key(&42));
         assert!(!feitas.contains(&42));
+    }
+
+    #[test]
+    fn clip_rel_matches_work_area_for_maximized_overhang() {
+        // janela maximizada com moldura invisível -11..2571 e rcWork.top=0: recorte visível começa em y=45
+        let wr = super::RECT { left: -11, top: -11, right: 2571, bottom: 1504 };
+        let wa = super::RECT { left: 0, top: 45, right: 2560, bottom: 1493 };
+        assert_eq!(super::clip_rel(wa, wr), super::RECT { left: 11, top: 56, right: 2571, bottom: 1504 });
+        // se a janela se move para dentro de wa, o recorte relativo acompanha a posição nova (ou some)
+        let wr_alinhada = super::RECT { left: -11, top: 34, right: 2571, bottom: 1504 };
+        assert_eq!(super::clip_rel(wa, wr_alinhada).top, 11);
     }
 
     #[test]
@@ -695,6 +720,34 @@ unsafe fn reencaixa_area_antiga(h: HWND) -> bool {
     true
 }
 
+/// retângulo de recorte relativo à janela que corresponde a deixar só a parte dentro de `wa`
+fn clip_rel(wa: RECT, wr: RECT) -> RECT {
+    RECT { left: (wa.left - wr.left).max(0), top: (wa.top - wr.top).max(0), right: (wa.right - wr.left).min(wr.right - wr.left), bottom: (wa.bottom - wr.top).min(wr.bottom - wr.top) }
+}
+
+/// recorta a janela maximizada em `wa` (não mexe se a janela já tem uma região do próprio app).
+/// Devolve true se o recorte está aplicado (ou já estava) para este `rel`.
+unsafe fn recorta_em_wa(h: HWND, k: isize, wa: RECT, wr: RECT) -> bool {
+    let rel = clip_rel(wa, wr);
+    let mut l = RECORTADAS.lock().unwrap();
+    if l.iter().any(|(x, r)| *x == k && *r == rel) {
+        return true;
+    }
+    let nossa = l.iter().any(|(x, _)| *x == k);
+    let mut bx = RECT::default();
+    if !nossa && GetWindowRgnBox(h, &mut bx).0 != 0 {
+        return false; // a janela já tem uma região do próprio app
+    }
+    if l.len() > 64 {
+        l.clear();
+    }
+    l.retain(|(x, _)| *x != k);
+    l.push((k, rel));
+    drop(l);
+    let _ = SetWindowRgn(h, CreateRectRgn(rel.left, rel.top, rel.right, rel.bottom), true);
+    true
+}
+
 /// `cliente`: a área do app na tela. Cobrindo o monitor inteiro é tela cheia (como no principal::is_fullscreen, que
 /// esconde a barra de menus por cima dela), com ou sem o estilo da barra de título: nunca mexe
 fn decide_maximized_action(sem_titulo: bool, cliente: RECT, fb: RECT, wa: RECT, m: RECT, borda: i32) -> MaxAction {
@@ -711,6 +764,11 @@ fn decide_maximized_action(sem_titulo: bool, cliente: RECT, fb: RECT, wa: RECT, 
     if sem_titulo {
         if cobre_monitor || dentro {
             return MaxAction::ClearClip;
+        }
+        // Electron/Chromium 无标题栏窗口明显压到菜单栏上方时优先移动回工作区：
+        // 这类窗口常自带圆角 SetWindowRgn，裁剪兜底会跳过，而同步 SetWindowPos 能稳定移回
+        if fb.top < wa.top - borda {
+            return MaxAction::MoveToWorkArea;
         }
         return MaxAction::ClipToWorkArea;
     }
@@ -845,33 +903,23 @@ pub fn maximizada(h: HWND) {
             RECT { left: fb.left, top: fb.top, right: fb.left, bottom: fb.top } // sem área do app: só o topo conta
         };
         match decide_maximized_action(sem_titulo, cliente, fb, wa, mi.rcMonitor, borda) {
-            MaxAction::Ignore => return,
+            MaxAction::Ignore => {
+                tira_recorte(h); // já está dentro da área (ou nada reservado): não deixa recorte antigo cortando o topo
+                return;
+            }
             MaxAction::ClearClip => {
                 tira_recorte(h);
                 return;
             }
             MaxAction::ClipToWorkArea => {
-                // o Chromium ignora o SetWindowPos numa maximizada: em vez de mover, recorta a janela na área de trabalho (a faixa
-                // de fora deixa de ser desenhada; o conteúdo continua igual)
-                let rel = RECT { left: (wa.left - wr.left).max(0), top: (wa.top - wr.top).max(0), right: (wa.right - wr.left).min(wr.right - wr.left), bottom: (wa.bottom - wr.top).min(wr.bottom - wr.top) };
-                let mut l = RECORTADAS.lock().unwrap();
-                if l.iter().any(|(x, r)| *x == k && *r == rel) {
+                if recorta_em_wa(h, k, wa, wr) {
+                    log!("limites: maximizada '{}' pintava fora da área de trabalho: recortada nela", shell::class_name(h));
                     return;
                 }
-                let nossa = l.iter().any(|(x, _)| *x == k);
-                let mut bx = RECT::default();
-                if !nossa && GetWindowRgnBox(h, &mut bx).0 != 0 {
-                    return; // a janela já tem uma região do próprio app
+                // 应用自带窗口 region 不允许裁剪时，若仍压到菜单栏上方则回退到移动窗口
+                if fb.top >= wa.top - borda {
+                    return;
                 }
-                if l.len() > 64 {
-                    l.clear();
-                }
-                l.retain(|(x, _)| *x != k);
-                l.push((k, rel));
-                drop(l);
-                let _ = SetWindowRgn(h, CreateRectRgn(rel.left, rel.top, rel.right, rel.bottom), true);
-                log!("limites: maximizada '{}' pintava fora da área de trabalho: recortada nela", shell::class_name(h));
-                return;
             }
             MaxAction::MoveToWorkArea => {
                 tira_recorte(h);
@@ -889,19 +937,33 @@ pub fn maximizada(h: HWND) {
         match decide_max_retry(a.1, a.0 == wr, now.wrapping_sub(a.2), sem_titulo) {
             MaxRetry::Wait => return,
             MaxRetry::GiveUp => {
+                // se o app insiste em maximizar acima da barra de menus (ex.: com MyDockFinder rcWork.top=0),
+                // nunca deixamos a janela cobrir a barra: recorta na área de trabalho; se o app tem região própria
+                // que impede o recorte, não marcamos feitas (senão ficava esquecida), continuamos reposicionando
+                if fb.top < wa.top - borda {
+                    if recorta_em_wa(h, k, wa, wr) {
+                        log!("limites: maximizada '{}' insistiu acima da barra: recortada na área de trabalho", shell::class_name(h));
+                        return;
+                    }
+                    *a = (wr, a.1, now);
+                    let _ = SetWindowPos(h, None, wa.left - dl, wa.top - dt, (wa.right - wa.left) + dl + dr, (wa.bottom - wa.top) + dt + db, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                    log!("limites: maximizada '{}' ainda acima da barra e sem recorte possível: nova tentativa na área de trabalho", shell::class_name(h));
+                    return;
+                }
                 st.feitas.push(k);
                 log!("limites: maximizada '{}' fica onde o programa quer (insistiu)", shell::class_name(h));
                 return;
             }
             MaxRetry::ReapplyWorkArea => {
                 *a = (wr, a.1 + 1, now);
-                let _ = PostMessageW(h, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
-                let _ = SetWindowPos(h, None, wa.left - dl, wa.top - dt, (wa.right - wa.left) + dl + dr, (wa.bottom - wa.top) + dt + db, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
-                log!("limites: maximizada '{}' não moveu; reaplicando área de trabalho", shell::class_name(h));
+                // SetWindowPos síncrono (sem SWP_ASYNCWINDOWPOS): com ASYNC o Chromium recebe a mudança depois e a desfaz.
+                // Sem PostMessage WM_SETTINGCHANGE para o app: não alimenta nova negociação de área de trabalho.
+                let _ = SetWindowPos(h, None, wa.left - dl, wa.top - dt, (wa.right - wa.left) + dl + dr, (wa.bottom - wa.top) + dt + db, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                log!("limites: maximizada '{}' não moveu; ajustando de novo com moldura", shell::class_name(h));
             }
             MaxRetry::SetPos => {
                 *a = (wr, a.1 + 1, now);
-                let _ = SetWindowPos(h, None, wa.left - dl, wa.top - dt, (wa.right - wa.left) + dl + dr, (wa.bottom - wa.top) + dt + db, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+                let _ = SetWindowPos(h, None, wa.left - dl, wa.top - dt, (wa.right - wa.left) + dl + dr, (wa.bottom - wa.top) + dt + db, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 log!("limites: maximizada '{}' por cima da barra/do Dock: volta para a área de trabalho", shell::class_name(h));
             }
         }

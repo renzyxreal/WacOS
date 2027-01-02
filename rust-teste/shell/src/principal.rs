@@ -2142,27 +2142,217 @@ pub fn area_mudou_ha_pouco() -> bool {
     t != 0 && unsafe { GetTickCount() }.wrapping_sub(t) < 25_000
 }
 
-/// MyDockFinder não registra AppBar de topo para a barra de menus: depois de cada SPI_SETWORKAREA
-/// do WacOS, o Explorador renegocia o Dock e devolve top=0, disparando outro WM_SETTINGCHANGE.
-/// Só com o MyDockFinder rodando: uma vez escrita esta área, se o Explorador apenas devolver a borda
-/// de cima, não reescrevemos — o limites continua mantendo as janelas maximizadas abaixo da barra.
-/// Sem MyDockFinder nada muda (issues #1, #62, #654, #662, #663).
-static MDF_AREA_ESCRITA: Global<Vec<(isize, RECT)>> = Global::new(Vec::new());
-fn mdf_top_reversion(last: Option<&RECT>, cur: RECT, want: RECT) -> bool {
-    last == Some(&want)
-        && cur.top < want.top
+/// MyDockFinder registra AppBar no rodapé (MyDockAPP) e não registra AppBar de topo para a barra de menus:
+/// a cada renegociação do AppBar (ex.: transição de tela cheia) o Explorador recalcula rcWork e pode devolver
+/// top=0. O PR #1467 parou a briga, mas deixava rcWork.top=0 para sempre — com o rcWork de cima zerado, o
+/// próprio Windows maximiza (e reposiciona maximizadas) por cima da barra de menus. Aqui só com MyDockFinder:
+/// nunca mexemos no ocultar automático da barra do Windows e as escritas de SPI_SETWORKAREA (flags=0, sem
+/// SPIF_SENDCHANGE) ficam limitadas a no máximo uma a cada MDF_INTERVALO_ESCRITA_MS; no rebaixamento puro do
+/// topo só reafirmamos depois que a geometria assenta (MDF_QUIETUDE_MS). Assim o topo volta em ~1 s em vez de
+/// ficar zerado por dezenas de segundos com backoff exponencial, sem recriar o ping-pong de 8/s. Sem MyDockFinder
+/// nada muda (issues #1, #62, #654, #662, #663).
+const MDF_INTERVALO_ESCRITA_MS: u32 = 1000;
+const MDF_QUIETUDE_MS: u32 = 300;
+static MDF_TOPO: Global<Vec<(isize, MdfTopo)>> = Global::new(Vec::new());
+
+fn mdf_top_reversion(cur: RECT, want: RECT) -> bool {
+    cur.top < want.top
         && cur.left == want.left
         && cur.right == want.right
         && cur.bottom == want.bottom
+}
+
+#[derive(Clone, Copy)]
+struct MdfTopo {
+    last_write: u32,
+    cur: RECT,
+    cur_desde: u32,
+}
+
+impl MdfTopo {
+    fn nova(cur: RECT, now: u32) -> Self {
+        Self {
+            last_write: now.wrapping_sub(MDF_INTERVALO_ESCRITA_MS),
+            cur,
+            cur_desde: now.wrapping_sub(MDF_QUIETUDE_MS),
+        }
+    }
+
+    /// true = escrever SPI_SETWORKAREA agora; false = não escrever nesta chamada.
+    fn escrever_agora(&mut self, cur: RECT, want: RECT, now: u32) -> bool {
+        if cur != self.cur {
+            self.cur = cur;
+            self.cur_desde = now;
+        }
+        if cur == want {
+            return false;
+        }
+        if now.wrapping_sub(self.last_write) < MDF_INTERVALO_ESCRITA_MS {
+            return false;
+        }
+        if mdf_top_reversion(cur, want) && now.wrapping_sub(self.cur_desde) < MDF_QUIETUDE_MS {
+            return false;
+        }
+        self.last_write = now;
+        true
+    }
+}
+
+// ---- Reserva do topo via AppBar quando o MyDockFinder está rodando ----
+// Com MyDockFinder (que registra AppBar no rodapé), o Explorador recalcula rcWork a partir dos AppBars
+// registrados: um SPI_SETWORKAREA avulso ganha o top=45 por ~2 s e depois o Explorador devolve top=0
+// (causando janelas maximizadas alternando sob a barra de menus). Com a própria faixa de altura da barra
+// de menus registrada como AppBar em ABE_TOP, o próprio Explorador mantém rcWork.top = 45 de forma
+// estável, somando-se à reserva do rodapé do MyDockFinder. A janela do AppBar é invisível (WS_POPUP sem
+// WS_VISIBLE): não desenha nada, não aparece no Alt+Tab e não é contada de novo por tray::app_bars().
+const MENU_APPBAR_CLASS: PCWSTR = w!("WacOSMenuWorkAreaAppBar");
+const MENU_APPBAR_CB: u32 = WM_APP + 0x176;
+const MENU_APPBAR_TIMER: usize = 0x4A1;
+static MENU_APPBARS: Global<Vec<MenuAppBar>> = Global::new(Vec::new());
+static MENU_APPBAR_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct MenuAppBar {
+    hm: HMONITOR,
+    hwnd: HWND,
+    height: i32,
+    last_pos_at: u32,
+}
+
+unsafe fn menu_appbar_remove_one(b: &MenuAppBar) {
+    let _ = KillTimer(b.hwnd, MENU_APPBAR_TIMER);
+    let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: b.hwnd, ..Default::default() };
+    SHAppBarMessage(ABM_REMOVE, &mut d);
+    let _ = DestroyWindow(b.hwnd);
+}
+
+unsafe extern "system" fn menu_appbar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m == MENU_APPBAR_CB {
+        if w_.0 as u32 == ABN_POSCHANGED {
+            // reavalia com atraso e só reenvia ABM_SETPOS se o rcWork do Explorador perdeu o nosso topo
+            SetTimer(h, MENU_APPBAR_TIMER, 250, None);
+        }
+        return LRESULT(0);
+    }
+    if m == WM_TIMER && w_.0 == MENU_APPBAR_TIMER {
+        let _ = KillTimer(h, MENU_APPBAR_TIMER);
+        sync_menu_appbars();
+        return LRESULT(0);
+    }
+    if m == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    DefWindowProcW(h, m, w_, l)
+}
+
+pub fn stop_menu_appbars() {
+    if MENU_APPBARS.get().is_empty() {
+        return;
+    }
+    let bars = std::mem::take(MENU_APPBARS.get());
+    for b in &bars {
+        unsafe { menu_appbar_remove_one(b) };
+    }
+}
+
+pub fn sync_menu_appbars() {
+    if MENU_APPBAR_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct Unlock;
+    impl Drop for Unlock {
+        fn drop(&mut self) { MENU_APPBAR_BUSY.store(false, Ordering::Release); }
+    }
+    let _guard = Unlock;
+    unsafe {
+        let mydock = crate::mydockfinder::running() && !QUITTING.load(Ordering::Relaxed) && !shell::foto();
+        let mut desired: Vec<(HMONITOR, RECT, i32)> = Vec::new();
+        unsafe extern "system" fn enum_hm(hm: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+            let out = &mut *(lp.0 as *mut Vec<(HMONITOR, RECT, i32)>);
+            let h = crate::menubar::reserved_on(hm);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if h > 0 && GetMonitorInfoW(hm, &mut mi).as_bool() {
+                out.push((hm, mi.rcMonitor, h));
+            }
+            TRUE
+        }
+        if mydock {
+            let _ = EnumDisplayMonitors(None, None, Some(enum_hm), LPARAM(&mut desired as *mut _ as isize));
+        }
+        let mut bars = std::mem::take(MENU_APPBARS.get());
+        // remove as que saíram de cena (MyDockFinder fechou, menu desligado/movido/oculto)
+        let mut kept: Vec<MenuAppBar> = Vec::new();
+        for b in bars.drain(..) {
+            let keep = desired.iter().any(|(hm, _, _)| *hm == b.hm) && IsWindow(b.hwnd).as_bool();
+            if keep {
+                kept.push(b);
+            } else {
+                menu_appbar_remove_one(&b);
+            }
+        }
+        if !kept.is_empty() || !desired.is_empty() {
+            let inst = GetModuleHandleW(None).unwrap_or_default();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(menu_appbar_proc),
+                hInstance: HINSTANCE(inst.0),
+                lpszClassName: MENU_APPBAR_CLASS,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        }
+        let now = GetTickCount();
+        for (hm, m, height) in desired {
+            if !kept.iter().any(|b| b.hm == hm) {
+                let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, MENU_APPBAR_CLASS, w!("WacOSMenuAppBar"), WS_POPUP, m.left, m.top, 1, 1, None, None, None, None) else {
+                    continue;
+                };
+                let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: hwnd, uCallbackMessage: MENU_APPBAR_CB, ..Default::default() };
+                if SHAppBarMessage(ABM_NEW, &mut d) == 0 {
+                    let _ = DestroyWindow(hwnd);
+                    log!("menu AppBar: ABM_NEW falhou ao reservar topo do menu");
+                    continue;
+                }
+                kept.push(MenuAppBar { hm, hwnd, height: 0, last_pos_at: now.wrapping_sub(2_000) });
+                log!("menu AppBar: registrado AppBar invisível para o topo do menu");
+            }
+            let Some(bar) = kept.iter_mut().find(|b| b.hm == hm) else { continue };
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+                continue;
+            }
+            let want_top = m.top + height;
+            let precisa = bar.height != height
+                || mi.rcWork.top < want_top && now.wrapping_sub(bar.last_pos_at) >= 1_000;
+            if !precisa {
+                continue;
+            }
+            let mut d = APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: bar.hwnd,
+                uEdge: ABE_TOP,
+                rc: RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + height },
+                ..Default::default()
+            };
+            SHAppBarMessage(ABM_QUERYPOS, &mut d);
+            d.uEdge = ABE_TOP;
+            d.rc = RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + height };
+            SHAppBarMessage(ABM_SETPOS, &mut d);
+            bar.height = height;
+            bar.last_pos_at = now;
+            let _ = SetWindowPos(bar.hwnd, None, d.rc.left, d.rc.top, d.rc.right - d.rc.left, d.rc.bottom - d.rc.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            log!("menu AppBar: topo do menu reservado junto ao Explorador {}..{} (rcWork {}->{})", m.top, m.top + height, mi.rcWork.top, want_top);
+        }
+        *MENU_APPBARS.get() = kept;
+    }
 }
 
 pub fn apply_work_area() {
     if QUITTING.load(Ordering::Relaxed) || shell::foto() {
         return;
     }
+    sync_menu_appbars();
     let mydock = crate::mydockfinder::running();
-    if !mydock && !MDF_AREA_ESCRITA.get().is_empty() {
-        MDF_AREA_ESCRITA.get().clear();
+    if !mydock && !MDF_TOPO.get().is_empty() {
+        MDF_TOPO.get().clear();
     }
     let mut changed = false;
     unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
@@ -2174,15 +2364,38 @@ pub fn apply_work_area() {
         let cur = mi.rcWork;
         let stable = !session_refresh_active();
         if want == cur {
+            if crate::mydockfinder::running() {
+                let now = GetTickCount();
+                let v = MDF_TOPO.get();
+                if let Some(e) = v.iter_mut().find(|a| a.0 == hm.0 as isize) {
+                    e.1.escrever_agora(cur, want, now);
+                } else {
+                    v.push((hm.0 as isize, MdfTopo::nova(cur, now)));
+                }
+            }
             if stable {
                 remember_work(hm, want);
             }
             return TRUE;
         }
         if crate::mydockfinder::running() {
-            let last = MDF_AREA_ESCRITA.get().iter().find(|a| a.0 == hm.0 as isize).map(|a| a.1);
-            if mdf_top_reversion(last.as_ref(), cur, want) {
-                log!("área de trabalho: oscilação do topo com MyDockFinder (estava {},{}-{},{}; quer {},{}-{},{}; sem reescrever)", cur.left, cur.top, cur.right, cur.bottom, want.left, want.top, want.right, want.bottom);
+            let now = GetTickCount();
+            let v = MDF_TOPO.get();
+            let pode = if let Some(e) = v.iter_mut().find(|a| a.0 == hm.0 as isize) {
+                e.1.escrever_agora(cur, want, now)
+            } else {
+                let mut st = MdfTopo::nova(cur, now);
+                let r = st.escrever_agora(cur, want, now);
+                v.push((hm.0 as isize, st));
+                r
+            };
+            if !pode {
+                // log no máximo a cada 15 s: sem inundar o shell.log de 1 linha por segundo
+                static ULTIMO: AtomicU32 = AtomicU32::new(0);
+                if now.wrapping_sub(ULTIMO.load(Ordering::Relaxed)) >= 15_000 {
+                    ULTIMO.store(now, Ordering::Relaxed);
+                    log!("área de trabalho: topo com MyDockFinder fora da faixa ({}); proteção anti-oscilação, reafirma depois de assentar", want.top);
+                }
                 return TRUE;
             }
         }
@@ -2190,14 +2403,6 @@ pub fn apply_work_area() {
         // sem SPIF_SENDCHANGE: o aviso geral fazia o Explorador recalcular e desfazer
         let ok = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut want as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         if ok.is_ok() {
-            if crate::mydockfinder::running() {
-                let v = MDF_AREA_ESCRITA.get();
-                if let Some(e) = v.iter_mut().find(|a| a.0 == hm.0 as isize) {
-                    e.1 = want;
-                } else {
-                    v.push((hm.0 as isize, want));
-                }
-            }
             if stable {
                 remember_work(hm, want);
             }
@@ -2236,6 +2441,7 @@ fn restore() {
         return;
     }
     para_vigia_teclado();
+    stop_menu_appbars();
     tray::stop();
     menus::stop();
     dialogs::stop();
@@ -4526,11 +4732,67 @@ mod testes_tela_cheia {
     fn mydockfinder_top_reversion_stops_the_work_area_loop() {
         let want = RECT { left: 0, top: 45, right: 2560, bottom: 1493 };
         let reverted = RECT { top: 0, ..want };
-        assert!(mdf_top_reversion(Some(&want), reverted, want));
-        assert!(!mdf_top_reversion(None, reverted, want));
-        // mudança real na borda inferior do Dock ainda deve ser aplicada
+        assert!(mdf_top_reversion(reverted, want));
+        assert!(!mdf_top_reversion(want, want));
+        assert!(!mdf_top_reversion(RECT { top: 60, ..want }, want)); // topo maior que a barra não é reversão de baixa
         let dock_changed = RECT { bottom: 1528, ..reverted };
-        assert!(!mdf_top_reversion(Some(&want), dock_changed, want));
+        assert!(!mdf_top_reversion(dock_changed, want));
+        // Mudança de borda (Dock) também respeita o intervalo mínimo de 1 s para nunca gerar rajada
+        let mut st = MdfTopo::nova(reverted, 0);
+        assert!(st.escrever_agora(dock_changed, want, 50));
+        assert!(!st.escrever_agora(dock_changed, want, 900));
+        assert!(st.escrever_agora(dock_changed, want, 1050));
+    }
+
+    #[test]
+    fn mydockfinder_top_is_reasserted_after_settling_with_fixed_rate_limit() {
+        let want = RECT { left: 0, top: 45, right: 2560, bottom: 1493 };
+        let reverted = RECT { top: 0, ..want };
+        // primeira vez: escreve na hora (mesmo comportamento inicial do PR #1467)
+        let mut st = MdfTopo::nova(reverted, 0);
+        assert!(st.escrever_agora(reverted, want, 0));
+        assert!(!st.escrever_agora(want, want, 10));
+
+        // Explorador reverte o topo: dentro do intervalo de 1 s NÃO reescreve, por mais que a geometria assente
+        assert!(!st.escrever_agora(reverted, want, 50));
+        assert!(!st.escrever_agora(reverted, want, 999));
+        assert!(st.escrever_agora(reverted, want, 1000));
+
+        // intervalo ok, mas a geometria mudou há menos de 300 ms: espera a quietude (sem dobrar intervalo)
+        assert!(!st.escrever_agora(reverted, want, 1999));
+        let cur_novo = RECT { top: 5, ..want };
+        assert!(!st.escrever_agora(cur_novo, want, 2100));
+        assert!(!st.escrever_agora(cur_novo, want, 2399));
+        assert!(st.escrever_agora(cur_novo, want, 2400));
+
+        // wrap-around de GetTickCount não quebra as contas
+        let t0 = u32::MAX - 100;
+        let mut wrap = MdfTopo::nova(want, t0);
+        wrap.last_write = t0;
+        assert!(!wrap.escrever_agora(reverted, want, t0.wrapping_add(50)));
+        assert!(!wrap.escrever_agora(reverted, want, t0.wrapping_add(999)));
+        assert!(wrap.escrever_agora(reverted, want, t0.wrapping_add(1000)));
+    }
+
+    #[test]
+    fn mydockfinder_write_rate_never_exceeds_one_per_second_under_storm() {
+        let want = RECT { left: 0, top: 45, right: 2560, bottom: 1493 };
+        let mut st = MdfTopo::nova(RECT { top: 0, ..want }, 0);
+        let mut writes = Vec::new();
+        // simula WM_SETTINGCHANGE / tique chegando a cada 50 ms com topo revertido durante 30 s
+        for now in (0..30_000).step_by(50) {
+            let cur = RECT { top: 0, ..want };
+            if st.escrever_agora(cur, want, now) {
+                if let Some(&last) = writes.last() {
+                    assert!(now - last >= MDF_INTERVALO_ESCRITA_MS);
+                }
+                writes.push(now);
+            }
+        }
+        // no máximo 1 escrita por segundo (+ primeira imediata)
+        assert!(writes.len() <= 31);
+        // mesmo com Explorador devolvendo top=0 logo após cada escrita, a janela sem topo nunca passa de ~1,3 s
+        assert_eq!(writes[1], 1000);
     }
 }
 
