@@ -695,6 +695,52 @@ unsafe fn reencaixa_area_antiga(h: HWND) -> bool {
     true
 }
 
+/// o topo certo de uma maximizada que ficou abaixo da área de trabalho, que cresceu para cima: as bordas de redimensionar
+/// passam por igual dos outros três lados e só o topo sobra. None: está certa, ou não é maximizada pelo Windows
+fn topo_que_cresceu(wr: RECT, wa: RECT) -> Option<i32> {
+    let borda = wa.left - wr.left;
+    let encaixada = borda > 0 && wr.right - wa.right == borda && wr.bottom - wa.bottom == borda;
+    (encaixada && wr.top > wa.top - borda).then_some(wa.top - borda)
+}
+/// a reserva da barra de menus saiu (barra_ocultar_maximizada): as maximizadas que estavam abaixo dela sobem. O Windows só
+/// as reencaixa quando são ativadas de novo, e até lá ficava uma fresta em cima
+pub fn reencaixa_as_de_cima() {
+    if shell::foto() || EPOCH.load(Ordering::Acquire) & 1 == 0 {
+        return;
+    }
+    unsafe extern "system" fn sobe(h: HWND, _: LPARAM) -> BOOL {
+        if !IsWindowVisible(h).as_bool() || !IsZoomed(h).as_bool() || IsIconic(h).as_bool() || apps::is_shell_window(h) {
+            return TRUE;
+        }
+        if palco::estacionada(h) || crate::janelas::fora_de_tudo(h) || crate::jogo::e_do_jogo(h) {
+            return TRUE;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut wr = RECT::default();
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() || GetWindowRect(h, &mut wr).is_err() {
+            return TRUE;
+        }
+        if let Some(t) = topo_que_cresceu(wr, mi.rcWork) {
+            let _ = SetWindowPos(h, None, wr.left, t, wr.right - wr.left, wr.bottom - t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+            log!("limites: maximizada '{}' ficou com uma fresta em cima: sobe {} px", shell::class_name(h), wr.top - t);
+        }
+        TRUE
+    }
+    unsafe {
+        let _ = EnumWindows(Some(sobe), LPARAM(0));
+    }
+}
+#[test]
+fn a_fresta_em_cima_da_maximizada() {
+    let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let tela = r(0, 0, 1920, 1080);
+    assert_eq!(topo_que_cresceu(r(-9, 29, 1929, 1089), tela), Some(-9));
+    assert_eq!(topo_que_cresceu(r(-9, -9, 1929, 1089), tela), None); // no lugar
+    assert_eq!(topo_que_cresceu(tela, tela), None); // tela cheia
+    assert_eq!(topo_que_cresceu(r(-9, 29, 1929, 1089), r(0, 38, 1920, 1080)), None); // a barra ainda reserva o topo
+    assert_eq!(topo_que_cresceu(r(-9, 29, 1929, 1089), r(0, 0, 1920, 1000)), None); // o pé é outro
+}
+
 /// `cliente`: a área do app na tela. Cobrindo o monitor inteiro é tela cheia (como no principal::is_fullscreen, que
 /// esconde a barra de menus por cima dela), com ou sem o estilo da barra de título: nunca mexe
 fn decide_maximized_action(sem_titulo: bool, cliente: RECT, fb: RECT, wa: RECT, m: RECT, borda: i32) -> MaxAction {

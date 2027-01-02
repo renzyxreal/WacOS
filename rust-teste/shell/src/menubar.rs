@@ -4633,11 +4633,38 @@ unsafe fn ampliada_com_cantos(fg: HWND, mon: HMONITOR) -> bool {
         && ocupa_area_ampliada(comum::ampliacao::visivel(fg), mi.rcWork, mi.rcMonitor.top + height_on(mon))
 }
 
+/// GetTickCount de quando a janela da frente sumiu com a barra escondida por uma maximizada (0 = há uma na frente)
+static SEM_FRENTE: AtomicI32 = AtomicI32::new(0);
+/// GetTickCount de quando a reserva do topo saiu: as maximizadas são conferidas mais uma vez (0 = já foram)
+static RESERVA_SAIU: AtomicI32 = AtomicI32::new(0);
+fn passou(marca: &AtomicI32, ms: u32) -> bool {
+    let t = marca.load(Ordering::Relaxed);
+    t != 0 && unsafe { GetTickCount() }.wrapping_sub(t as u32) >= ms
+}
+fn marca(m: &AtomicI32) {
+    m.store((unsafe { GetTickCount() } | 1) as i32, Ordering::Relaxed);
+}
+
 /// a janela da frente mudou ou mudou de tamanho: maximizada (modo imersivo) esconde a barra do monitor dela
 pub fn set_maximizada(fg: HWND) {
     if s().bar.0.is_null() || desligada() {
         return;
     }
+    // entre um app e outro (clique no Dock, a tela do Alt+Tab) há um instante sem janela na frente: a barra não volta por
+    // isso, senão a área de trabalho ia e vinha e as maximizadas pulavam. O tique_ocultar confere de novo
+    if imersivo() && !s().max_mon.0.is_null() && !bloqueio::active() {
+        if fg.0.is_null() {
+            if SEM_FRENTE.load(Ordering::Relaxed) == 0 {
+                marca(&SEM_FRENTE);
+            }
+            if !passou(&SEM_FRENTE, 400) {
+                return;
+            }
+        } else if shell::class_name(fg) == "XamlExplorerHostIslandWindow" {
+            return;
+        }
+    }
+    SEM_FRENTE.store(0, Ordering::Relaxed);
     let mut mon = HMONITOR::default();
     unsafe {
         if imersivo() && !fg.0.is_null() {
@@ -4662,6 +4689,8 @@ pub fn set_maximizada(fg: HWND) {
             revela_agora(mon.0.is_null());
         }
         if !mon.0.is_null() {
+            crate::limites::reencaixa_as_de_cima();
+            marca(&RESERVA_SAIU);
             SetTimer(s().bar, 2, 50, None);
         }
     }
@@ -4762,6 +4791,13 @@ fn tique_ocultar() {
     static T: Global<(u32, u32)> = Global::new((0, 0));
     if desligada() {
         return;
+    }
+    if passou(&SEM_FRENTE, 400) {
+        set_maximizada(unsafe { GetForegroundWindow() });
+    }
+    if passou(&RESERVA_SAIU, 250) {
+        RESERVA_SAIU.store(0, Ordering::Relaxed);
+        crate::limites::reencaixa_as_de_cima();
     }
     if !ocultar() && !(s().fs_on && s().fs_revela) && !s().fs_outras.iter().any(|o| o.1) && (s().max_mon.0.is_null() || !imersivo()) {
         revela(true);
