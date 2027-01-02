@@ -2265,6 +2265,19 @@ pub fn paint_nc(i: &Info) {
         ReleaseDC(h, dc);
     }
 }
+/// uma janela maximizada que cobre o monitor está em tela cheia? Se a área de trabalho é menor que ele, sim. Se é igual
+/// (barra de menus e Dock que se escondem), toda maximizada o cobre: só a que perdeu a moldura e tem o tamanho exato do
+/// monitor, como o Chrome faz no F11 e no vídeo em tela cheia (a maximizada comum tem moldura e passa das bordas)
+fn cheia_ampliada(area_menor: bool, estilo: u32, exata: bool) -> bool {
+    area_menor || exata && estilo & (WS_CAPTION.0 | WS_THICKFRAME.0) == 0
+}
+#[test]
+fn video_em_tela_cheia_sem_area_reservada() {
+    assert!(!cheia_ampliada(false, 0x17CF0000, false)); // Chrome maximizado
+    assert!(cheia_ampliada(false, 0x17CF0000 & !(WS_CAPTION.0 | WS_THICKFRAME.0), true)); // o mesmo, com o vídeo em tela cheia
+    assert!(!cheia_ampliada(false, 0x17CF0000 & !WS_CAPTION.0, true)); // app sem título, mas com moldura
+    assert!(cheia_ampliada(true, 0x17CF0000, false)); // com a barra de menus à vista, como antes
+}
 /// tela cheia do próprio app (Ableton Ctrl+Shift+F, vídeos...): nada de cantos, contorno, faixa ou sombra, como no Mac
 pub fn fullscreen(h: HWND) -> bool {
     if iconic(h) {
@@ -2283,7 +2296,7 @@ pub fn fullscreen(h: HWND) -> bool {
         // maximizada: o Chrome entra no F11 a partir do maximizado; conta como tela cheia se cobre o monitor inteiro, além
         // da área de trabalho
         if zoomed(h) {
-            return cobre && mi.rcWork != mi.rcMonitor;
+            return cobre && cheia_ampliada(mi.rcWork != m, get_style(h) as u32, win_rect(h) == m);
         }
         // Players e jogos entram em tela cheia sem tirar o estilo da barra de título (WS_CAPTION), então o estilo não
         // exclui mais (issue #101): o que manda é cobrir o monitor inteiro. Uma janela com barra de verdade não chega a
