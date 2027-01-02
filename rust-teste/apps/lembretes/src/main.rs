@@ -215,7 +215,7 @@ fn is_today(r: &Rem) -> bool {
     r.due != 0 && day_start(r.due) <= day_start(now_min())
 }
 fn visible(r: &Rem, sel: i32) -> bool {
-    let fresh = r.done && r.done_at != 0 && min_now() - r.done_at < 1;
+    let fresh = r.done && r.done_at != 0 && min_now() == r.done_at;
     let open = !r.done || fresh || (a().show_done && sel >= 0);
     match sel {
         S_TODAY => open && is_today(r),
@@ -232,23 +232,56 @@ fn count(sel: i32) -> usize {
 fn shown() -> Vec<Rem> {
     let lf = a().filter.to_lowercase();
     let sel = a().sel;
-    let mut v: Vec<Rem> = a().rems.iter().filter(|r| visible(r, sel) && (lf.is_empty() || format!("{} {}", r.title, r.notes).to_lowercase().contains(&lf))).cloned().collect();
+    let mut v: Vec<&Rem> = a().rems.iter().filter(|r| visible(r, sel) && (lf.is_empty() || format!("{} {}", r.title, r.notes).to_lowercase().contains(&lf))).collect();
     if sel == S_SCHED || sel == S_TODAY {
         v.sort_by_key(|r| r.due);
-        return v;
+        return v.into_iter().cloned().collect();
     }
-    let ids: Vec<i32> = v.iter().map(|r| r.id).collect();
-    let mut o = Vec::new();
-    for r in &v {
+    grouped(&v)
+}
+
+// Ordem dos irmãos no arquivo. Um pai fora do filtro não esconde o filho.
+// Visite também componentes sem raiz (dados antigos com ciclos), uma vez só.
+fn grouped(v: &[&Rem]) -> Vec<Rem> {
+    use std::collections::{HashMap, HashSet};
+    if v.iter().all(|r| r.parent == 0) {
+        return v.iter().map(|&r| r.clone()).collect();
+    }
+    let ids: HashSet<_> = v.iter().map(|r| r.id).collect();
+    let mut children = HashMap::<i32, Vec<usize>>::new();
+    let mut roots = Vec::new();
+    for (i, r) in v.iter().enumerate() {
         if r.parent != 0 && ids.contains(&r.parent) {
-            continue;
-        }
-        o.push(r.clone());
-        for c in v.iter().filter(|c| c.parent == r.id) {
-            o.push(c.clone());
+            children.entry(r.parent).or_default().push(i);
+        } else {
+            roots.push(i);
         }
     }
-    o
+    let mut seen = vec![false; v.len()];
+    let mut stack = Vec::new();
+    let mut out = Vec::with_capacity(v.len());
+    for root in roots.into_iter().chain(0..v.len()) {
+        stack.push(root);
+        while let Some(i) = stack.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            out.push(v[i].clone());
+            if let Some(indices) = children.remove(&v[i].id) {
+                stack.extend(indices.into_iter().rev());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn subtarefas_aninhadas_filtradas_e_ciclicas_nao_desaparecem() {
+    let items = [(3, 2), (1, 0), (2, 1), (4, 1), (5, 9), (6, 7), (7, 6), (8, 8)];
+    let rems = items.map(|(id, parent)| Rem { id, parent, ..Default::default() });
+    let ids = |v: &[Rem]| grouped(&v.iter().collect::<Vec<_>>()).iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids(&rems), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(ids(&rems[..2]), [3, 1]);
 }
 fn sel_name() -> String {
     match a().sel {
