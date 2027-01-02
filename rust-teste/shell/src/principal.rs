@@ -383,6 +383,80 @@ fn remap_mac_keyboard(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     swapped.store(down, Ordering::Relaxed);
     true
 }
+// ---- Alt+C, Alt+X e Alt+V copiam, recortam e colam (alt_copia_cola=1): o Alt fica onde o Mac tem o Command. O Ctrl segue
+// valendo
+static ALT_COPIA: AtomicBool = AtomicBool::new(false);
+/// a letra engolida, até soltar (0 = nenhuma)
+static ALT_COPIA_TECLA: AtomicU32 = AtomicU32::new(0);
+/// (modificador, tecla) que vai ao app. No terminal o Ctrl+C interrompe o programa: lá vale Ctrl+Insert e Shift+Insert, e o
+/// Alt+X segue como está. O Terminal do WacOS não tem esse par: só o colar
+fn alt_copia_teclas(vk: u32, classe: &str) -> Option<(VIRTUAL_KEY, VIRTUAL_KEY)> {
+    let terminal = matches!(classe, "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "PuTTY");
+    match (vk as u8, classe) {
+        (b'V', "TerminalMacJanela") => Some((VK_LCONTROL, VIRTUAL_KEY(vk as u16))),
+        (_, "TerminalMacJanela") => None,
+        (b'C', _) if terminal => Some((VK_LCONTROL, VK_INSERT)),
+        (b'V', _) if terminal => Some((VK_LSHIFT, VK_INSERT)),
+        (b'C' | b'X' | b'V', _) if !terminal => Some((VK_LCONTROL, VIRTUAL_KEY(vk as u16))),
+        _ => None,
+    }
+}
+#[cfg(test)]
+#[test]
+fn alt_copia_no_app_e_no_terminal() {
+    let v = |c: u8| VIRTUAL_KEY(c as u16);
+    assert_eq!(alt_copia_teclas(b'C' as u32, "Notepad"), Some((VK_LCONTROL, v(b'C'))));
+    assert_eq!(alt_copia_teclas(b'X' as u32, "Notepad"), Some((VK_LCONTROL, v(b'X'))));
+    assert_eq!(alt_copia_teclas(b'V' as u32, "Notepad"), Some((VK_LCONTROL, v(b'V'))));
+    assert_eq!(alt_copia_teclas(b'A' as u32, "Notepad"), None);
+    // nunca um Ctrl+C num terminal: ele interromperia o programa
+    assert_eq!(alt_copia_teclas(b'C' as u32, "CASCADIA_HOSTING_WINDOW_CLASS"), Some((VK_LCONTROL, VK_INSERT)));
+    assert_eq!(alt_copia_teclas(b'V' as u32, "ConsoleWindowClass"), Some((VK_LSHIFT, VK_INSERT)));
+    assert_eq!(alt_copia_teclas(b'X' as u32, "ConsoleWindowClass"), None);
+    assert_eq!(alt_copia_teclas(b'C' as u32, "TerminalMacJanela"), None);
+}
+/// true = a tecla foi trocada aqui (o gancho engole a original)
+fn alt_copia(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    let vk = k.vkCode;
+    if k.dwExtraInfo == KEY_MARK {
+        return false;
+    }
+    if !down {
+        return ALT_COPIA_TECLA.compare_exchange(vk, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() && vk != 0;
+    }
+    // o AltGr chega como Ctrl+Alt: com o Ctrl apertado não é conosco
+    if !ALT_COPIA.load(Ordering::Relaxed)
+        || !matches!(vk as u8, b'C' | b'X' | b'V')
+        || k.flags.0 & LLKHF_ALTDOWN.0 == 0
+        || [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(down_now)
+        || crate::jogo::na_frente()
+        || crate::teclas::procura(crate::teclas::ALT, vk).is_some()
+    {
+        return false;
+    }
+    let Some((modk, tecla)) = alt_copia_teclas(vk, &shell::class_name(unsafe { GetForegroundWindow() })) else { return false };
+    // o Alt sai antes do atalho e volta depois (ele segue apertado); a tecla muda (0xE8) em volta não deixa o app ver um
+    // "Alt sozinho", que abriria o menu dele. Tudo num envio só: nenhuma tecla de verdade entra no meio
+    let alts: Vec<VIRTUAL_KEY> = [VK_LMENU, VK_RMENU].into_iter().filter(|&v| down_now(v)).collect();
+    const MUDA: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+    let mut seq = vec![(MUDA, false), (MUDA, true)];
+    seq.extend(alts.iter().map(|&a| (a, true)));
+    seq.extend([(modk, false), (tecla, false), (tecla, true), (modk, true)]);
+    seq.extend(alts.iter().map(|&a| (a, false)));
+    seq.extend([(MUDA, false), (MUDA, true)]);
+    let envio: Vec<INPUT> = seq
+        .into_iter()
+        .map(|(v, solta)| {
+            let mut i = INPUT { r#type: INPUT_KEYBOARD, ..Default::default() };
+            let ext = v == VK_RMENU || v == VK_INSERT;
+            i.Anonymous.ki = KEYBDINPUT { wVk: v, dwFlags: KEYBD_EVENT_FLAGS(if solta { KEYEVENTF_KEYUP.0 } else { 0 } | if ext { KEYEVENTF_EXTENDEDKEY.0 } else { 0 }), dwExtraInfo: KEY_MARK, ..Default::default() };
+            i
+        })
+        .collect();
+    unsafe { SendInput(&envio, std::mem::size_of::<INPUT>() as i32) };
+    ALT_COPIA_TECLA.store(vk, Ordering::Relaxed);
+    true
+}
 fn ensure_key_thread(needed: bool) {
     if needed && !KEY_THREAD_ON.swap(true, Ordering::Relaxed) {
         std::thread::spawn(key_thread);
@@ -621,6 +695,9 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         ALT_TAB.store(false, Ordering::Relaxed);
         return next();
+    }
+    if alt_copia(k, down) {
+        return LRESULT(1);
     }
     let full = FULL_HOOK.load(Ordering::Relaxed);
     // issue #1395: no modo "Só Dock e barra de menus" o gancho deixa o Windows tratar as combinações dele, mas o
@@ -2960,9 +3037,10 @@ fn refresh_keyboard_flags(so_dock: bool) {
     MONITOR_PADRAO.store(shell::setting("monitor_padrao", "1") != "0", Ordering::Relaxed);
     SPOT_ATALHO.store(le_atalho_spot(), Ordering::Relaxed);
     VOLUME_KEYS.store(shell::setting("volume_mac", "1") == "1", Ordering::Relaxed);
+    ALT_COPIA.store(shell::setting("alt_copia_cola", "0") == "1", Ordering::Relaxed);
     update_keyboard_remap();
     crate::substituir::sync();
-    ensure_key_thread(key_thread_needed(
+    ensure_key_thread(ALT_COPIA.load(Ordering::Relaxed) || key_thread_needed(
         so_dock,
         SELETOR_MAC.load(Ordering::Relaxed),
         FULL_HOOK.load(Ordering::Relaxed),
