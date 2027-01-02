@@ -382,6 +382,15 @@ fn desenha_bmp(b: &ID2D1Bitmap, r: RectF, alpha: f32) {
         rt().DrawBitmap(b, Some(&r), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
     }
 }
+/// a foto da página no lugar dela: vem em pixels da tela, um para um (em pontos ela saía ampliada acima de 100 %)
+fn foto_no_lugar(b: &ID2D1Bitmap, p: RectF) {
+    unsafe {
+        let (px, s_) = (b.GetPixelSize(), sc());
+        push_clip(p);
+        desenha_bmp(b, rf(p.left, p.top, p.left + px.width as f32 / s_, p.top + px.height as f32 / s_), 1.0);
+        pop_clip();
+    }
+}
 /// imagem cobrindo r (corta o que sobra embaixo/à direita, como a miniatura do Safari)
 fn desenha_bmp_cobre(b: &ID2D1Bitmap, r: RectF) {
     unsafe {
@@ -396,13 +405,12 @@ fn desenha_bmp_cobre(b: &ID2D1Bitmap, r: RectF) {
 }
 fn icone_do_site(url: &str, chave_aba: Option<u32>) -> Option<ID2D1Bitmap> {
     if let Some(id) = chave_aba {
-        if let Some(png) = a().aba(id).and_then(|t| t.icone.clone()) {
-            return bitmap((id, 0), &png);
+        if let Some(png) = a().aba(id).and_then(|t| t.icone.as_deref()) {
+            return bitmap((id, 0), png);
         }
     }
     let d = dados::dominio(url);
-    let png = a().icones_dom.get(&d)?.clone();
-    bitmap((chave_dom(&d), 2), &png)
+    bitmap((chave_dom(&d), 2), a().icones_dom.get(&d)?)
 }
 
 // ------------------------------------------------------------------ peças
@@ -1092,46 +1100,54 @@ fn barra_abas_dentro(l: &Layout) {
             let pos = posicoes_abas(canal.left + 2.0, canal.right - 2.0);
             // Animações líquidas: as abas andam e abrem espaço numa mola; a ativa é a gota da TabBar do rust-glass
             let dt = crate::liq::abas_inicio();
-            for i in 0..n {
-                let (x, w_) = pos[i];
-                let alvo = rf(x + 1.0, canal.top + 2.0, x + w_ - 1.0, canal.bottom - 2.0);
-                let ab = crate::liq::aba(a().abas[i].id, alvo, dt);
-                let rr_ = (ab.bottom - ab.top) / 2.0;
-                if i == atual {
-                    let branco = if e { mistura(fundo, rgb(255, 255, 255, 1.0), 0.16) } else { rgb(255, 255, 255, 1.0) };
-                    if let Some((g, lift)) = crate::liq::gota(ab, a().arrastando == Some(i), dt) {
-                        // parada é a pílula clara; levantada (arrastando) some no vidro da lente, desenhada no fim
-                        let k = (1.0 - lift * 1.5).max(0.0);
-                        let gr = (g.bottom - g.top) / 2.0;
-                        sombra(g, gr, k);
-                        fill(g, Cor { a: branco.a * k, ..branco }, gr);
-                        aro_vidro(g, gr, e, 0.9 * k);
-                    } else {
-                        sombra(ab, rr_, 1.0);
-                        fill(ab, branco, rr_);
-                        if a().tema == Tema::Tahoe {
-                            // a aba ativa é uma gota de vidro dentro da canaleta
-                            aro_vidro(ab, rr_, e, 0.9);
-                        }
-                    }
+            let onde: Vec<RectF> = (0..n)
+                .map(|i| {
+                    let (x, w_) = pos[i];
+                    crate::liq::aba(a().abas[i].id, rf(x + 1.0, canal.top + 2.0, x + w_ - 1.0, canal.bottom - 2.0), dt)
+                })
+                .collect();
+            for (i, ab) in onde.iter().enumerate().filter(|(i, _)| *i != atual) {
+                if quente(ab) {
+                    fill(*ab, col(0.0, 0.0, 0.0, if e { 0.15 } else { 0.04 }), (ab.bottom - ab.top) / 2.0);
+                }
+                if i + 1 != atual && i + 1 < n {
+                    fill(rf(ab.right + 0.5, ab.top + 6.0, ab.right + 1.0, ab.bottom - 6.0), col(0.0, 0.0, 0.0, if e { 0.4 } else { 0.12 }), 0.0);
+                }
+            }
+            // a pílula vem antes dos títulos: ao trocar de aba ela desliza por trás deles, que ficam parados
+            let mut levantada = false;
+            if let Some(ab) = onde.get(atual).copied() {
+                let branco = if e { mistura(fundo, rgb(255, 255, 255, 1.0), 0.16) } else { rgb(255, 255, 255, 1.0) };
+                if let Some((g, lift)) = crate::liq::gota(ab, a().arrastou && a().arrastando == Some(atual), dt) {
+                    // parada é a pílula clara; levantada (arrastando) some no vidro da lente, desenhada no fim
+                    levantada = lift > 0.0;
+                    // a mola passa um pouco do fim: na ponta a pílula não sai da canaleta
+                    let g = if levantada { g } else { rf(g.left.max(canal.left + 2.0), g.top, g.right.min(canal.right - 2.0), g.bottom) };
+                    let k = (1.0 - lift * 1.5).max(0.0);
+                    let gr = (g.bottom - g.top) / 2.0;
+                    sombra(g, gr, k);
+                    fill(g, Cor { a: branco.a * k, ..branco }, gr);
+                    aro_vidro(g, gr, e, 0.9 * k);
                 } else {
-                    if quente(&ab) {
-                        fill(ab, col(0.0, 0.0, 0.0, if e { 0.15 } else { 0.04 }), rr_);
-                    }
-                    if i + 1 != atual && i + 1 < n {
-                        fill(rf(ab.right + 0.5, ab.top + 6.0, ab.right + 1.0, ab.bottom - 6.0), col(0.0, 0.0, 0.0, if e { 0.4 } else { 0.12 }), 0.0);
+                    let rr_ = (ab.bottom - ab.top) / 2.0;
+                    sombra(ab, rr_, 1.0);
+                    fill(ab, branco, rr_);
+                    if a().tema == Tema::Tahoe {
+                        // a aba ativa é uma gota de vidro dentro da canaleta
+                        aro_vidro(ab, rr_, e, 0.9);
                     }
                 }
-                conteudo_aba(i, ab, fundo, i == atual);
+            }
+            for (i, ab) in onde.iter().enumerate().filter(|(i, _)| *i != atual || !levantada) {
+                conteudo_aba(i, *ab, fundo, i == atual);
             }
             let vivas: Vec<u32> = a().abas.iter().map(|t| t.id).collect();
             crate::liq::abas_fim(&vivas);
             // a gota levantada vira lente (presa na barra de abas); o título da aba vai nítido por cima, como os rótulos
-            // dentro da gota do rust-glass
-            if let Some(gr) = crate::liq::lente_da_gota(e, rf(r.left, r.top, r.right, r.bottom)) {
-                if atual < n {
-                    conteudo_aba(atual, gr, fundo, true);
-                }
+            // dentro da gota do rust-glass (só ali: desenhado também no lugar da aba, aparecia duas vezes)
+            if levantada {
+                let gr = crate::liq::lente_da_gota(e, rf(r.left, r.top, r.right, r.bottom)).unwrap_or(onde[atual]);
+                conteudo_aba(atual, gr, fundo, true);
             }
         }
     }
@@ -1363,13 +1379,13 @@ fn faixa_traducao(l: &Layout) {
 
 /// a foto da aba (a miniatura que a Visão de Abas usa) cobrindo `r`, com o canto `raio`
 fn foto_da_aba(id: u32, r: RectF, raio: f32) {
-    let mini = a().aba(id).and_then(|t| t.miniatura.clone());
+    let mini = a().aba(id).and_then(|t| t.miniatura.as_deref());
     sombra(r, raio.max(1.0), 2.0);
     unsafe {
         let Ok(g) = d2d().CreateRoundedRectangleGeometry(&rr(r, raio, raio)) else { return };
         let lp = D2D1_LAYER_PARAMETERS { contentBounds: r, geometricMask: std::mem::ManuallyDrop::new(g.cast().ok()), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: comum::windows::Foundation::Numerics::Matrix3x2::identity(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE };
         rt().PushLayer(&lp, None);
-        match mini.and_then(|png| bitmap((id, 1), &png)) {
+        match mini.and_then(|png| bitmap((id, 1), png)) {
             Some(b) => desenha_bmp_cobre(&b, r),
             None => fill(r, fundo_pagina(), 0.0),
         }
@@ -1676,7 +1692,7 @@ fn botoes_lateral_animando(l: &Layout) {
 /// que dobra e desfoca essa foto. Nada de fora da janela entra. Sem o Liquid Glass: a foto sob um véu fosco
 fn lateral_sobre_pagina(l: &Layout, r: RectF, rad: f32, e: bool, fundo_l: Cor) {
     let p = l.pagina;
-    let (id, mini) = (a().cur().id, a().cur().miniatura.clone());
+    let (id, mini) = (a().cur().id, a().cur().miniatura.as_deref());
     // a foto recortada no canto arredondado do painel (num retângulo ela aparecia quadrada fora da curva, nos cantos)
     let mascara = unsafe { comum::squircle::squircle(d2d(), r, rad) }.and_then(|g| unsafe {
         let gm: ID2D1Geometry = comum::windows::core::Interface::cast(&g).ok()?;
@@ -1695,8 +1711,8 @@ fn lateral_sobre_pagina(l: &Layout, r: RectF, rad: f32, e: bool, fundo_l: Cor) {
         Some(())
     });
     fill(r, fundo_l, rad);
-    if let Some(b) = mini.and_then(|png| bitmap((id, 1), &png)) {
-        desenha_bmp(&b, rf(p.left, p.top, p.left + unsafe { b.GetSize() }.width, p.top + unsafe { b.GetSize() }.height), 1.0);
+    if let Some(b) = mini.and_then(|png| bitmap((id, 1), png)) {
+        foto_no_lugar(&b, p);
     }
     if mascara.is_some() {
         unsafe {
@@ -2157,7 +2173,7 @@ fn visao_abas(p: RectF) {
         let (r, entrada) = crate::liq::cartao(a().abas[i].id, k, r, dt);
         crate::liq::camada_inicio(entrada);
         let tb = &a().abas[i];
-        let (id, url, inicio, mini) = (tb.id, tb.url.clone(), tb.inicio, tb.miniatura.clone());
+        let (id, url, inicio, mini) = (tb.id, tb.url.clone(), tb.inicio, tb.miniatura.as_deref());
         let titulo = if inicio { t("Start Page") } else if tb.titulo.is_empty() { dados::dominio(&tb.url) } else { tb.titulo.clone() };
         sombra(r, 12.0, if i == a().atual { 3.0 } else { 1.5 });
         fill(r, if e { rgb(50, 50, 52, 1.0) } else { rgb(255, 255, 255, 1.0) }, 12.0);
@@ -2166,7 +2182,7 @@ fn visao_abas(p: RectF) {
             if let Ok(g) = d2d().CreateRoundedRectangleGeometry(&rr(r, 12.0, 12.0)) {
                 let lp = D2D1_LAYER_PARAMETERS { contentBounds: corpo, geometricMask: std::mem::ManuallyDrop::new(Some(g.cast().unwrap())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: comum::windows::Foundation::Numerics::Matrix3x2::identity(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE };
                 rt().PushLayer(&lp, None);
-                if let Some(b) = mini.and_then(|png| bitmap((id, 1), &png)) {
+                if let Some(b) = mini.and_then(|png| bitmap((id, 1), png)) {
                     desenha_bmp_cobre(&b, corpo);
                 } else if inicio {
                     fill(corpo, fundo_pagina(), 0.0);
@@ -3439,7 +3455,7 @@ fn corpo() {
         Vista::Pdf => crate::pdf::desenhar(rf(l.barra.left, l.pagina.top, l.w, l.h)),
         Vista::Pagina => {
             let tb = a().cur();
-            let (inicio, id, mini) = (tb.inicio, tb.id, tb.miniatura.clone());
+            let (inicio, id, mini) = (tb.inicio, tb.id, tb.miniatura.as_deref());
             if inicio {
                 pagina_inicial(p);
             } else if crate::liq::zoom_ativo() {
@@ -3447,8 +3463,8 @@ fn corpo() {
                 fill(p, fundo_pagina(), 0.0);
             } else if (!a().sugestoes.is_empty() || crate::pagina_coberta()) && !app2d::modo_foto() {
                 // digitando no campo: a página vira a imagem dela (a janela-filha não deixa nada por cima)
-                match mini.and_then(|png| bitmap((id, 1), &png)) {
-                    Some(b) => desenha_bmp(&b, rf(p.left, p.top, p.left + unsafe { b.GetSize() }.width, p.top + unsafe { b.GetSize() }.height), 1.0),
+                match mini.and_then(|png| bitmap((id, 1), png)) {
+                    Some(b) => foto_no_lugar(&b, p),
                     None => fill(p, fundo_pagina(), 0.0),
                 }
             } else if a().erro_motor {
@@ -3458,20 +3474,27 @@ fn corpo() {
             } else if !app2d::modo_foto() && GFX.get().is_some() && crate::web_visivel() {
                 // só onde a janela do motor está agora (no meio da animação da barra lateral ela ainda tem o tamanho
                 // de antes): o resto fica com a cor da página, nunca o que está atrás da janela
-                let posta = crate::pagina_posta();
-                let p = rf(p.left.max(posta.left), p.top.max(posta.top), p.right.min(posta.right), p.bottom.min(posta.bottom));
-                // a página de verdade é a janela-filha do motor, e a swap chain do Safari fica POR CIMA das janelas-
-                // filhas: a área dela tem de ficar transparente, senão o fundo cobre a página ("não aparece nada")
-                if p.right > p.left && p.bottom > p.top {
-                    furar_pagina(&l, p);
+                // (na Tela dividida são duas páginas, cada uma com o seu furo)
+                let s_ = sc();
+                for t in a().abas.iter().filter(|t| t.quer && t.visivel) {
+                    let b = t.limites;
+                    let p = rf(p.left.max(b.left as f32 / s_), p.top.max(b.top as f32 / s_), p.right.min(b.right as f32 / s_), p.bottom.min(b.bottom as f32 / s_));
+                    // a página de verdade é a janela-filha do motor, e a swap chain do Safari fica POR CIMA das janelas-
+                    // filhas: a área dela tem de ficar transparente, senão o fundo cobre a página ("não aparece nada")
+                    if p.right > p.left && p.bottom > p.top {
+                        furar_pagina(&l, p);
+                    }
                 }
             } else if app2d::modo_foto() {
                 // a janela-filha do WebView2 não entra na foto: a imagem da página vem do motor (DevTools)
-                if let Some(b) = mini.and_then(|png| bitmap((id, 1), &png)) {
+                if let Some(b) = mini.and_then(|png| bitmap((id, 1), png)) {
                     desenha_bmp(&b, rf(p.left, p.top, p.left + unsafe { b.GetSize() }.width, p.top + unsafe { b.GetSize() }.height), 1.0);
                 } else {
                     fill(p, rgb(255, 255, 255, 1.0), 0.0);
                 }
+            } else if let Some(b) = mini.and_then(|png| bitmap((id, 1), png)) {
+                // a página está voltando e ainda não desenhou (transicao.rs)
+                foto_no_lugar(&b, p);
             }
         }
     }
@@ -5131,7 +5154,7 @@ fn previa_aba() {
     if agora.wrapping_sub(p.1) < 520 {
         return;
     }
-    let Some(png) = a().abas.get(i).and_then(|t| t.miniatura.clone()) else { return };
+    let Some(png) = a().abas.get(i).and_then(|t| t.miniatura.as_deref()) else { return };
     let s_ = sc();
     let (w, h) = ((260.0 * s_) as i32, (170.0 * s_) as i32);
     let pt0 = to_screen(a().hwnd, ((r.left + r.right) / 2.0 * s_) as i32 - w / 2, ((r.bottom + 6.0) * s_) as i32);
@@ -5139,7 +5162,7 @@ fn previa_aba() {
     if *PREVIA_FEITA.get() == Some(chave) {
         return;
     }
-    let Some(mut px) = png_bgra_wh(&png, w as u32, h as u32) else { return };
+    let Some(mut px) = png_bgra_wh(png, w as u32, h as u32) else { return };
     // cantos arredondados (alfa pré-multiplicado: fora do canto tudo zero)
     let rad = 10.0 * s_;
     for y in 0..h {

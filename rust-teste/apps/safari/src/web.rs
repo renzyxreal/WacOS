@@ -29,6 +29,9 @@ pub enum Ev {
     Foco(u32),
     Busca(i32, i32),
     Captura(u32, Vec<u8>),
+    /// a troca de página à vista (transicao.rs): a página nova desenhou; a moldura cobriu a página
+    Desenhou(u32),
+    Coberta(u32),
     Download,
     Fechar(u32),
     /// a página toca som / está muda
@@ -487,6 +490,15 @@ pub fn soltar_janela_da_aba(id: u32) {
     }
 }
 
+/// o timer que tenta abrir o motor de novo e quantas vezes já tentou (20 = 10 s)
+pub const TIMER_MOTOR: usize = 18;
+static TENTATIVAS: Global<u32> = Global::new(0);
+pub fn tentar_de_novo() {
+    *TENTATIVAS.get() += 1;
+    crate::log(&format!("motor: tentando abrir de novo ({})", TENTATIVAS.get()));
+    iniciar_motor();
+}
+
 /// cria o controlador da aba (assíncrono). Janela privada: InPrivate; perfil: um ProfileName próprio.
 pub fn criar(id: u32) {
     let Some(env) = a().env.clone() else { return };
@@ -502,12 +514,21 @@ pub fn criar(id: u32) {
             // ERROR_BUSY / ERROR_INVALID_STATE: a pasta do motor está com outro processo do motor
             let c = e.code().0 as u32;
             if c == 0x800700AA || c == 0x8007139F {
-                crate::log("motor: a pasta está com outro motor de argumentos diferentes; feche todas as janelas do Safari e abra de novo");
-                a().erro_motor = true;
-                crate::invalidar();
+                let n = TENTATIVAS.get();
+                if *n < 20 {
+                    // quase sempre é o motor da janela que acabou de fechar ainda terminando: tenta de novo daqui a pouco
+                    unsafe {
+                        SetTimer(a().hwnd, TIMER_MOTOR, 500, None);
+                    }
+                } else {
+                    crate::log("motor: a pasta está com outro motor de argumentos diferentes; feche todas as janelas do Safari e abra de novo");
+                    a().erro_motor = true;
+                    crate::invalidar();
+                }
             }
         }
         if let (true, Some(ctl)) = (hr.is_ok(), ctl) {
+            *TENTATIVAS.get() = 0;
             configurar(id, ctl);
         } else if let Some(t) = a().aba_mut(id) {
             t.criando = false;
@@ -1141,7 +1162,8 @@ var a=document.querySelector('address');if(a)r.push(a.innerText.slice(0,160));re
 /// a imagem da aba para a Visão Geral (e para o modo --foto, que não mostra a janela-filha)
 pub fn capturar(id: u32, wv: &ICoreWebView2) {
     let m = wz("Page.captureScreenshot");
-    let p = wz(r#"{"format":"png","fromSurface":true}"#);
+    // JPEG: a foto é tirada a cada troca de aba e o PNG da página inteira demorava a comprimir e a abrir
+    let p = wz(if app2d::modo_foto() { r#"{"format":"png","fromSurface":true}"# } else { r#"{"format":"jpeg","quality":85,"fromSurface":true,"optimizeForSpeed":true}"# });
     let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
         if hr.is_ok() {
             if let Some(i) = json.find("\"data\":\"") {
@@ -1156,6 +1178,31 @@ pub fn capturar(id: u32, wv: &ICoreWebView2) {
     }));
     unsafe {
         let _ = wv.CallDevToolsProtocolMethod(pc(&m), pc(&p), &h);
+    }
+}
+
+/// avisa (Ev::Desenhou) quando a página à vista já pôs um quadro na tela
+pub fn quando_desenhar(wv: &ICoreWebView2, seq: u32) {
+    let m = wz("Runtime.evaluate");
+    let p = wz(r#"{"expression":"new Promise(r=>{let n=3;const f=()=>--n?requestAnimationFrame(f):r(1);requestAnimationFrame(f)})","awaitPromise":true,"returnByValue":true}"#);
+    // com erro também avisa (a página navegou no meio): não há mais o que esperar
+    let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+        postar(Ev::Desenhou(seq));
+        Ok(())
+    }));
+    unsafe {
+        let _ = wv.CallDevToolsProtocolMethod(pc(&m), pc(&p), &h);
+    }
+}
+
+/// Recarregar: na página de erro tenta de novo o endereço que falhou (o Reload do motor só repetia a página de erro)
+pub fn recarregar(id: u32, wv: &ICoreWebView2) {
+    if let Some(u) = paginas_com_erro().remove(&id) {
+        navegar_wv(wv, &u);
+        return;
+    }
+    unsafe {
+        let _ = wv.Reload();
     }
 }
 

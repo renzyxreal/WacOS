@@ -17,6 +17,7 @@ mod senhas;
 mod sincronia;
 mod texto;
 mod traducao;
+mod transicao;
 mod liq;
 mod ui;
 mod web;
@@ -105,6 +106,13 @@ pub struct Aba {
     pub escala_texto: f64,
     /// Containers (como os do Firefox): a aba numa identidade com cookies próprios ("" = a do perfil)
     pub container: String,
+    /// a página deve estar à vista (posicionar) e está (o motor já recebeu); entre um e outro, transicao.rs
+    pub quer: bool,
+    pub visivel: bool,
+    /// onde a janela do motor foi posta por último (px da janela)
+    pub limites: RECT,
+    /// Economia de memória: o motor da aba está no nível baixo
+    pub memoria_baixa: bool,
 }
 
 pub struct Download {
@@ -241,6 +249,9 @@ pub struct App {
     pub sug_sel: i32,
     /// arrastando uma aba (índice atual dela)
     pub arrastando: Option<usize>,
+    /// onde o botão desceu na aba, e se o mouse já andou com ela (só apertar é um clique, não um arrasto)
+    pub arrasto_de: (f32, f32),
+    pub arrastou: bool,
     pub fechadas_titulos: Vec<String>,
     /// extensões do perfil (o motor diz quais; o resto vem do manifest)
     pub extensoes: Vec<extensoes::Ext>,
@@ -387,9 +398,11 @@ pub fn mostrar_aba(i: usize) {
     if i != antes {
         fechar_edicao();
     }
-    if let Some(t) = a().abas.get(antes) {
-        if let (Some(wv), false) = (t.wv.clone(), t.inicio) {
-            web::capturar(t.id, &wv);
+    if i != antes {
+        if let Some(t) = a().abas.get(antes) {
+            if let (Some(wv), true) = (t.wv.clone(), t.visivel) {
+                web::capturar(t.id, &wv);
+            }
         }
     }
     // Tela dividida: a outra aba da divisão troca de lugar com a atual; uma terceira aba desfaz a divisão
@@ -416,6 +429,36 @@ pub fn mostrar_aba(i: usize) {
     }
     posicionar();
     invalidar();
+    titulo_da_janela();
+    reconstruir_menu();
+    if i != antes {
+        focar_pagina();
+    }
+}
+
+/// o título da janela é o da aba da frente
+fn titulo_da_janela() {
+    let tt = &a().cur().titulo;
+    let w_ = wz(if tt.is_empty() { "Safari" } else { tt });
+    unsafe {
+        let _ = SetWindowTextW(a().hwnd, pc(&w_));
+    }
+}
+/// o teclado vai para a página da aba da frente (sem isto ele ficava na página escondida da aba que saiu)
+fn focar_pagina() {
+    unsafe {
+        if GetForegroundWindow() != a().hwnd {
+            return;
+        }
+        match a().cur().ctl.clone().filter(|_| a().cur().quer) {
+            Some(c) => {
+                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            None => {
+                let _ = SetFocus(a().hwnd);
+            }
+        }
+    }
 }
 
 pub fn fechar_aba(i: usize) {
@@ -434,9 +477,7 @@ pub fn fechar_aba(i: usize) {
     if t.fixada {
         salvar_fixadas();
     }
-    if let Some(c) = &t.ctl {
-        web::fechar(c);
-    }
+    transicao::fechar_motor(&t);
     a().bitmaps.retain(|k, _| k.0 != t.id);
     // a aba do vídeo em tela cheia fechou: o evento de saída dela nunca vai chegar
     if a().video_cheio && a().video_cheio_aba == t.id {
@@ -496,6 +537,11 @@ pub fn ir_para(texto: &str) {
 
 /// o retângulo da página (DIP) e as bordas da janela-filha do WebView2
 pub fn posicionar() {
+    // minimizada, a área tem uns poucos pixels: a página era refeita nesse tamanho e de novo ao voltar (o WM_SIZE da volta
+    // chama aqui)
+    if unsafe { IsIconic(a().hwnd).as_bool() } {
+        return;
+    }
     let l = ui::layout();
     let s_ = sc();
     // no modo --foto a janela fica escondida, mas o controlador continua "visível" para o Chromium desenhar a
@@ -513,7 +559,13 @@ pub fn posicionar() {
     let outra = a().dividida.map(|d| d.0);
     for (i, t) in a().abas.iter_mut().enumerate() {
         let e_outra = Some(t.id) == outra && area_outra.is_some();
-        let vis = (mostra_web && (i == atual || e_outra) && !t.inicio) || (app2d::modo_foto() && !t.inicio && i == atual);
+        t.quer = t.ctl.is_some() && ((mostra_web && (i == atual || e_outra) && !t.inicio) || (app2d::modo_foto() && !t.inicio && i == atual));
+    }
+    // a página que sai fica à vista até a que entra desenhar (transicao.rs)
+    let segurar = transicao::comecar();
+    for (i, t) in a().abas.iter_mut().enumerate() {
+        let e_outra = Some(t.id) == outra && area_outra.is_some();
+        let vis = t.quer;
         // Economia de memória: a aba à vista pede memória normal; as escondidas, pouca
         extras::nivel_de_memoria(t, vis);
         let Some(c) = &t.ctl else { continue };
@@ -535,15 +587,23 @@ pub fn posicionar() {
                 r.left = r.left.max(k);
                 r.right = r.right.min(w - k);
                 r.bottom = r.bottom.min(hh - k);
-                let _ = c.SetBounds(r);
+                if t.limites != r {
+                    t.limites = r;
+                    let _ = c.SetBounds(r);
+                }
                 if i == atual {
                     let s = s_.max(0.01);
                     *PAGINA_POSTA.lock().unwrap_or_else(|e| e.into_inner()) = (t.id, rf(r.left as f32 / s, r.top as f32 / s, r.right as f32 / s, r.bottom as f32 / s));
                 }
             }
-            let _ = c.SetIsVisible(vis);
+            if vis != t.visivel && (vis || !segurar) {
+                t.visivel = vis;
+                let _ = c.SetIsVisible(vis);
+            }
             if i == atual {
-                WEB_VISIVEL.store(vis, std::sync::atomic::Ordering::Relaxed);
+                if !segurar {
+                    furo_da_pagina(vis);
+                }
                 // no safari.log só quando muda: os limites e a visibilidade da aba atual e por que ela está escondida
                 let mut b = RECT::default();
                 let _ = c.Bounds(&mut b);
@@ -564,10 +624,11 @@ pub fn posicionar() {
         }
     }
     recortar_paginas();
-    // o motor move a janela dele depois (SetBounds é assíncrono): o recorte arredondado é refeito logo em seguida, senão
-    // ficava na posição antiga e o canto da página aparecia quadrado
+    // o motor move a janela dele depois (SetBounds é assíncrono): o recorte arredondado é conferido até ela chegar no
+    // lugar (timer 14), senão ficava na posição antiga: o canto quadrado e, ao sair da tela cheia, a página cortada
     unsafe {
-        SetTimer(a().hwnd, 14, 80, None);
+        *CONFERIDAS.get() = 0;
+        SetTimer(a().hwnd, 14, 30, None);
         // a barra lateral sobre a página: a foto embaixo do vidro é renovada enquanto ela está aberta
         if ui::lateral_sobre_aberta().is_some() {
             SetTimer(a().hwnd, 15, 700, None);
@@ -591,6 +652,15 @@ static WEB_VISIVEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn web_visivel() -> bool {
     WEB_VISIVEL.load(std::sync::atomic::Ordering::Relaxed)
 }
+pub fn furo_da_pagina(aberto: bool) {
+    WEB_VISIVEL.store(aberto, std::sync::atomic::Ordering::Relaxed);
+}
+/// quantas vezes o timer 14 já conferiu o recorte desde o último posicionar
+static CONFERIDAS: Global<u32> = Global::new(0);
+/// o recorte que cada janela do motor tem: (onde ela está, margem, raio, tamanho da janela, buracos). Igual, não é refeito: cada
+/// SetWindowRgn repinta a página
+type Recorte = (RECT, i32, i32, (i32, i32), [Option<RECT>; 2]);
+static RECORTES: Global<Option<HashMap<isize, Recorte>>> = Global::new(None);
 fn a_vista() -> Vista {
     a().vista
 }
@@ -746,11 +816,15 @@ pub fn margem_borda() -> i32 {
 
 /// as janelas-filhas do WebView2 (a página) ganham o mesmo canto da janela por dentro do fio: sem isso, nos cantos de
 /// baixo a página cobria a borda e a curva ficava serrilhada
-pub fn recortar_paginas() {
+///
+/// Devolve se todas as páginas à vista já chegaram no lugar pedido (o motor move a janela dele depois do SetBounds)
+pub fn recortar_paginas() -> bool {
     let h = a().hwnd;
-    if h.0.is_null() || app2d::modo_foto() {
-        return;
+    if h.0.is_null() || app2d::modo_foto() || unsafe { IsIconic(h).as_bool() } {
+        return true;
     }
+    let mut no_lugar = true;
+    let feitos = RECORTES.get().get_or_insert_with(HashMap::new);
     let k = margem_borda();
     unsafe {
         let mut wr = RECT::default();
@@ -768,37 +842,43 @@ pub fn recortar_paginas() {
         } else {
             None
         };
-        let mut f = GetWindow(h, GW_CHILD).unwrap_or_default();
-        while !f.0.is_null() {
-            // só as do motor: o campo de endereço também é janela-filha (recortado, ele sumia)
-            let mut cls = [0u16; 64];
-            let n = GetClassNameW(f, &mut cls);
-            if String::from_utf16_lossy(&cls[..n.max(0) as usize]).starts_with("Chrome_WidgetWin") {
-                if k == 0 && buraco.is_none() && buraco_lateral.is_none() {
-                    let _ = SetWindowRgn(f, None, true);
-                } else {
-                    let mut cr = RECT::default();
-                    let _ = GetWindowRect(f, &mut cr);
-                    let mut pt0 = POINT { x: cr.left, y: cr.top };
-                    let _ = ScreenToClient(h, &mut pt0);
-                    let rg = if k == 0 {
-                        CreateRectRgn(0, 0, cr.right - cr.left, cr.bottom - cr.top)
-                    } else {
-                        let rg = regiao_squircle(wr.right - 2 * k, wr.bottom - 2 * k, raio);
-                        let _ = OffsetRgn(rg, k - pt0.x, k - pt0.y);
-                        rg
-                    };
-                    for b in buraco.iter().chain(buraco_lateral.iter()) {
-                        let fura = CreateRectRgn(b.left - pt0.x, b.top - pt0.y, b.right - pt0.x, b.bottom - pt0.y);
-                        let _ = CombineRgn(rg, rg, fura, RGN_DIFF);
-                        let _ = DeleteObject(fura);
-                    }
-                    let _ = SetWindowRgn(f, rg, true);
-                }
+        // só as do motor: o campo de endereço também é janela-filha (recortado, ele sumia)
+        let filhas = transicao::janelas_do_motor();
+        feitos.retain(|f, _| filhas.iter().any(|x| x.0 as isize == *f));
+        for f in filhas {
+            let mut cr = RECT::default();
+            let _ = GetWindowRect(f, &mut cr);
+            let mut pt0 = POINT { x: cr.left, y: cr.top };
+            let _ = ScreenToClient(h, &mut pt0);
+            let onde = RECT { left: pt0.x, top: pt0.y, right: pt0.x + cr.right - cr.left, bottom: pt0.y + cr.bottom - cr.top };
+            if IsWindowVisible(f).as_bool() && !a().abas.iter().any(|t| t.visivel && t.limites == onde) {
+                no_lugar = false;
             }
-            f = GetWindow(f, GW_HWNDNEXT).unwrap_or_default();
+            let chave: Recorte = (onde, k, raio, (wr.right, wr.bottom), [buraco, buraco_lateral]);
+            if feitos.get(&(f.0 as isize)) == Some(&chave) {
+                continue;
+            }
+            feitos.insert(f.0 as isize, chave);
+            if k == 0 && buraco.is_none() && buraco_lateral.is_none() {
+                let _ = SetWindowRgn(f, None, true);
+            } else {
+                let rg = if k == 0 {
+                    CreateRectRgn(0, 0, cr.right - cr.left, cr.bottom - cr.top)
+                } else {
+                    let rg = regiao_squircle(wr.right - 2 * k, wr.bottom - 2 * k, raio);
+                    let _ = OffsetRgn(rg, k - pt0.x, k - pt0.y);
+                    rg
+                };
+                for b in buraco.iter().chain(buraco_lateral.iter()) {
+                    let fura = CreateRectRgn(b.left - pt0.x, b.top - pt0.y, b.right - pt0.x, b.bottom - pt0.y);
+                    let _ = CombineRgn(rg, rg, fura, RGN_DIFF);
+                    let _ = DeleteObject(fura);
+                }
+                let _ = SetWindowRgn(f, rg, true);
+            }
         }
     }
+    no_lugar
 }
 
 // ------------------------------------------------------------------ comandos (menus, atalhos, botões)
@@ -1345,9 +1425,7 @@ pub fn comando(c: u16) {
         }
         RECARREGAR => {
             if let Some(wv) = wv_atual() {
-                unsafe {
-                    let _ = wv.Reload();
-                }
+                web::recarregar(a().cur().id, &wv);
             }
         }
         RECARREGAR_LIMPO => {
@@ -1893,9 +1971,7 @@ pub fn trocar_grupo(k: usize) {
     let fix = a().abas.iter().take_while(|t| t.fixada).count();
     while a().abas.len() > fix {
         let t = a().abas.pop().unwrap();
-        if let Some(c) = &t.ctl {
-            web::fechar(c);
-        }
+        transicao::fechar_motor(&t);
         a().bitmaps.retain(|kk, _| kk.0 != t.id);
     }
     a().grupo = novo;
@@ -2261,7 +2337,8 @@ pub fn busca_mudou(texto: String, enter: bool) {
 
 fn capturar_todas() {
     for t in &a().abas {
-        if let (Some(wv), false) = (&t.wv, t.inicio) {
+        // as escondidas não mudam: a foto de quando saíram ainda vale
+        if let (Some(wv), false) = (&t.wv, t.inicio || (!t.visivel && t.miniatura.is_some())) {
             web::capturar(t.id, wv);
         }
     }
@@ -2308,7 +2385,14 @@ fn hist_menu() -> Vec<dados::Link> {
         .clone()
 }
 
+/// o menu mudou: refeito uma vez daqui a pouco. Uma página carregando muda o título, o som e o histórico várias vezes
+/// seguidas, e cada montagem lê arquivos do perfil e percorre as janelas abertas
 pub fn reconstruir_menu() {
+    unsafe {
+        SetTimer(a().hwnd, 17, 60, None);
+    }
+}
+fn montar_menu() {
     use cmd::*;
     unsafe {
         let Ok(bar) = CreateMenu() else { return };
@@ -2573,11 +2657,7 @@ fn ao_evento(e: web::Ev) {
                 t.titulo = s;
             }
             if a().aba(id).is_some_and(|t| t.id == a().cur().id) {
-                let tt = a().cur().titulo.clone();
-                let w_ = wz(if tt.is_empty() { "Safari" } else { &tt });
-                unsafe {
-                    let _ = SetWindowTextW(a().hwnd, pc(&w_));
-                }
+                titulo_da_janela();
             }
             reconstruir_menu();
             invalidar();
@@ -2656,6 +2736,10 @@ fn ao_evento(e: web::Ev) {
             let privado = a().privado;
             if let Some(t) = a().aba_mut(id) {
                 t.carregando = false;
+                // carregou escondida: a foto que ela tinha é da página anterior
+                if !t.visivel && !app2d::modo_foto() {
+                    t.miniatura = None;
+                }
                 if !privado && !t.inicio {
                     dados::anotar_visita(&t.titulo, &t.url);
                     let l = dados::Link { titulo: t.titulo.clone(), url: t.url.clone(), quando: dados::agora(), ..Default::default() };
@@ -2728,6 +2812,8 @@ fn ao_evento(e: web::Ev) {
                 web::soltar_janela(origem);
             }
         }
+        Ev::Desenhou(seq) => transicao::desenhou(seq),
+        Ev::Coberta(seq) => transicao::coberta(seq),
         Ev::Busca(n, i) => {
             if let Some(b) = &mut a().busca {
                 b.total = n;
@@ -3226,7 +3312,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 invalidar();
                 return LRESULT(1);
             }
-            WM_PAINT => return wm_paint(h, pintar_medindo),
+            WM_PAINT => {
+                let r = wm_paint(h, pintar_medindo);
+                transicao::quadro_pintado();
+                return r;
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
                 on_size(l);
@@ -3345,8 +3435,28 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
                 if w_.0 == 14 {
-                    let _ = KillTimer(h, 14);
-                    recortar_paginas();
+                    // três conferidas (a janela do motor pode nem ter começado a andar) e, se ela não chegou, até 3 s
+                    let n = CONFERIDAS.get();
+                    *n += 1;
+                    let no_lugar = recortar_paginas();
+                    // (redimensionando, o desenho chega um pouco depois da página: só confere com ela parada)
+                    if no_lugar && *n >= 2 {
+                        transicao::repor_desenho();
+                    }
+                    if (no_lugar && *n >= 3) || *n >= 100 {
+                        let _ = KillTimer(h, 14);
+                    }
+                }
+                if w_.0 == web::TIMER_MOTOR {
+                    let _ = KillTimer(h, web::TIMER_MOTOR);
+                    web::tentar_de_novo();
+                }
+                if w_.0 == transicao::TIMER {
+                    transicao::terminar();
+                }
+                if w_.0 == 17 {
+                    let _ = KillTimer(h, 17);
+                    montar_menu();
                 }
                 if w_.0 == 12 {
                     // o painel de vidro esperou a foto da página e ela não veio: abre sem cobrir a página
@@ -3432,6 +3542,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let s_ = sc();
                 let p = (get_x_lparam(l) as f32 / s_, get_y_lparam(l) as f32 / s_);
                 if a().arrastando.is_some() && w_.0 & 1 != 0 {
+                    let de = a().arrasto_de;
+                    a().arrastou |= (p.0 - de.0).abs() > 4.0 || (p.1 - de.1).abs() > 4.0;
                     arrastar_aba_para(p.0, p.1);
                 }
                 if ui::campo_ativo() && w_.0 & 1 != 0 {
@@ -3505,6 +3617,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if m == WM_LBUTTONDOWN && !a().editando {
                     if let Some((_, Acao::Aba(i))) = a().hits.clone().iter().rev().find(|(r, _)| in_rect(r, x, y)) {
                         a().arrastando = Some(*i);
+                        a().arrasto_de = (x, y);
+                        a().arrastou = false;
                         SetCapture(h);
                     }
                 }
@@ -3741,6 +3855,8 @@ fn main() {
         sugestoes: Vec::new(),
         sug_sel: -1,
         arrastando: None,
+        arrasto_de: (0.0, 0.0),
+        arrastou: false,
         fechadas_titulos: Vec::new(),
         extensoes: Vec::new(),
         ext_carregadas: false,
@@ -3905,7 +4021,7 @@ fn main() {
             a().mouse = (v[0], v[1]);
         }
     }
-    reconstruir_menu();
+    montar_menu();
     if web::tem_runtime() {
         web::iniciar();
     } else {
