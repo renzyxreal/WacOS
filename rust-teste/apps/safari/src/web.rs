@@ -70,6 +70,10 @@ pub enum Ev {
     ErroTraducao(u32),
     /// a página enviou um formulário com senha: (site, usuário, senha)
     SalvarSenha(String, String, String),
+    /// ⇧ + clique num link: vai para a Lista de Leitura
+    LerDepois(String),
+    /// a página da aba tem (ou não) um artigo para o Leitor
+    Artigo(u32, bool),
     /// a resposta do Windows Hello (None: sem Hello) e onde fica o botão (para o campo da senha da conta)
     Desbloqueio(Option<bool>, f32, f32, f32, f32),
 }
@@ -357,7 +361,7 @@ fn pwstr(p: PWSTR) -> String {
     unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
     s
 }
-fn texto_de(f: impl FnOnce(*mut PWSTR) -> comum::windows::core::Result<()>) -> String {
+pub fn texto_de(f: impl FnOnce(*mut PWSTR) -> comum::windows::core::Result<()>) -> String {
     let mut p = PWSTR::null();
     if f(&mut p).is_ok() {
         pwstr(p)
@@ -727,7 +731,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             &mut tk0,
         );
         if let Ok(st) = wv.Settings() {
-            let _ = st.SetIsStatusBarEnabled(true);
+            let _ = st.SetIsStatusBarEnabled(a().ajustes.barra_status);
             let _ = st.SetAreDevToolsEnabled(true);
             let _ = st.SetIsZoomControlEnabled(true);
             if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
@@ -872,8 +876,15 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                     // Ajustes > Segurança > Bloquear janelas pop-up: só abre o que a pessoa pediu (clique)
                     let mut pediu = BOOL(1);
                     let _ = args.IsUserInitiated(&mut pediu);
-                    if a().ajustes.bloquear_popups && !pediu.as_bool() {
+                    // (Ajustes > Sites > Janelas Pop-up: a escolha do site vale mais)
+                    let regra = a().aba(id).and_then(|t| dados::permissao_do_site(&dados::dominio(&t.url), "popups"));
+                    if !pediu.as_bool() && regra == Some(false) {
+                        // bloqueado sem aviso
+                    } else if a().ajustes.bloquear_popups && !pediu.as_bool() && regra.is_none() {
                         postar(Ev::PopupBloqueado(u));
+                    } else if pediu.as_bool() && crate::shift() && !crate::ctrl_pressionado() && !crate::alt() && u.starts_with("http") && a().app_web.is_empty() && PEDIU_ABA.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                        // ⇧ + clique: Adicionar Link à Lista de Leitura, como no Safari
+                        postar(Ev::LerDepois(u));
                     } else {
                         let do_menu = PEDIU_ABA.swap(0, std::sync::atomic::Ordering::Relaxed);
                         let (mut tam, mut lugar) = (BOOL(0), BOOL(0));
@@ -1282,14 +1293,21 @@ var m=document.querySelector('meta[name="theme-color"]');return r||(m?m.content:
 }
 
 /// Buscar na página: window.find e a contagem pelo texto (o WebView2 desta versão não tem a API de busca)
-pub fn buscar(wv: &ICoreWebView2, termo: &str, voltar: bool, novo: bool) {
+/// há texto de artigo bastante para o Leitor? (as mesmas partes da página que ele procura)
+pub fn detectar_artigo(id: u32) {
+    let Some(wv) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    let js = r#"(function(){var c=[].slice.call(document.querySelectorAll('article,main,[role=main],.post,.entry-content,.article,#content,.content')),m=c.length?600:1500;
+if(!c.length&&document.body)c=[document.body];return c.some(function(e){var n=0,p=e.querySelectorAll('p');for(var i=0;i<p.length&&n<m;i++){var l=(p[i].textContent||'').trim().length;if(l>40)n+=l;}return n>=m;});})()"#;
+    script(&wv, js, move |r| postar(Ev::Artigo(id, r.trim() == "true")));
+}
+pub fn buscar(wv: &ICoreWebView2, termo: &str, voltar: bool, novo: bool, comeco: bool) {
     // o termo vira uma string JS pelo serde (aspas, barras, \r e qualquer outro caractere colado)
     let t = serde_json::to_string(&termo.replace(['\r', '\n'], " ")).unwrap_or_else(|_| "\"\"".into());
     let js = format!(
         r#"(function(){{var q={t};if(!q){{getSelection().removeAllRanges();return [0,0];}}
-var tx=(document.body&&document.body.innerText||'').toLowerCase(),n=0,p=0,ql=q.toLowerCase();while((p=tx.indexOf(ql,p))>=0){{n++;p+=ql.length;}}
+var pal=/[\p{{L}}\p{{N}}_]/u,tx=(document.body&&document.body.innerText||'').toLowerCase(),n=0,p=0,ql=q.toLowerCase();while((p=tx.indexOf(ql,p))>=0){{if(!({comeco}&&p>0&&pal.test(tx[p-1])))n++;p+=ql.length;}}
 if({novo}){{getSelection().removeAllRanges();window.__sfI=0;}}
-var ok=window.find(q,false,{voltar},true,false,false,false);
+var ok=false,t=0;do{{ok=window.find(q,false,{voltar},true,false,false,false);var g=ok&&{comeco}&&getSelection().rangeCount&&getSelection().getRangeAt(0);}}while(g&&g.startContainer.nodeType==3&&g.startOffset>0&&pal.test(g.startContainer.data[g.startOffset-1])&&n>0&&++t<2000);
 window.__sfI=ok?(((window.__sfI||0)+({voltar}?-1:1)+n-1)%Math.max(n,1))+1:0;if({novo}&&ok)window.__sfI=1;
 return [n,window.__sfI];}})()"#
     );
@@ -1616,6 +1634,7 @@ pub fn aplicar_seguranca() {
         unsafe {
             if let Ok(st) = wv.Settings() {
                 let _ = st.SetIsScriptEnabled(a().ajustes.javascript);
+                let _ = st.SetIsStatusBarEnabled(a().ajustes.barra_status);
                 if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
                     let _ = s4.SetIsPasswordAutosaveEnabled(false);
                     let _ = s4.SetIsGeneralAutofillEnabled(a().ajustes.autofill_geral);

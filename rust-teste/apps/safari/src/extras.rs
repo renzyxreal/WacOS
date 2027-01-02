@@ -221,6 +221,8 @@ pub enum Sobre {
     /// resumindo (o título e o serviço): o painel abre já e fechar cancela
     Resumindo(String, String),
     Tarefas(Vec<Processo>),
+    /// uma folha com campos e botões (folhas.rs)
+    Folha(crate::folhas::Folha),
 }
 
 /// Compartilhar > Código QR: o endereço da página num QR (qrcodegen, correção média)

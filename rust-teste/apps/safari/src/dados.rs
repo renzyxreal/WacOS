@@ -41,7 +41,7 @@ pub fn limpar_restos_antigos() {
 /// o perfil em uso: favoritos, histórico, Lista de Leitura, abas fixadas, sessão, privacidade e o vínculo com o
 /// Chrome são de cada perfil (o "Personal" fica na raiz, como antes; os outros em perfis\<nome>)
 static PERFIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-const DO_PERFIL: &[&str] = &["ext_verificado.txt", "grupos.txt", "abas_sem_grupo.txt", "permissoes.txt", "zoom_sites.txt", "leitor_sites.txt", "favoritos.txt", "leitura.txt", "historico.txt", "fixadas.txt", "sessao.txt", "privacidade.txt", "chrome.txt", "extensoes.txt", "extensoes_pendentes.txt", "extensoes_ocultas.txt", "senhas_nunca.txt", "senhas_apagadas.txt", "limpar_pendente.txt", "destaques.txt"];
+const DO_PERFIL: &[&str] = &["ext_verificado.txt", "pastas.txt", "janelas_fechadas.txt", "grupos.txt", "abas_sem_grupo.txt", "permissoes.txt", "zoom_sites.txt", "leitor_sites.txt", "favoritos.txt", "leitura.txt", "historico.txt", "fixadas.txt", "sessao.txt", "privacidade.txt", "chrome.txt", "extensoes.txt", "extensoes_pendentes.txt", "extensoes_ocultas.txt", "senhas_nunca.txt", "senhas_apagadas.txt", "limpar_pendente.txt", "destaques.txt"];
 
 pub fn usar_perfil(p: &str) {
     *PERFIL.lock().unwrap() = p.to_string();
@@ -113,6 +113,8 @@ pub struct Link {
     pub pasta: String,
     pub lido: bool,
     pub offline: String,
+    /// favoritos: a descrição (Adicionar Favorito…)
+    pub descricao: String,
 }
 
 // ---------------------------------------------------------------- favoritos
@@ -142,12 +144,13 @@ pub fn favoritos() -> Vec<Link> {
             let t = p.next()?.to_string();
             let u = p.next()?.to_string();
             let pasta = p.next().unwrap_or("").to_string();
-            (!u.is_empty()).then_some(Link { titulo: t, url: u, quando: 0, pasta, ..Default::default() })
+            let descricao = p.next().unwrap_or("").to_string();
+            (!u.is_empty()).then_some(Link { titulo: t, url: u, quando: 0, pasta, descricao, ..Default::default() })
         })
         .collect()
 }
 pub fn salvar_favoritos(v: &[Link]) {
-    gravar("favoritos.txt", &v.iter().map(|l| format!("{}\t{}\t{}", limpa(&l.titulo), limpa(&l.url), limpa(&l.pasta))).collect::<Vec<_>>());
+    gravar("favoritos.txt", &v.iter().map(|l| format!("{}\t{}\t{}\t{}", limpa(&l.titulo), limpa(&l.url), limpa(&l.pasta), limpa(&l.descricao))).collect::<Vec<_>>());
 }
 
 // ---------------------------------------------------------------- lista de leitura
@@ -186,6 +189,30 @@ pub fn pastas(v: &[Link]) -> Vec<String> {
         }
     }
     out
+}
+
+/// as pastas dos favoritos com as que ainda estão vazias (só o nome delas fica guardado)
+pub fn pastas_todas(v: &[Link]) -> Vec<String> {
+    let mut out = pastas(v);
+    for p in ler("pastas.txt") {
+        if !p.trim().is_empty() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+pub fn criar_pasta(nome: &str) {
+    let mut v = ler("pastas.txt");
+    let nome = limpa(nome);
+    if !v.contains(&nome) {
+        v.push(nome);
+        gravar("pastas.txt", &v);
+    }
+}
+pub fn esquecer_pasta(nome: &str) {
+    let mut v = ler("pastas.txt");
+    v.retain(|x| x != nome);
+    gravar("pastas.txt", &v);
 }
 
 /// favoritos em HTML (o formato que Safari, Chrome e Firefox exportam e importam)
@@ -416,11 +443,13 @@ pub fn pasta_offline() -> PathBuf {
 pub fn limpar_historico() {
     let _ = std::fs::remove_file(arq("historico.txt"));
     let _ = std::fs::remove_file(arq("privacidade.txt"));
+    let _ = std::fs::remove_file(arq("janelas_fechadas.txt"));
 }
 /// History > Clear History… com um período: tira as visitas a partir de `desde` (segundos desde 1970)
 pub fn limpar_historico_desde(desde: i64) {
     let ficam: Vec<String> = ler("historico.txt").into_iter().filter(|x| x.split('\t').next().and_then(|q| q.parse::<i64>().ok()).is_some_and(|q| q < desde)).collect();
     gravar("historico.txt", &ficam);
+    salvar_janelas_fechadas(&janelas_fechadas().into_iter().filter(|j| j.0 < desde).collect::<Vec<_>>());
 }
 /// os sites mais visitados (por domínio), para a Página Inicial
 pub fn frequentes(h: &[Link], n: usize) -> Vec<Link> {
@@ -595,6 +624,12 @@ pub struct Ajustes {
     /// janelas e abas novas abrem com: inicio (Página Inicial) | vazia | home (a página inicial escolhida)
     pub abrir_aba: String,
     pub homepage: String,
+    /// o endereço do link embaixo da janela
+    pub barra_status: bool,
+    /// em tela cheia a barra de ferramentas fica à vista
+    pub barra_tela_cheia: bool,
+    /// o buscador das janelas privadas (vazio: o mesmo)
+    pub motor_privado: String,
 }
 impl Default for Ajustes {
     fn default() -> Self {
@@ -654,6 +689,9 @@ impl Default for Ajustes {
             inicial_favoritos: true,
             abrir_aba: "inicio".into(),
             homepage: String::new(),
+            barra_status: true,
+            barra_tela_cheia: false,
+            motor_privado: String::new(),
         }
     }
 }
@@ -718,6 +756,9 @@ pub fn ajustes() -> Ajustes {
             "inicial_favoritos" => a.inicial_favoritos = b,
             "abrir_aba" => a.abrir_aba = v.trim().into(),
             "homepage" => a.homepage = v.trim().into(),
+            "barra_status" => a.barra_status = b,
+            "barra_tela_cheia" => a.barra_tela_cheia = b,
+            "motor_privado" => a.motor_privado = v.trim().into(),
             _ => {}
         }
     }
@@ -783,6 +824,9 @@ pub fn salvar_ajustes(a: &Ajustes) {
             format!("inicial_favoritos={}", b(a.inicial_favoritos)),
             format!("abrir_aba={}", a.abrir_aba),
             format!("homepage={}", limpa(&a.homepage)),
+            format!("barra_status={}", b(a.barra_status)),
+            format!("barra_tela_cheia={}", b(a.barra_tela_cheia)),
+            format!("motor_privado={}", a.motor_privado),
         ],
     );
 }
@@ -965,6 +1009,15 @@ mod testes {
         assert!((agora() - q).abs() < 5);
     }
     #[test]
+    fn uma_linha_em_branco_separa_as_janelas() {
+        let l = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
+        let j = janelas_da_sessao(&l("https://a.com/\t5\nhttps://b.com/\t6\n\nhttps://c.com/\t7\n\n"));
+        assert_eq!(j, vec![vec![("https://a.com/".to_string(), 5), ("https://b.com/".to_string(), 6)], vec![("https://c.com/".to_string(), 7)]]);
+        // gravado antes das linhas em branco: uma janela só
+        assert_eq!(janelas_da_sessao(&l("https://a.com/\t5\nhttps://b.com/\t6")).len(), 1);
+        assert!(janelas_da_sessao(&[]).is_empty());
+    }
+    #[test]
     fn senha_so_no_mesmo_site() {
         let s = |u: &str| site_da_senha(u);
         assert_eq!(s("https://www.banco.com/entrar?x=1").as_deref(), Some("banco.com"));
@@ -1003,19 +1056,13 @@ fn pasta_sessao() -> PathBuf {
     let _ = std::fs::create_dir_all(&p);
     p
 }
-/// (endereço, quando a aba foi vista pela última vez)
-pub fn sessao() -> Vec<(String, i64)> {
-    let mut v: Vec<String> = ler("sessao.txt").into_iter().filter(|s| !s.trim().is_empty()).collect();
-    if let Ok(rd) = std::fs::read_dir(pasta_sessao()) {
-        let mut arqs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        arqs.sort();
-        for a in arqs {
-            if let Ok(s) = std::fs::read_to_string(&a) {
-                v.extend(s.lines().filter(|l| !l.trim().is_empty()).map(str::to_string));
-            }
-        }
-    }
-    v.iter().map(|l| aba_da_sessao(l)).collect()
+/// as janelas da última sessão, cada uma com as abas: (endereço, quando a aba foi vista pela última vez)
+pub fn sessao() -> Vec<Vec<(String, i64)>> {
+    janelas_da_sessao(&ler("sessao.txt"))
+}
+/// uma linha em branco separa as janelas (o arquivo de antes, sem elas, é uma janela só)
+fn janelas_da_sessao(linhas: &[String]) -> Vec<Vec<(String, i64)>> {
+    linhas.split(|l| l.trim().is_empty()).filter(|j| !j.is_empty()).map(|j| j.iter().map(|l| aba_da_sessao(l)).collect()).collect()
 }
 /// uma linha da sessão: endereço e hora, separados por tab (as gravadas antes não têm a hora: contam de agora)
 fn aba_da_sessao(l: &str) -> (String, i64) {
@@ -1048,6 +1095,7 @@ pub fn virar_sessao_anterior() {
     for a in &arqs {
         if let Ok(s) = std::fs::read_to_string(a) {
             v.extend(s.lines().filter(|l| !l.trim().is_empty()).map(str::to_string));
+            v.push(String::new());
         }
     }
     gravar("sessao.txt", &v);
@@ -1055,10 +1103,59 @@ pub fn virar_sessao_anterior() {
         let _ = std::fs::remove_file(a);
     }
 }
-/// a sessão foi reaberta: começa uma nova
+/// a sessão foi reaberta: começa uma nova (os arquivos das janelas abertas agora ficam)
 pub fn limpar_sessao() {
     let _ = std::fs::remove_file(arq("sessao.txt"));
-    let _ = std::fs::remove_dir_all(pasta_sessao());
+}
+/// as abas que uma janela nova deve abrir, num arquivo que ela lê e apaga (`--abas-de`): vão com a hora de cada uma e
+/// sem o limite de tamanho da linha de comando
+pub fn pedido_de_janela(v: &[(String, i64)]) -> Option<PathBuf> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = pasta_sessao().join(format!("{}-{n}.abrir", std::process::id()));
+    std::fs::write(&p, v.iter().map(|(u, q)| format!("{}\t{q}", limpa(u))).collect::<Vec<_>>().join("\r\n")).ok()?;
+    Some(p)
+}
+pub fn ler_pedido_de_janela(p: &str) -> Vec<(String, i64)> {
+    let p = PathBuf::from(p);
+    // só os arquivos que o próprio Safari deixa na pasta da sessão
+    if p.extension().is_none_or(|x| x != "abrir") || p.parent() != Some(pasta_sessao().as_path()) {
+        return Vec::new();
+    }
+    let s = std::fs::read_to_string(&p).unwrap_or_default();
+    let _ = std::fs::remove_file(&p);
+    s.lines().filter(|l| !l.trim().is_empty()).map(aba_da_sessao).collect()
+}
+
+/// as últimas janelas fechadas (Histórico > Reabrir Última Janela Fechada), a mais nova no fim: quando fechou e as abas
+pub fn janelas_fechadas() -> Vec<(i64, Vec<String>)> {
+    ler("janelas_fechadas.txt")
+        .iter()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let q = p.next()?.parse().ok()?;
+            let v: Vec<String> = p.filter(|u| !u.is_empty()).map(str::to_string).collect();
+            (!v.is_empty()).then_some((q, v))
+        })
+        .collect()
+}
+fn salvar_janelas_fechadas(v: &[(i64, Vec<String>)]) {
+    gravar("janelas_fechadas.txt", &v.iter().map(|(q, us)| format!("{q}\t{}", us.iter().map(|u| limpa(u)).collect::<Vec<_>>().join("\t"))).collect::<Vec<_>>());
+}
+pub fn guardar_janela_fechada(urls: Vec<String>) {
+    if urls.is_empty() {
+        return;
+    }
+    let mut v = janelas_fechadas();
+    v.push((agora(), urls));
+    let k = v.len().saturating_sub(10);
+    salvar_janelas_fechadas(&v[k..]);
+}
+pub fn tirar_janela_fechada() -> Option<Vec<String>> {
+    let mut v = janelas_fechadas();
+    let j = v.pop()?.1;
+    salvar_janelas_fechadas(&v);
+    Some(j)
 }
 
 /// sugestões do campo de endereço: favoritos e histórico que batem com o que foi digitado
@@ -1130,7 +1227,11 @@ pub fn salvar_permissoes(v: &[(String, String, bool)]) {
 }
 /// as respostas dadas numa janela privada: só na memória (cada janela é um processo, somem ao fechar)
 static PERMISSOES_SESSAO: std::sync::Mutex<Vec<(String, String, bool)>> = std::sync::Mutex::new(Vec::new());
+/// a resposta do site ou, sem ela, a de "Ao visitar outros sites" (Ajustes > Sites), guardada no site "*"
 pub fn permissao(dom: &str, tipo: &str) -> Option<bool> {
+    permissao_do_site(dom, tipo).or_else(|| permissao_do_site("*", tipo))
+}
+pub fn permissao_do_site(dom: &str, tipo: &str) -> Option<bool> {
     let da_sessao = PERMISSOES_SESSAO.lock().ok().and_then(|v| v.iter().find(|x| x.0 == dom && x.1 == tipo).map(|x| x.2));
     da_sessao.or_else(|| permissoes().into_iter().find(|x| x.0 == dom && x.1 == tipo).map(|x| x.2))
 }
@@ -1147,6 +1248,18 @@ pub fn guardar_permissao(dom: &str, tipo: &str, sim: bool) {
     v.push((dom.to_string(), tipo.to_string(), sim));
     salvar_permissoes(&v);
 }
+/// None volta a perguntar
+pub fn mudar_permissao(dom: &str, tipo: &str, v: Option<bool>, privado: bool) {
+    if let Ok(mut s) = PERMISSOES_SESSAO.lock() {
+        s.retain(|x| !(x.0 == dom && x.1 == tipo));
+    }
+    match v {
+        Some(sim) if privado => guardar_permissao_sessao(dom, tipo, sim),
+        Some(sim) => guardar_permissao(dom, tipo, sim),
+        None if privado => {}
+        None => salvar_permissoes(&permissoes().into_iter().filter(|x| !(x.0 == dom && x.1 == tipo)).collect::<Vec<_>>()),
+    }
+}
 /// zoom lembrado por site
 pub fn zoom_sites() -> Vec<(String, f64)> {
     ler("zoom_sites.txt").iter().filter_map(|l| l.split_once('\t').and_then(|(d, z)| Some((d.to_string(), z.parse().ok()?)))).collect()
@@ -1158,9 +1271,6 @@ pub fn guardar_zoom(dom: &str, z: f64) {
         v.push((dom.to_string(), z));
     }
     gravar("zoom_sites.txt", &v.iter().map(|(d, z)| format!("{d}\t{z}")).collect::<Vec<_>>());
-}
-pub fn remover_zoom(dom: &str) {
-    guardar_zoom(dom, 1.0);
 }
 /// sites que abrem no Leitor sozinhos
 pub fn leitor_sites() -> Vec<String> {

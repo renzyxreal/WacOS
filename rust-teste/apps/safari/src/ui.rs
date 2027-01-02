@@ -1481,6 +1481,26 @@ fn conteudo_aba(i: usize, ab: RectF, fundo: Cor, ativa: bool) {
     }
 }
 
+/// os botões da barra de favoritos que não couberam
+static RESTO_FAVS: Global<Vec<(String, Acao)>> = Global::new(Vec::new());
+pub fn menu_favoritos_resto(r: RectF) {
+    let pastas = dados::pastas_todas(&a().favoritos);
+    let mut itens: Vec<Item> = Vec::new();
+    for (nome, ac) in RESTO_FAVS.get().iter() {
+        match ac {
+            Acao::Link(_, i) => itens.push(Item::new(nome.clone(), 1 + *i as i32)),
+            Acao::Pasta(k) => {
+                let Some(p) = pastas.get(*k) else { continue };
+                let dentro: Vec<Item> = a().favoritos.iter().enumerate().filter(|(_, f)| f.pasta == *p).map(|(i, f)| Item::new(f.titulo.clone(), 1 + i as i32)).collect();
+                itens.push(if dentro.is_empty() { Item::new(nome.clone(), 0).disabled(true) } else { Item::new(nome.clone(), 0).sub(dentro) });
+            }
+            _ => {}
+        }
+    }
+    if let Some(u) = a().favoritos.get((menu_em(r, &itens) - 1) as usize).map(|f| f.url.clone()) {
+        crate::ir_para(&u);
+    }
+}
 fn barra_favoritos(l: &Layout) {
     let r = l.favs;
     if r.bottom <= r.top {
@@ -1492,12 +1512,26 @@ fn barra_favoritos(l: &Layout) {
     let mut x = r.left + 12.0;
     let favs = a().favoritos.clone();
     let mut botoes: Vec<(String, Acao, bool)> = favs.iter().enumerate().filter(|(_, f)| f.pasta.is_empty()).map(|(i, f)| (f.titulo.clone(), Acao::Link(4, i), false)).collect();
-    for (k, pn) in dados::pastas(&favs).into_iter().enumerate() {
+    for (k, pn) in dados::pastas_todas(&favs).into_iter().enumerate() {
         botoes.push((pn, Acao::Pasta(k), true));
     }
-    for (titulo, ac, pasta) in botoes {
-        let tw = text_w(tf("aba"), &titulo).min(150.0) + if pasta { 30.0 } else { 16.0 };
-        if x + tw > r.right - 8.0 {
+    let larg = |b: &(String, Acao, bool)| text_w(tf("aba"), &b.0).min(150.0) + if b.2 { 30.0 } else { 16.0 };
+    // os que não couberem ficam no menu do ">>" à direita, como no Safari
+    let cabe = x + botoes.iter().map(|b| larg(b) + 4.0).sum::<f32>() <= r.right - 4.0;
+    let limite = if cabe { r.right } else { r.right - 30.0 };
+    RESTO_FAVS.get().clear();
+    for (k, item) in botoes.iter().enumerate() {
+        let tw = larg(item);
+        let (titulo, ac, pasta) = (&item.0, item.1, item.2);
+        if x + tw > limite {
+            *RESTO_FAVS.get() = botoes[k..].iter().map(|b| (b.0.clone(), b.1)).collect();
+            let b = rf(r.right - 28.0, r.top + 3.0, r.right - 6.0, r.bottom - 4.0);
+            if quente(&b) {
+                fill(b, col(0.0, 0.0, 0.0, 0.07), 5.0);
+            }
+            chevron(rf(b.left, b.top, b.left + 14.0, b.bottom), tinta2(fundo), 1, 0.6);
+            chevron(rf(b.left + 6.0, b.top, b.left + 20.0, b.bottom), tinta2(fundo), 1, 0.6);
+            hit(b, Acao::FavoritosResto);
             break;
         }
         let b = rf(x, r.top + 3.0, x + tw, r.bottom - 4.0);
@@ -1505,10 +1539,10 @@ fn barra_favoritos(l: &Layout) {
             fill(b, col(0.0, 0.0, 0.0, 0.07), 5.0);
         }
         if pasta {
-            text(&titulo, tf("aba"), rf(b.left, b.top, b.right - 14.0, b.bottom), tinta(fundo));
+            text(titulo, tf("aba"), rf(b.left, b.top, b.right - 14.0, b.bottom), tinta(fundo));
             chevron(rf(b.right - 16.0, b.top, b.right - 4.0, b.bottom), tinta2(fundo), 2, 0.6);
         } else {
-            text(&titulo, tf("aba"), b, tinta(fundo));
+            text(titulo, tf("aba"), b, tinta(fundo));
         }
         hit(b, ac);
         x += tw + 4.0;
@@ -1662,6 +1696,7 @@ fn painel_sobre(l: &Layout) {
         crate::extras::Sobre::Resumindo(..) => (420.0, 130.0),
         crate::extras::Sobre::Resumo(_, f, _) => (560.0, (110.0 + f.iter().map(|x| 20.0 * ((text_w(tf("wrap"), x) / 500.0).ceil().max(1.0)) + 10.0).sum::<f32>()).min(l.h - campo.bottom - 30.0)),
         crate::extras::Sobre::Tarefas(v) => (580.0, (96.0 + v.len().min(14) as f32 * 30.0).min(l.h - campo.bottom - 30.0)),
+        crate::extras::Sobre::Folha(f) => (440.0, 100.0 + if f.nota.is_empty() { 0.0 } else { 40.0 } + f.linhas.len() as f32 * crate::folhas::LINHA_H),
     };
     let w = w.min(l.w - 16.0);
     let x0 = ((campo.left + campo.right) / 2.0 - w / 2.0).clamp(8.0, (l.w - w - 8.0).max(8.0));
@@ -1765,9 +1800,58 @@ fn painel_sobre(l: &Layout) {
                 y += 30.0;
             }
         }
+        crate::extras::Sobre::Folha(f) => folha(f, cheio, e, tc),
     }
     crate::liq::camada_fim(mostrar);
     pop_clip();
+    if mostrar >= 1.0 && matches!(s, crate::extras::Sobre::Folha(_)) {
+        crate::folhas::apareceu();
+    }
+}
+fn cor_folha_campo(e: bool) -> Cor {
+    if e { rgb(30, 30, 32, 1.0) } else { rgb(255, 255, 255, 1.0) }
+}
+/// o EDIT de uma folha tem o fundo do campo dela
+pub fn cor_do_campo_da_folha() {
+    *COR_CAMPO.get() = cor_folha_campo(crate::escuro());
+}
+/// uma folha (folhas.rs): título, nota, os campos e menus com o rótulo à esquerda, e os dois botões embaixo
+fn folha(f: &crate::folhas::Folha, c: RectF, e: bool, tc: Cor) {
+    use crate::folhas::Linha;
+    cor_do_campo_da_folha();
+    text(&f.titulo, tf("corpoB"), rf(c.left + 18.0, c.top + 12.0, c.right - 18.0, c.top + 36.0), tc);
+    if !f.nota.is_empty() {
+        text(&f.nota, tf("wrap"), rf(c.left + 18.0, c.top + 40.0, c.right - 18.0, c.top + 80.0), cinza_c());
+    }
+    let rad = if liquid() { 9.0 } else { 6.0 };
+    for (i, l) in f.linhas.iter().enumerate() {
+        let (rot, ctl) = crate::folhas::ret_linha(c, !f.nota.is_empty(), i);
+        let nome = match l {
+            Linha::Campo(n, _) | Linha::Escolha(n, ..) => n,
+        };
+        text(nome, tf("corpoR"), rot, tc);
+        match l {
+            Linha::Campo(_, v) => {
+                fill(ctl, cor_folha_campo(e), rad);
+                stroke_rect(ctl, if e { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.16) }, rad, 1.0);
+                text(v, tf("corpo"), rf(ctl.left + 9.0, ctl.top, ctl.right - 9.0, ctl.bottom), tc);
+            }
+            Linha::Escolha(_, ops, k) => {
+                fill(ctl, if e { rgb(70, 70, 74, 1.0) } else { rgb(236, 236, 240, 1.0) }, rad);
+                text(ops.get(*k).map(String::as_str).unwrap_or(""), tf("corpo"), rf(ctl.left + 10.0, ctl.top, ctl.right - 24.0, ctl.bottom), tc);
+                chevron(rf(ctl.right - 24.0, ctl.top, ctl.right - 8.0, ctl.bottom), cinza_c(), 2, 0.6);
+            }
+        }
+        hit(ctl, Acao::Folha(10 + i as u16));
+    }
+    let mut x = c.right - 18.0;
+    for (rot, k) in [(f.ok.clone(), 1u16), (t("Cancel"), 0)] {
+        let b = rf(x - (text_w(tf("corpoC"), &rot) + 30.0).max(76.0), c.bottom - 42.0, x, c.bottom - 16.0);
+        fill(b, if k == 1 { azul() } else if e { rgb(70, 70, 74, 1.0) } else { rgb(236, 236, 240, 1.0) }, if liquid() { 13.0 } else { 6.0 });
+        text(&rot, tf("corpoC"), b, if k == 1 { rgb(255, 255, 255, 1.0) } else { tc });
+        hit(b, Acao::Folha(k));
+        x = b.left - 8.0;
+    }
 }
 
 /// onde o painel de senha estava (para a forma voltar ao campo)
@@ -1880,6 +1964,23 @@ fn barra_busca(l: &Layout) {
     chevron(ant, tc, 0, 0.8);
     botao(prox, Acao::BuscaProxima, "", "i12", fundo, true);
     chevron(prox, tc, 1, 0.8);
+    let rot = if a().busca.as_ref().is_some_and(|b| b.comeco) { t("Starts With") } else { t("Contains") };
+    let modo = rf(ant.left - 8.0 - text_w(tf("corpo"), &rot) - 30.0, r.top + 5.0, ant.left - 8.0, r.bottom - 5.0);
+    if quente(&modo) {
+        fill(modo, if e { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.06) }, if liquid() { 12.0 } else { 5.0 });
+    }
+    text(&rot, tf("corpo"), rf(modo.left + 9.0, modo.top, modo.right - 20.0, modo.bottom), tc);
+    chevron(rf(modo.right - 20.0, modo.top, modo.right - 6.0, modo.bottom), tinta2(fundo), 2, 0.6);
+    hit(modo, Acao::BuscaModo);
+}
+pub fn menu_busca_modo(r: RectF) {
+    let c = a().busca.as_ref().is_some_and(|b| b.comeco);
+    let id = menu_em(r, &[Item::new(t("Contains"), 1).checked(!c), Item::new(t("Starts With"), 2).checked(c)]);
+    if let (true, Some(b)) = (id > 0, a().busca.as_mut()) {
+        b.comeco = id == 2;
+        let texto = b.texto.clone();
+        crate::busca_mudou(texto, false);
+    }
 }
 
 /// o canto do painel da barra lateral: concêntrico com o da janela (o raio dela menos a margem de 8), como os painéis
@@ -2040,10 +2141,18 @@ fn lateral(l: &Layout) {
         botao(bg, Acao::Grupos, "", "i12", fundo_l, true);
         chevron(bg, tc, 2, 0.9);
     }
-    // seções
+    // seções (rolam por baixo dos botões do alto)
     let x0 = r.left + 10.0;
     let x1 = r.right - 10.0;
-    let mut y = BARRA + 6.0;
+    let area = rf(r.left, BARRA, r.right, r.bottom - 6.0);
+    let mut y = BARRA + 6.0 - a().rolagem_lat;
+    push_clip(area);
+    // só a parte à vista recebe o clique
+    let hit = |rr: RectF, ac: Acao| {
+        if rr.bottom > area.top && rr.top < area.bottom {
+            crate::ui::hit(rf(rr.left, rr.top.max(area.top), rr.right, rr.bottom.min(area.bottom)), ac);
+        }
+    };
     let linha_h = 28.0;
     let rad_sel = if liquid() { 8.0 } else { 6.0 };
     let sel = |rr: RectF| fill(rr, if e { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.08) }, rad_sel);
@@ -2078,7 +2187,7 @@ fn lateral(l: &Layout) {
             Secao::Abas => a().abas.iter().enumerate().map(|(i, tb)| (if tb.inicio { t("Start Page") } else if tb.titulo.is_empty() { dados::dominio(&tb.url) } else { tb.titulo.clone() }, tb.url.clone(), Acao::Aba(i), i == a().atual)).collect(),
             Secao::Favoritos => {
                 let mut v: Vec<(String, String, Acao, bool)> = a().favoritos.iter().enumerate().filter(|(_, f)| f.pasta.is_empty()).map(|(i, f)| (f.titulo.clone(), f.url.clone(), Acao::Link(0, i), false)).collect();
-                for (k, pn) in dados::pastas(&a().favoritos).into_iter().enumerate() {
+                for (k, pn) in dados::pastas_todas(&a().favoritos).into_iter().enumerate() {
                     v.push((pn, String::new(), Acao::Pasta(k), false));
                 }
                 v
@@ -2093,30 +2202,33 @@ fn lateral(l: &Layout) {
                 }
                 v
             }
-            Secao::Leitura => a().leitura.iter().enumerate().map(|(i, f)| (if f.titulo.is_empty() { dados::dominio(&f.url) } else { f.titulo.clone() }, f.url.clone(), Acao::Link(2, i), false)).collect(),
-            Secao::Historico => a().historico.iter().take(40).enumerate().map(|(i, f)| (if f.titulo.is_empty() { dados::dominio(&f.url) } else { f.titulo.clone() }, f.url.clone(), Acao::Link(3, i), false)).collect(),
+            Secao::Leitura => a().leitura.iter().enumerate().filter(|(_, f)| leitura_visivel(f)).map(|(i, f)| (if f.titulo.is_empty() { dados::dominio(&f.url) } else { f.titulo.clone() }, f.url.clone(), Acao::Link(2, i), false)).collect(),
+            Secao::Historico => a().historico.iter().take(500).enumerate().map(|(i, f)| (if f.titulo.is_empty() { dados::dominio(&f.url) } else { f.titulo.clone() }, f.url.clone(), Acao::Link(3, i), false)).collect(),
         };
+        // a Lista de Leitura: a busca, Tudo / Não Lidos, e cada artigo com o site embaixo do título
+        let leitura = s == Secao::Leitura;
+        if leitura && !a().leitura.is_empty() {
+            y = filtros_da_leitura(x0, x1, y, e, &hit);
+        }
         if itens.is_empty() {
             text(&t("No Items"), tf("lat"), rf(x0 + 42.0, y, x1, y + linha_h), cinza_c());
             y += linha_h;
         }
+        let item_h = if leitura { 44.0 } else { linha_h };
         for (titulo, url, ac, sel_) in itens {
-            if y > r.bottom - linha_h {
-                break;
+            let ir = rf(x0, y, x1, y + item_h);
+            if ir.bottom < area.top || ir.top > area.bottom {
+                y += item_h;
+                continue;
             }
-            let ir = rf(x0, y, x1, y + linha_h);
             if sel_ {
                 fill(ir, if e { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.1) }, rad_sel);
             } else if quente(&ir) {
                 sel(ir);
             }
-            let ic = rf(ir.left + 24.0, ir.top + 6.0, ir.left + 40.0, ir.top + 22.0);
+            let it = (item_h - 16.0) / 2.0;
+            let ic = rf(ir.left + 24.0, ir.top + it, ir.left + 40.0, ir.top + it + 16.0);
             let id = if let Acao::Aba(i) = ac { a().abas.get(i).map(|t| t.id) } else { None };
-            if let Acao::Grupo(_) = ac {
-                if sel_ {
-                    *RET_GRUPO.get() = ir;
-                }
-            }
             if matches!(ac, Acao::Pasta(_)) {
                 glifo("\u{E8B7}", "i14", ic, azul());
             } else if matches!(ac, Acao::Grupo(_)) {
@@ -2126,12 +2238,79 @@ fn lateral(l: &Layout) {
             } else {
                 glifo("\u{E774}", "i12", ic, cinza_c());
             }
-            text(&titulo, tf("lat"), rf(ir.left + 46.0, ir.top, ir.right - 6.0, ir.bottom), tc);
+            if leitura {
+                text(&titulo, tf("lat"), rf(ir.left + 46.0, ir.top + 4.0, ir.right - 6.0, ir.top + 23.0), tc);
+                text(&dados::dominio(&url), tf("peq"), rf(ir.left + 46.0, ir.top + 22.0, ir.right - 6.0, ir.bottom - 4.0), cinza_c());
+            } else {
+                text(&titulo, tf("lat"), rf(ir.left + 46.0, ir.top, ir.right - 6.0, ir.bottom), tc);
+            }
             hit(ir, ac);
-            y += linha_h;
+            y += item_h;
         }
         y += 4.0;
     }
+    pop_clip();
+    // a lista encolheu (uma seção fechou): a rolagem volta para dentro dela
+    a().rolagem_lat_max = (y + a().rolagem_lat - area.bottom).max(0.0);
+    if a().rolagem_lat > a().rolagem_lat_max {
+        a().rolagem_lat = a().rolagem_lat_max;
+        crate::invalidar();
+    }
+}
+/// Lista de Leitura: o texto da busca e "Não Lidos"
+static FILTRO_LEITURA: Global<(String, bool)> = Global::new((String::new(), false));
+static RET_BUSCA_LEITURA: Global<RectF> = Global::new(rf(0.0, 0.0, 0.0, 0.0));
+fn leitura_visivel(f: &dados::Link) -> bool {
+    let (q, nao_lidos) = FILTRO_LEITURA.get();
+    let q = q.to_lowercase();
+    (!*nao_lidos || !f.lido) && (q.is_empty() || f.titulo.to_lowercase().contains(&q) || f.url.to_lowercase().contains(&q))
+}
+fn filtros_da_leitura(x0: f32, x1: f32, mut y: f32, e: bool, hit: &dyn Fn(RectF, Acao)) -> f32 {
+    let (q, nao_lidos) = FILTRO_LEITURA.get().clone();
+    let b = rf(x0 + 4.0, y + 2.0, x1 - 4.0, y + 26.0);
+    fill(b, if e { rgb(58, 58, 62, 1.0) } else { rgb(255, 255, 255, 1.0) }, if liquid() { 12.0 } else { 6.0 });
+    stroke_rect(b, col(0.0, 0.0, 0.0, 0.1), if liquid() { 12.0 } else { 6.0 }, 0.5);
+    icone_lupa(rf(b.left + 4.0, b.top, b.left + 24.0, b.bottom), cinza_c());
+    *RET_BUSCA_LEITURA.get() = b;
+    text(&if q.is_empty() { t("Search Reading List") } else { q.clone() }, tf("corpo"), rf(b.left + 26.0, b.top, b.right - 6.0, b.bottom), if q.is_empty() { cinza_c() } else { texto_c() });
+    hit(b, Acao::LeituraBusca);
+    y += 32.0;
+    let meio = (x0 + x1) / 2.0;
+    for (rot, r, k) in [(t("All"), rf(x0 + 4.0, y, meio, y + 22.0), false), (t("Unread"), rf(meio, y, x1 - 4.0, y + 22.0), true)] {
+        if k == nao_lidos {
+            fill(r, if e { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.1) }, if liquid() { 11.0 } else { 5.0 });
+        }
+        text(&rot, tf("corpoC"), r, texto_c());
+        hit(r, Acao::LeituraFiltro(k));
+    }
+    y + 28.0
+}
+pub fn filtrar_leitura(so_nao_lidos: bool) {
+    FILTRO_LEITURA.get().1 = so_nao_lidos;
+    crate::invalidar();
+}
+/// o texto da busca da Lista de Leitura enquanto digita
+pub fn busca_leitura_mudou(s: String) -> bool {
+    if RET_CAMPO_LEITURA.get().is_none() {
+        return false;
+    }
+    FILTRO_LEITURA.get().0 = s;
+    crate::invalidar();
+    true
+}
+/// a busca da Lista de Leitura está aberta?
+static RET_CAMPO_LEITURA: Global<Option<()>> = Global::new(None);
+pub fn editar_busca_leitura() {
+    let r = *RET_BUSCA_LEITURA.get();
+    let e = crate::escuro();
+    *COR_CAMPO.get() = if e { rgb(58, 58, 62, 1.0) } else { rgb(255, 255, 255, 1.0) };
+    *RET_CAMPO_LEITURA.get() = Some(());
+    let q = FILTRO_LEITURA.get().0.clone();
+    field_open(rf(r.left + 26.0, r.top + 2.0, r.right - 6.0, r.bottom - 2.0), &q, 13.0, false, |texto, tecla| {
+        *RET_CAMPO_LEITURA.get() = None;
+        FILTRO_LEITURA.get().0 = if tecla == 0x1B { String::new() } else { texto };
+        crate::invalidar();
+    });
 }
 
 // ------------------------------------------------------------------ Página Inicial
@@ -2217,7 +2396,7 @@ fn pagina_inicial(p: RectF) {
         secao(&mut y, &t("Favorites"));
         // os soltos e as pastas (um bloco com a pasta; clicar abre a lista)
         let mut blocos: Vec<(String, String, Acao)> = favs.iter().enumerate().filter(|(_, f)| f.pasta.is_empty()).map(|(i, f)| (f.titulo.clone(), f.url.clone(), Acao::Link(0, i))).collect();
-        for (k, pn) in dados::pastas(&favs).into_iter().enumerate() {
+        for (k, pn) in dados::pastas_todas(&favs).into_iter().enumerate() {
             blocos.push((pn, String::new(), Acao::Pasta(k)));
         }
         for (n, (titulo, url, ac)) in blocos.iter().enumerate() {
@@ -2462,6 +2641,69 @@ fn ln(rot: String, valor: String, id: u16) -> Linha {
 }
 
 /// (ícone, nome, índice do painel) na ordem dos Ajustes do Safari
+/// Ajustes > Sites: a categoria aberta
+static CAT_SITES: Global<usize> = Global::new(0);
+fn categorias_de_sites() -> Vec<(&'static str, &'static str)> {
+    let mut v = vec![("reader", "Reader"), ("zoom", "Page Zoom")];
+    v.extend(PERMISSOES);
+    v.push(("dark", "Adaptive Dark Mode"));
+    v
+}
+/// "Bloquear e Avisar" é o que os pop-ups têm no lugar de "Perguntar"
+fn nome_permissao(chave: &str, v: Option<bool>) -> String {
+    match v {
+        None if chave == "popups" => t("Block and Notify"),
+        None if chave == "dark" => t("Automatic"),
+        None => t("Ask"),
+        Some(true) => t("Allow"),
+        Some(false) => if chave == "popups" { t("Block") } else { t("Deny") },
+    }
+}
+/// os sites abertos agora que ainda não estão na lista da categoria
+fn sites_abertos(chave: &str) -> Vec<String> {
+    let feitos: Vec<String> = match chave {
+        "reader" => dados::leitor_sites(),
+        "zoom" => dados::zoom_sites().into_iter().map(|x| x.0).collect(),
+        _ => dados::permissoes().into_iter().filter(|p| p.1 == chave).map(|p| p.0).collect(),
+    };
+    let mut v: Vec<String> = Vec::new();
+    for tb in a().abas.iter().filter(|t| !t.inicio && t.url.starts_with("http")) {
+        let d = dados::dominio(&tb.url);
+        if !d.is_empty() && !feitos.contains(&d) && !v.contains(&d) && v.len() < 10 {
+            v.push(d);
+        }
+    }
+    v
+}
+/// o menu Perguntar / Negar / Permitir: None se fechou sem escolher
+fn menu_permissao(r: RectF, chave: &str, v: Option<bool>) -> Option<Option<bool>> {
+    let ops = [None, Some(false), Some(true)];
+    let itens: Vec<Item> = ops.iter().enumerate().map(|(i, o)| Item::new(nome_permissao(chave, *o), i as i32 + 1).checked(*o == v)).collect();
+    match menu_em(r, &itens) {
+        k @ 1..=3 => Some(ops[k as usize - 1]),
+        _ => None,
+    }
+}
+fn menu_zoom_do_site(r: RectF, dom: &str) {
+    const NIVEIS: [i32; 11] = [50, 75, 85, 100, 115, 125, 150, 175, 200, 250, 300];
+    let atual = dados::zoom_sites().iter().find(|x| x.0 == dom).map(|x| (x.1 * 100.0).round() as i32).unwrap_or(100);
+    let itens: Vec<Item> = NIVEIS.iter().map(|n| Item::new(format!("{n}%"), *n).checked(*n == atual)).collect();
+    let n = menu_em(r, &itens);
+    if n <= 0 {
+        return;
+    }
+    let z = n as f64 / 100.0;
+    dados::guardar_zoom(dom, z);
+    for tb in a().abas.iter_mut().filter(|t| !t.inicio && dados::dominio(&t.url) == dom) {
+        tb.zoom = z;
+        if let Some(c) = &tb.ctl {
+            unsafe {
+                let _ = c.SetZoomFactor(z);
+            }
+        }
+    }
+}
+
 const PAINEIS: [(&str, &str, u8); 12] = [
     ("\u{E713}", "General", 0),
     ("\u{E8A9}", "Tabs", 1),
@@ -2504,6 +2746,13 @@ fn ajustes(p: RectF) {
     push_clip(corpo);
     let w_ = (corpo.right - corpo.left - 60.0).min(640.0);
     let x0 = (corpo.left + corpo.right) / 2.0 - w_ / 2.0;
+    // Sites tem duas colunas: a lista do que se ajusta e, à direita, os sites
+    let (x0, w_) = if a().painel == 11 {
+        let w = (corpo.right - corpo.left - 40.0).min(860.0);
+        ((corpo.left + corpo.right) / 2.0 - w / 2.0 + 200.0, w - 200.0)
+    } else {
+        (x0, w_)
+    };
     let mut y = corpo.top + 24.0 - a().rolagem;
     let y_ini = y;
     let rad = if liquid() { 12.0 } else { 9.0 };
@@ -2602,7 +2851,7 @@ fn ajustes(p: RectF) {
                 &mut y,
                 &t("General"),
                 &[
-                    ln(padrao_txt, if crate::padrao::eh_padrao() { String::new() } else { t("Set Default…") }, 10),
+                    ln(padrao_txt, if crate::padrao::eh_padrao() { String::new() } else { format!("!{}", t("Set Default…")) }, 10),
                     ln(t("Safari opens with"), if aj.abrir_com == "sessao" { t("All windows from last session") } else { t("A new window") }, 13),
                     ln(t("New windows and tabs open with"), match aj.abrir_aba.as_str() { "vazia" => t("Empty Page"), "home" => t("Homepage"), _ => t("Start Page") }, 40),
                     ln(t("Homepage"), if aj.homepage.is_empty() { t("Not Set") } else { dados::dominio(&aj.homepage) }, 41),
@@ -2614,8 +2863,6 @@ fn ajustes(p: RectF) {
             );
         }
         1 => {
-            caixa(&mut y, &t("Appearance"), &[ln(t("Use Liquid Glass"), b(aj.liquid_glass), 62), ln(t("Show Settings Button in Toolbar"), b(aj.botao_ajustes), 64), ln(t("Sidebar"), if aj.lateral_sobre { t("Over the Page") } else { t("Beside the Page") }, 63)]);
-            nota(&mut y, &t("Off: Safari uses frosted glass without the liquid lens and springs, even when Liquid animations are on in System Settings."));
             caixa(
                 &mut y,
                 &t("Tabs"),
@@ -2628,7 +2875,7 @@ fn ajustes(p: RectF) {
                     ln(t("Always show website titles in tabs"), b(aj.titulos_sempre), 76),
                     ln(t("Show Favorites Bar"), b(aj.barra_favoritos), 5),
                     ln(t("Ctrl-click opens a link in a new tab"), b(aj.ctrl_clique_aba), 77),
-                    ln(t("When a new tab opens, make it active"), b(aj.aba_nova_ativa), 70),
+                    ln(t("When a new tab or window opens, make it active"), b(aj.aba_nova_ativa), 70),
                     ln(t("Use Ctrl+1 through Ctrl+9 to switch tabs"), b(aj.teclas_abas), 71),
                     ln(t("Swipe down to refresh"), b(aj.puxar_recarregar), 72),
                 ],
@@ -2642,12 +2889,14 @@ fn ajustes(p: RectF) {
             };
             caixa(&mut y, &t("Memory and Media"), &[ln(t("Put inactive tabs to sleep"), mem, 57), ln(t("Picture in Picture when leaving a tab with video"), b(aj.pip_auto), 58)]);
             caixa(&mut y, &t("Start Page"), &[ln(t("Favorites"), b(aj.inicial_favoritos), 39), ln(t("Frequently Visited"), b(aj.inicial_frequentes), 6), ln(t("Privacy Report"), b(aj.inicial_privacidade), 7), ln(t("Reading List"), b(aj.inicial_leitura), 8)]);
+            caixa(&mut y, &t("Appearance"), &[ln(t("Use Liquid Glass"), b(aj.liquid_glass), 62), ln(t("Show Settings Button in Toolbar"), b(aj.botao_ajustes), 64), ln(t("Sidebar"), if aj.lateral_sobre { t("Over the Page") } else { t("Beside the Page") }, 63)]);
+            nota(&mut y, &t("Off: Safari uses frosted glass without the liquid lens and springs, even when Liquid animations are on in System Settings."));
         }
         2 => {
-            caixa(&mut y, &t("Search"), &[ln(t("Search engine"), dados::nome_motor(&aj.motor).to_string(), 0), ln(t("Show suggestions while typing"), b(aj.sugestoes), 14)]);
+            caixa(&mut y, &t("Search"), &[ln(t("Search engine"), dados::nome_motor(&aj.motor).to_string(), 0), ln(t("Private Browsing search engine"), if aj.motor_privado.is_empty() { t("Same as Search Engine") } else { dados::nome_motor(&aj.motor_privado).to_string() }, 78), ln(t("Show suggestions while typing"), b(aj.sugestoes), 14)]);
         }
         3 => {
-            caixa(&mut y, &t("Privacy"), &[ln(t("Prevent cross-site tracking"), b(aj.bloquear_rastreadores), 4), ln(t("Clear History and Website Data"), t("Clear History…"), 12)]);
+            caixa(&mut y, &t("Privacy"), &[ln(t("Prevent cross-site tracking"), b(aj.bloquear_rastreadores), 4), ln(t("Clear History and Website Data"), format!("!{}", t("Clear History…")), 12)]);
             let nivel = match aj.rastreio.as_str() {
                 "nenhum" => t("Off"),
                 "basico" => t("Basic"),
@@ -2684,7 +2933,7 @@ fn ajustes(p: RectF) {
             } else if cp.is_empty() {
                 vec![ln(t("No Chrome profiles found."), String::new(), 0)]
             } else {
-                cp.iter().enumerate().take(19).map(|(i, c)| Linha { rot: c.nome.clone(), sub: c.email.clone(), icone: None, ctls: vec![(t("Import…"), 180 + i as u16)] }).collect()
+                cp.iter().enumerate().take(19).map(|(i, c)| Linha { rot: c.nome.clone(), sub: c.email.clone(), icone: None, ctls: vec![(format!("!{}", t("Import…")), 180 + i as u16)] }).collect()
             };
             caixa(&mut y, &t("Import from Google Chrome"), &linhas);
             if !a().aviso_import.is_empty() {
@@ -2816,44 +3065,61 @@ fn ajustes(p: RectF) {
                 &[
                     ln(t("Warn when visiting a fraudulent website"), b(aj.aviso_fraude), 36),
                     ln(t("Enable JavaScript"), b(aj.javascript), 37),
-                    ln(t("Block pop-up windows"), b(aj.bloquear_popups), 38),
                 ],
             );
             nota(&mut y, &t("Changes to the fraudulent website warning take effect when Safari opens again."));
         }
         11 => {
-            let modo = match aj.escuro_adaptativo.as_str() { "auto" => t("Automatic"), "perguntar" => t("Ask"), _ => t("Off") };
-            caixa(&mut y, &t("Websites"), &[ln(t("Adaptive Dark Mode"), modo, 73)]);
-            nota(&mut y, &t("In Dark Mode, darkens bright websites that have no dark version of their own."));
-            // Sites: permissões, zoom e Leitor guardados por site
-            let perms = dados::permissoes();
-            let nome_tipo = |k: &str| match k {
-                "camera" => t("Camera"),
-                "microphone" => t("Microphone"),
-                "location" => t("Location"),
-                "notifications" => t("Notifications"),
-                "clipboard" => t("Clipboard"),
-                "downloads" => t("Downloads"),
-                "dark" => t("Adaptive Dark Mode"),
-                _ => t("Other"),
+            let cats = categorias_de_sites();
+            let cat = (*CAT_SITES.get()).min(cats.len() - 1);
+            let (chave, nome) = cats[cat];
+            // a coluna da esquerda: o que se ajusta por site
+            let mut cy = corpo.top + 24.0;
+            for (k, (_, n)) in cats.iter().enumerate() {
+                let r = rf(x0 - 200.0, cy, x0 - 20.0, cy + 28.0);
+                if k == cat {
+                    fill(r, azul(), if liquid() { 8.0 } else { 6.0 });
+                } else if quente(&r) {
+                    fill(r, if e { col(1.0, 1.0, 1.0, 0.07) } else { col(0.0, 0.0, 0.0, 0.05) }, if liquid() { 8.0 } else { 6.0 });
+                }
+                text(&t(n), tf("corpo"), rf(r.left + 10.0, r.top, r.right - 6.0, r.bottom), if k == cat { rgb(255, 255, 255, 1.0) } else { texto_c() });
+                hit(r, Acao::Ajuste(80 + k as u16));
+                cy += 30.0;
+            }
+            if chave == "dark" {
+                let auto = aj.escuro_adaptativo == "auto";
+                let mut v = vec![ln(t("Adaptive Dark Mode"), b(auto), 73)];
+                if !auto {
+                    v.push(ln(t("Offer on bright websites"), b(aj.escuro_adaptativo == "perguntar"), 9));
+                }
+                caixa(&mut y, &t(nome), &v);
+                nota(&mut y, &t("In Dark Mode, darkens bright websites that have no dark version of their own."));
+            }
+            // os sites já configurados
+            let mut v: Vec<Linha> = match chave {
+                "reader" => dados::leitor_sites().iter().enumerate().take(100).map(|(i, d)| Linha { rot: d.clone(), sub: String::new(), icone: None, ctls: vec![("1".into(), 500 + i as u16)] }).collect(),
+                "zoom" => dados::zoom_sites().iter().enumerate().take(100).map(|(i, (d, z))| Linha { rot: d.clone(), sub: String::new(), icone: None, ctls: vec![(format!("{}%", (z * 100.0).round() as i32), 400 + i as u16)] }).collect(),
+                _ => dados::permissoes().iter().enumerate().take(100).filter(|(_, p)| p.1 == chave && p.0 != "*").map(|(i, (d, _, sim))| Linha { rot: d.clone(), sub: String::new(), icone: None, ctls: vec![(nome_permissao(chave, Some(*sim)), 300 + i as u16)] }).collect(),
             };
-            let mut v: Vec<Linha> = perms.iter().enumerate().take(60).map(|(i, (d, k, sim))| Linha { rot: d.clone(), sub: nome_tipo(k), icone: None, ctls: vec![(if *sim { t("Allow") } else { t("Deny") }, 300 + i as u16)] }).collect();
             if v.is_empty() {
-                v.push(ln(t("No websites have asked for permissions."), String::new(), 0));
+                v.push(ln(t("No Websites"), String::new(), 0));
             }
-            caixa(&mut y, &t("Permissions"), &v);
-            let zs = dados::zoom_sites();
-            let mut v: Vec<Linha> = zs.iter().enumerate().take(60).map(|(i, (d, z))| Linha { rot: d.clone(), sub: format!("{}%", (z * 100.0).round() as i32), icone: None, ctls: vec![(format!("!{}", t("Remove")), 400 + i as u16)] }).collect();
-            if v.is_empty() {
-                v.push(ln(t("No websites with a custom zoom."), String::new(), 0));
+            caixa(&mut y, &if chave == "dark" { t("Configured Websites") } else { format!("{}: {}", t(nome), t("Configured Websites")) }, &v);
+            let v: Vec<Linha> = sites_abertos(chave)
+                .into_iter()
+                .enumerate()
+                .map(|(i, d)| Linha { rot: d, sub: String::new(), icone: None, ctls: vec![(match chave { "reader" => "0".into(), "zoom" => format!("{}%", (aj.zoom * 100.0).round() as i32), _ => nome_permissao(chave, None) }, 90 + i as u16)] })
+                .collect();
+            if !v.is_empty() {
+                caixa(&mut y, &t("Currently Open Websites"), &v);
             }
-            caixa(&mut y, &t("Page Zoom"), &v);
-            let ls = dados::leitor_sites();
-            let mut v: Vec<Linha> = ls.iter().enumerate().take(60).map(|(i, d)| Linha { rot: d.clone(), sub: String::new(), icone: None, ctls: vec![(format!("!{}", t("Remove")), 500 + i as u16)] }).collect();
-            if v.is_empty() {
-                v.push(ln(t("No websites open in Reader automatically."), String::new(), 0));
+            // e os outros
+            match chave {
+                "reader" | "dark" => {}
+                "zoom" => caixa(&mut y, "", &[ln(t("When visiting other websites"), format!("{}%", (aj.zoom * 100.0).round() as i32), 25)]),
+                "popups" => caixa(&mut y, "", &[ln(t("When visiting other websites"), nome_permissao(chave, if aj.bloquear_popups { None } else { Some(true) }), 79)]),
+                _ => caixa(&mut y, "", &[ln(t("When visiting other websites"), nome_permissao(chave, dados::permissao_do_site("*", chave)), 79)]),
             }
-            caixa(&mut y, &t("Reader"), &v);
         }
         _ => {
             let zoom = format!("{}%", (aj.zoom * 100.0).round() as i32);
@@ -3037,14 +3303,49 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
             aj.puxar_recarregar = !aj.puxar_recarregar;
             crate::web::aplicar_puxar();
         }
-        73 => {
-            let atual = aj.escuro_adaptativo.clone();
-            let ops = [("nunca", t("Off")), ("perguntar", t("Ask")), ("auto", t("Automatic"))];
-            let itens: Vec<Item> = ops.iter().enumerate().map(|(i, (k, n))| Item::new(n.clone(), i as i32 + 1).checked(atual == *k)).collect();
-            let id = menu_em(r, &itens);
-            if id > 0 {
-                a().ajustes.escuro_adaptativo = ops[(id - 1) as usize].0.into();
-                crate::adaptativo::todas();
+        73 | 9 => {
+            // 73: o interruptor; 9: com ele desligado, oferecer nos sites claros
+            let liga = if k == 73 { "auto" } else { "perguntar" };
+            aj.escuro_adaptativo = if aj.escuro_adaptativo == liga { "nunca" } else { liga }.into();
+            crate::adaptativo::todas();
+        }
+        78 => {
+            let atual = aj.motor_privado.clone();
+            let mut itens = vec![Item::new(t("Same as Search Engine"), 1).checked(atual.is_empty()), Item::sep()];
+            itens.extend(dados::MOTORES.iter().enumerate().map(|(i, m)| Item::new(m.1, i as i32 + 2).checked(atual == m.0)));
+            match menu_em(r, &itens) {
+                1 => a().ajustes.motor_privado.clear(),
+                x if x > 1 => a().ajustes.motor_privado = dados::MOTORES[x as usize - 2].0.into(),
+                _ => {}
+            }
+        }
+        80..=89 => {
+            *CAT_SITES.get() = (k - 80) as usize;
+            a().rolagem = 0.0;
+        }
+        79 => {
+            let chave = categorias_de_sites()[*CAT_SITES.get()].0;
+            if chave == "popups" {
+                let id = menu_em(r, &[Item::new(t("Block and Notify"), 1).checked(aj.bloquear_popups), Item::new(t("Allow"), 2).checked(!aj.bloquear_popups)]);
+                if id > 0 {
+                    a().ajustes.bloquear_popups = id == 1;
+                }
+            } else if let Some(v) = menu_permissao(r, chave, dados::permissao_do_site("*", chave)) {
+                dados::mudar_permissao("*", chave, v, false);
+            }
+        }
+        90..=99 => {
+            let chave = categorias_de_sites()[*CAT_SITES.get()].0;
+            let Some(dom) = sites_abertos(chave).get((k - 90) as usize).cloned() else { return };
+            match chave {
+                "reader" => dados::alternar_leitor_site(&dom),
+                "zoom" => menu_zoom_do_site(r, &dom),
+                _ => {
+                    if let Some(v) = menu_permissao(r, chave, None) {
+                        dados::mudar_permissao(&dom, chave, v, false);
+                        crate::adaptativo::todas();
+                    }
+                }
             }
         }
         64 => {
@@ -3251,7 +3552,6 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
             aj.javascript = !aj.javascript;
             crate::web::aplicar_seguranca();
         }
-        38 => aj.bloquear_popups = !aj.bloquear_popups,
         39 => aj.inicial_favoritos = !aj.inicial_favoritos,
         40 => {
             let atual = aj.abrir_aba.clone();
@@ -3269,7 +3569,7 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
                 2 => {
                     field_open(rf(r.left - 180.0, r.top, r.right, r.bottom), &atual, 13.0, false, |texto, tecla| {
                         if tecla == 0x0D {
-                            let u = dados::para_url(&texto, &a().ajustes.motor);
+                            let u = dados::para_url(&texto, &crate::motor());
                             a().ajustes.homepage = u;
                             dados::salvar_ajustes(&a().ajustes);
                         }
@@ -3305,14 +3605,12 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
             let mut v = dados::permissoes();
             let i = (k - 300) as usize;
             if i < v.len() {
-                let id = menu_em(r, &[Item::new(t("Allow"), 1).checked(v[i].2), Item::new(t("Deny"), 2).checked(!v[i].2), Item::sep(), Item::new(t("Ask"), 3)]);
-                match id {
-                    1 => v[i].2 = true,
-                    2 => v[i].2 = false,
-                    3 => {
+                match menu_permissao(r, &v[i].1, Some(v[i].2)) {
+                    Some(Some(sim)) => v[i].2 = sim,
+                    Some(None) => {
                         v.remove(i);
                     }
-                    _ => {}
+                    None => {}
                 }
                 dados::salvar_permissoes(&v);
                 crate::adaptativo::todas();
@@ -3320,7 +3618,7 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
         }
         400..=499 => {
             if let Some((d, _)) = dados::zoom_sites().get((k - 400) as usize) {
-                dados::remover_zoom(d);
+                menu_zoom_do_site(r, d);
             }
         }
         500..=599 => {
@@ -3451,7 +3749,7 @@ fn historico(p: RectF) {
     a().rolagem_total = (y - y_ini + 40.0 - (p.bottom - p.top)).max(0.0);
     pop_clip();
 }
-fn fuso_local() -> i64 {
+pub fn fuso_local() -> i64 {
     use comum::windows::Win32::System::Time::*;
     let mut tz = TIME_ZONE_INFORMATION::default();
     let r = unsafe { GetTimeZoneInformation(&mut tz) };
@@ -4248,7 +4546,7 @@ pub fn endereco_mudou() {
         v.push(Sugestao { tipo: 0, titulo: if l.titulo.is_empty() { dados::dominio(&l.url) } else { l.titulo.clone() }, url: l.url.clone() });
     }
     if !so_comandos {
-        v.push(Sugestao { tipo: 1, titulo: q.clone(), url: dados::url_de_busca(&q, &a().ajustes.motor) });
+        v.push(Sugestao { tipo: 1, titulo: q.clone(), url: dados::url_de_busca(&q, &crate::motor()) });
     }
     for l in links.iter().skip(if topo.is_some() { 1 } else { 0 }) {
         v.push(Sugestao { tipo: 2, titulo: if l.titulo.is_empty() { dados::dominio(&l.url) } else { l.titulo.clone() }, url: l.url.clone() });
@@ -4305,7 +4603,7 @@ fn lista_sugestoes() {
         if tipo != ultimo {
             let cab = match tipo {
                 0 => t("Top Hit"),
-                1 => format!("{} {}", dados::nome_motor(&a().ajustes.motor), t("Search")),
+                1 => format!("{} {}", dados::nome_motor(&crate::motor()), t("Search")),
                 5 => t("Answer"),
                 6 => t("Search Shortcut"),
                 7 => t("Switch to Tab"),
@@ -4416,29 +4714,7 @@ pub fn editar_busca() {
 }
 
 // ------------------------------------------------------------------ menus (vidro do WacOS)
-/// History > Clear History…: o período, como no Safari
-pub fn menu_limpar_historico() {
-    let itens = [
-        Item::new(t("Clear the Last Hour"), 1),
-        Item::new(t("Clear Today"), 2),
-        Item::new(t("Clear Today and Yesterday"), 3),
-        Item::sep(),
-        Item::new(t("Clear All History"), 4),
-    ];
-    let agora = dados::agora();
-    let fuso = fuso_local();
-    let meia_noite = (agora + fuso).div_euclid(86400) * 86400 - fuso;
-    let desde = match menu_em(*RET_CAMPO.get(), &itens) {
-        1 => agora - 3600,
-        2 => meia_noite,
-        3 => meia_noite - 86400,
-        4 => 0,
-        _ => return,
-    };
-    crate::limpar_historico_desde(desde);
-}
-
-fn menu_em(r: RectF, itens: &[Item]) -> i32 {
+pub fn menu_em(r: RectF, itens: &[Item]) -> i32 {
     let s_ = sc();
     let p = to_screen(a().hwnd, (r.left * s_) as i32, ((r.bottom + 4.0) * s_) as i32);
     let id = mostrar_menu(p, itens);
@@ -4488,6 +4764,8 @@ pub fn vigiar_menu() {
     }
 }
 
+/// as permissões de cada site: a chave do permissoes.txt e o nome ("popups" o Safari decide; as outras o motor pede)
+pub const PERMISSOES: [(&str, &str); 7] = [("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-up Windows"), ("downloads", "Downloads"), ("clipboard", "Clipboard")];
 pub fn menu_pagina(r: RectF) {
     let leitor = a().cur().leitor;
     let z = (a().cur().zoom * 100.0).round() as i32;
@@ -4496,7 +4774,7 @@ pub fn menu_pagina(r: RectF) {
     let aj = a().ajustes.clone();
     let mut itens = vec![
         Item::new(if titulo.is_empty() { dados::dominio(&a().cur().url) } else { titulo.chars().take(48).collect::<String>() }, 0).disabled(true),
-        Item::new(if leitor { t("Hide Reader") } else { t("Show Reader") }, 1).shortcut("Ctrl+Shift+R"),
+        Item::new(if leitor { t("Hide Reader") } else { t("Show Reader") }, 1).shortcut("Ctrl+Shift+R").disabled(!leitor && !a().cur().tem_artigo),
     ];
     if leitor {
         // o menu do Leitor: fonte, tamanho e tema
@@ -4527,6 +4805,20 @@ pub fn menu_pagina(r: RectF) {
         Item::new(t("Privacy Report"), 7),
         Item::new(t("Show Page Source"), 8).shortcut("Ctrl+Alt+U"),
     ]);
+    // Ajustes do Site: as permissões dele, como no menu da página do Safari
+    if !dom.is_empty() {
+        let sub: Vec<Item> = PERMISSOES
+            .iter()
+            .enumerate()
+            .map(|(i, (k, nome))| {
+                let v = dados::permissao_do_site(&dom, k);
+                let b = 100 + i as i32 * 3;
+                Item::new(t(nome), 0).sub([None, Some(false), Some(true)].iter().enumerate().map(|(j, o)| Item::new(nome_permissao(k, *o), b + j as i32).checked(*o == v)).collect())
+            })
+            .collect();
+        itens.push(Item::sep());
+        itens.push(Item::new(format!("{} {dom}", t("Settings for")), 0).sub(sub));
+    }
     let wv = a().cur().wv.clone();
     let reaplicar = |wv: &Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2>| {
         dados::salvar_ajustes(&a().ajustes);
@@ -4535,6 +4827,10 @@ pub fn menu_pagina(r: RectF) {
         }
     };
     match menu_em(r, &itens) {
+        x if x >= 100 => {
+            let (i, v) = ((x - 100) / 3, (x - 100) % 3);
+            dados::mudar_permissao(&dom, PERMISSOES[i as usize].0, [None, Some(false), Some(true)][v as usize], a().privado);
+        }
         x @ 30..=33 => {
             a().ajustes.leitor_fonte = ["sistema", "newyork", "georgia", "palatino"][(x - 30) as usize].into();
             reaplicar(&wv);
@@ -4627,7 +4923,6 @@ pub fn menu_compartilhar() {
         Item::new(if titulo.is_empty() { dados::dominio(&url) } else { titulo.chars().take(44).collect::<String>() }, 0).disabled(true),
         Item::sep(),
         Item::new(t("Email This Page"), 1),
-        Item::new(t("Email Link to This Page"), 2),
         Item::new(t("Notes"), 7),
         Item::new(t("Reminders"), 8),
         Item::new(t("Add to Reading List"), 3),
@@ -4638,7 +4933,7 @@ pub fn menu_compartilhar() {
         Item::new(t("Print…"), 6),
     ];
     match menu_em(r, &itens) {
-        1 | 2 => {
+        1 => {
             let corpo = if titulo.is_empty() { url.clone() } else { format!("{titulo}\n{url}") };
             shell_open(&format!("mailto:?subject={}&body={}", dados::codifica(&titulo).replace('+', "%20"), dados::codifica(&corpo).replace('+', "%20")), None);
         }
@@ -4649,19 +4944,16 @@ pub fn menu_compartilhar() {
             clipboard_set_text(a().hwnd, &url);
         }
         6 => crate::comando(cmd::IMPRIMIR),
-        7 | 8 => {
+        alvo @ (7 | 8) => {
             // Notas e Lembretes do WacOS recebem o link pela área de transferência e abrem
             clipboard_set_text(a().hwnd, &format!("{titulo}\n{url}"));
-            let exe = exe_dir().join(if menu_compartilhar_alvo_notas() { nomes::EXE_NOTES } else { nomes::EXE_REMINDERS });
+            let exe = exe_dir().join(if alvo == 7 { nomes::EXE_NOTES } else { nomes::EXE_REMINDERS });
             if exe.exists() {
                 shell_open(&exe.to_string_lossy(), None);
             }
         }
         _ => {}
     }
-}
-fn menu_compartilhar_alvo_notas() -> bool {
-    true
 }
 
 pub fn menu_downloads() {
@@ -4752,8 +5044,17 @@ pub fn menu_downloads() {
 
 // ------------------------------------------------------------------ favoritos: pastas e Editar Favoritos
 /// o menu com os favoritos de uma pasta (Página Inicial, barra de favoritos, barra lateral)
+/// todos os favoritos da pasta, cada um numa aba
+pub fn abrir_pasta(k: usize) {
+    let Some(p) = dados::pastas_todas(&a().favoritos).get(k).cloned() else { return };
+    let urls: Vec<String> = a().favoritos.iter().filter(|f| f.pasta == p).map(|f| f.url.clone()).collect();
+    for u in urls {
+        crate::nova_aba(Some(&u), false);
+    }
+    crate::invalidar();
+}
 pub fn menu_pasta(k: usize, r: RectF) {
-    let pastas = dados::pastas(&a().favoritos);
+    let pastas = dados::pastas_todas(&a().favoritos);
     let Some(p) = pastas.get(k).cloned() else { return };
     let mut itens: Vec<Item> = Vec::new();
     for (i, f) in a().favoritos.iter().enumerate() {
@@ -4764,12 +5065,7 @@ pub fn menu_pasta(k: usize, r: RectF) {
     itens.push(Item::sep());
     itens.push(Item::new(t("Open in New Tabs"), 1));
     match menu_em(r, &itens) {
-        1 => {
-            let urls: Vec<String> = a().favoritos.iter().filter(|f| f.pasta == p).map(|f| f.url.clone()).collect();
-            for u in urls {
-                crate::nova_aba(Some(&u), false);
-            }
-        }
+        1 => abrir_pasta(k),
         x if x >= 10 => {
             if let Some(f) = a().favoritos.get((x - 10) as usize) {
                 crate::ir_para(&f.url.clone());
@@ -4780,7 +5076,7 @@ pub fn menu_pasta(k: usize, r: RectF) {
     crate::invalidar();
 }
 
-fn salvar_favs() {
+pub fn salvar_favs() {
     dados::salvar_favoritos(&a().favoritos);
     crate::reconstruir_menu();
     crate::invalidar();
@@ -4793,19 +5089,9 @@ pub fn editar_favorito(op: u8, i: usize, r: RectF) {
     }
     match op {
         0 => crate::ir_para(&a().favoritos[i].url.clone()),
-        1 => {
-            let titulo = a().favoritos[i].titulo.clone();
-            field_open(rf(r.left, r.top + 4.0, r.right, r.bottom - 4.0), &titulo, 13.0, false, move |texto, tecla| {
-                if tecla == 0x0D && !texto.trim().is_empty() {
-                    if let Some(f) = a().favoritos.get_mut(i) {
-                        f.titulo = texto.trim().to_string();
-                    }
-                    salvar_favs();
-                }
-            });
-        }
+        1 => crate::folhas::editar_favorito(&a().favoritos[i].clone()),
         2 => {
-            let pastas = dados::pastas(&a().favoritos);
+            let pastas = dados::pastas_todas(&a().favoritos);
             let atual = a().favoritos[i].pasta.clone();
             let mut itens = vec![Item::new(t("Favorites"), 1).checked(atual.is_empty()), Item::sep()];
             for (k, p) in pastas.iter().enumerate() {
@@ -4840,27 +5126,11 @@ pub fn editar_favorito(op: u8, i: usize, r: RectF) {
 
 pub fn favoritos_geral(op: u16, r: RectF) {
     match op {
-        0 => {
-            // a pasta nova aparece com um favorito de exemplo? Não: pasta vazia não existe no arquivo, então ela
-            // nasce com a página atual dentro (ou fica para o próximo favorito movido para ela)
-            let mut n = 1;
-            let pastas = dados::pastas(&a().favoritos);
-            while pastas.contains(&format!("{} {n}", t("New Folder"))) {
-                n += 1;
-            }
-            let nome = format!("{} {n}", t("New Folder"));
-            let (tt, u) = (a().cur().titulo.clone(), a().cur().url.clone());
-            if u.is_empty() {
-                message_box(&t("Open a page first: the new folder starts with it."), "Safari", MB_OK | MB_ICONINFORMATION);
-                return;
-            }
-            a().favoritos.push(dados::Link { titulo: if tt.is_empty() { dados::dominio(&u) } else { tt }, url: u, pasta: nome, ..Default::default() });
-            salvar_favs();
-        }
+        0 => crate::folhas::nova_pasta(),
         1 => crate::comando(cmd::IMPORTAR_HTML),
         2 => crate::comando(cmd::EXPORTAR_HTML),
         x if (1000..2000).contains(&x) => {
-            let pastas = dados::pastas(&a().favoritos);
+            let pastas = dados::pastas_todas(&a().favoritos);
             let Some(p) = pastas.get((x - 1000) as usize).cloned() else { return };
             let p0 = p.clone();
             field_open(rf(r.left, r.top + 2.0, r.right, r.bottom - 2.0), &p0, 14.0, true, move |texto, tecla| {
@@ -4871,16 +5141,19 @@ pub fn favoritos_geral(op: u16, r: RectF) {
                             f.pasta = novo.clone();
                         }
                     }
+                    dados::esquecer_pasta(&p);
+                    dados::criar_pasta(&novo);
                     salvar_favs();
                 }
             });
         }
         x if (2000..3000).contains(&x) => {
-            let pastas = dados::pastas(&a().favoritos);
+            let pastas = dados::pastas_todas(&a().favoritos);
             let Some(p) = pastas.get((x - 2000) as usize).cloned() else { return };
             let q = format!("{} “{}”?", t("Delete the folder and its bookmarks"), p);
             if message_box(&q, "Safari", MB_OKCANCEL | MB_ICONQUESTION) == IDOK {
                 a().favoritos.retain(|f| f.pasta != p);
+                dados::esquecer_pasta(&p);
                 salvar_favs();
             }
         }
@@ -4912,7 +5185,7 @@ fn editar_favoritos(p: RectF) {
     y += 50.0;
     let favs = a().favoritos.clone();
     let mut grupos: Vec<(String, Option<usize>)> = vec![(t("Favorites"), None)];
-    for (k, pn) in dados::pastas(&favs).into_iter().enumerate() {
+    for (k, pn) in dados::pastas_todas(&favs).into_iter().enumerate() {
         grupos.push((pn, Some(k)));
     }
     for (nome, k) in grupos {
@@ -4959,7 +5232,7 @@ fn editar_favoritos(p: RectF) {
             hit(corpo_r, Acao::Fav(0, *i));
             // ações: subir, renomear, mover, apagar
             let mut bx = lr.right - 10.0;
-            for (rot, op) in [(t("Delete"), 3u8), (t("Move…"), 2), (t("Rename"), 1), ("↑".to_string(), 4)] {
+            for (rot, op) in [(t("Delete"), 3u8), (t("Move…"), 2), (t("Edit…"), 1), ("↑".to_string(), 4)] {
                 let tw = text_w(tf("peqC"), &rot) + 14.0;
                 let b = rf(bx - tw, lr.top + 7.0, bx, lr.bottom - 7.0);
                 if quente(&b) {
@@ -4976,38 +5249,31 @@ fn editar_favoritos(p: RectF) {
     pop_clip();
 }
 
-/// renomear o grupo atual: o campo aparece na linha do grupo, na barra lateral
-fn renomear_grupo() {
-    a().ajustes.barra_lateral = true;
-    a().secao = Secao::Grupos;
-    a().secao_aberta = true;
-    crate::posicionar();
-    crate::invalidar();
-    unsafe {
-        let _ = comum::windows::Win32::Graphics::Gdi::UpdateWindow(a().hwnd);
+/// um Grupo de Abas da barra lateral (botão direito)
+pub fn menu_grupo(k: usize, r: RectF) {
+    let Some(nome) = dados::grupos().get(k).map(|g| g.0.clone()) else { return };
+    match menu_em(r, &[Item::new(t("Open"), 1).disabled(nome == a().grupo), Item::sep(), Item::new(t("Rename Tab Group…"), 2), Item::new(t("Delete Tab Group"), 3)]) {
+        1 => crate::trocar_grupo(k),
+        2 => crate::folhas::renomear_grupo(&nome),
+        3 => apagar_grupo(&nome),
+        _ => {}
     }
-    let r = *RET_GRUPO.get();
-    if r.right <= r.left {
+}
+fn apagar_grupo(nome: &str) {
+    let q = format!("{} “{}”?", t("Delete the tab group"), nome);
+    if message_box(&q, "Safari", MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
         return;
     }
-    let atual = a().grupo.clone();
-    let a0 = atual.clone();
-    field_open(rf(r.left + 42.0, r.top + 3.0, r.right - 6.0, r.bottom - 3.0), &a0, 13.0, false, move |texto, tecla| {
-        let novo = texto.trim().to_string();
-        if tecla == 0x0D && !novo.is_empty() && novo != atual {
-            let mut g = dados::grupos();
-            if let Some(x) = g.iter_mut().find(|x| x.0 == atual) {
-                x.0 = novo.clone();
-            }
-            dados::salvar_grupos(&g);
-            a().grupo = novo;
-            crate::reconstruir_menu();
-        }
-        crate::invalidar();
-    });
+    // o da janela: sai dele antes (as abas de fora do grupo voltam)
+    if a().grupo == nome {
+        crate::trocar_grupo(usize::MAX);
+    }
+    let mut g = dados::grupos();
+    g.retain(|x| x.0 != nome);
+    dados::salvar_grupos(&g);
+    crate::reconstruir_menu();
+    crate::invalidar();
 }
-static RET_GRUPO: Global<RectF> = Global::new(rf(0.0, 0.0, 0.0, 0.0));
-
 pub fn menu_grupos(r: RectF) {
     let n = a().abas.len();
     let mut itens = vec![
@@ -5037,43 +5303,10 @@ pub fn menu_grupos(r: RectF) {
     match menu_em(r, &itens) {
         0 if !a().grupo.is_empty() => crate::trocar_grupo(usize::MAX),
         1 if !a().privado => crate::comando(cmd::JANELA_PRIVADA),
-        2 | 3 => {
-            // um nome novo ("Grupo de Abas 2"...); a janela passa para ele (vazio ou com as abas abertas)
-            let mut k = grupos.len() + 1;
-            let base = t("Tab Group");
-            while grupos.iter().any(|g| g.0 == format!("{base} {k}")) {
-                k += 1;
-            }
-            let nome = format!("{base} {k}");
-            let mut g = grupos.clone();
-            if menu_ultimo() == 3 {
-                crate::guardar_grupo_atual();
-                g.push((nome.clone(), a().abas.iter().filter(|t| !t.inicio && !t.fixada).map(|t| t.url.clone()).collect()));
-                dados::salvar_grupos(&g);
-                // as abas já estão na janela: só muda o grupo
-                if a().grupo.is_empty() {
-                    a().sem_grupo.clear();
-                }
-                a().grupo = nome;
-                crate::reconstruir_menu();
-            } else {
-                g.push((nome, Vec::new()));
-                dados::salvar_grupos(&g);
-                crate::trocar_grupo(g.len() - 1);
-            }
-        }
-        4 => renomear_grupo(),
-        5 => {
-            let q = format!("{} “{}”?", t("Delete the tab group"), a().grupo);
-            if message_box(&q, "Safari", MB_OKCANCEL | MB_ICONQUESTION) == IDOK {
-                let nome = a().grupo.clone();
-                let mut g = dados::grupos();
-                g.retain(|x| x.0 != nome);
-                dados::salvar_grupos(&g);
-                a().grupo.clear();
-                crate::trocar_grupo(usize::MAX);
-            }
-        }
+        2 => crate::folhas::novo_grupo(crate::folhas::Abas::Nenhuma),
+        3 => crate::folhas::novo_grupo(crate::folhas::Abas::Todas),
+        4 => crate::folhas::renomear_grupo(&a().grupo.clone()),
+        5 => apagar_grupo(&a().grupo.clone()),
         x if x >= 100 => crate::trocar_grupo((x - 100) as usize),
         x if x >= 10 => {
             if let Some(p) = perfis.get((x - 10) as usize) {
@@ -5348,6 +5581,9 @@ pub fn abrir_link(k: u8, i: usize, direito: bool) {
         }
         if k == 0 || k == 2 || k == 4 {
             itens.push(Item::sep());
+            if k != 2 {
+                itens.push(Item::new(t("Edit…"), 7));
+            }
             itens.push(Item::new(t("Remove"), 3));
         }
         if k == 3 {
@@ -5367,6 +5603,7 @@ pub fn abrir_link(k: u8, i: usize, direito: bool) {
                 }
                 dados::salvar_leitura(&a().leitura);
             }
+            7 => crate::folhas::editar_favorito(&l),
             5 => crate::ir_para(&format!("file:///{}", l.offline.replace('\\', "/"))),
             6 => {
                 dados::apagar_do_historico(&l.url);
