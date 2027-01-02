@@ -6,6 +6,7 @@
 //! Teste: WacOSSafari.exe --foto saida.png --estilo sequoia|tahoe|golden --tema claro|escuro [--vista inicio|abas|ajustes|historico|lateral] [url]
 #![windows_subsystem = "windows"]
 
+mod adaptativo;
 mod chrome;
 mod dados;
 mod extensoes;
@@ -113,6 +114,11 @@ pub struct Aba {
     pub limites: RECT,
     /// Economia de memória: o motor da aba está no nível baixo
     pub memoria_baixa: bool,
+    /// Modo Escuro Adaptativo: o motor está escurecendo a página; a faixa oferece escurecer
+    pub escura: bool,
+    pub oferta_escura: bool,
+    /// a aba do link que abriu esta (Voltar, sem mais páginas, fecha e volta para ela)
+    pub origem: u32,
 }
 
 pub struct Download {
@@ -179,6 +185,11 @@ pub enum Acao {
     Traduzir,
     MostrarOriginal,
     FecharTraducao,
+    /// a faixa do Modo Escuro Adaptativo: experimentar, fechar
+    EscuroTentar,
+    EscuroDispensar,
+    /// a divisa da coluna das abas verticais
+    LarguraVertical,
     /// o painel "Salvar senha?" (com as animações líquidas)
     SenhaSalvar,
     SenhaAgoraNao,
@@ -378,6 +389,39 @@ pub fn nova_aba(url: Option<&str>, ir: bool) -> usize {
     i
 }
 
+/// a aba que abriu esta por um link, se ainda existe
+pub fn origem_da_aba(t: &Aba) -> Option<u32> {
+    (t.origem != 0 && a().aba(t.origem).is_some()).then_some(t.origem)
+}
+/// fecha as outras abas; como no Safari, as fixadas ficam (fechar elas apagava o pin de vez)
+pub fn fechar_abas(quais: impl Fn(usize) -> bool) {
+    let ids: Vec<u32> = a().abas.iter().enumerate().filter(|(i, t)| !t.fixada && quais(*i)).map(|(_, t)| t.id).collect();
+    for x in ids {
+        if let Some(k) = a().abas.iter().position(|t| t.id == x) {
+            fechar_aba(k);
+        }
+    }
+}
+/// o endereço digitado (ou a sugestão): com Ctrl, numa aba nova; com Ctrl+Shift, indo para ela
+pub fn abrir_endereco(texto: &str) {
+    if !ctrl() || altgr() {
+        return ir_para(texto);
+    }
+    let url = dados::para_url(texto, &a().ajustes.motor);
+    if !url.is_empty() {
+        nova_aba(Some(&url), aba_nova_na_frente());
+        posicionar();
+        invalidar();
+    }
+}
+/// a aba nova de um Ctrl+clique vai para a frente? (Shift inverte o ajuste, como no Safari)
+pub fn aba_nova_na_frente() -> bool {
+    a().ajustes.aba_nova_ativa != shift()
+}
+/// o botão Voltar/Avançar apertado (true = Avançar): solto logo, navega; segurado, abre a lista
+static SEGURANDO: Global<Option<bool>> = Global::new(None);
+const TIMER_SEGURAR: usize = 21;
+
 /// o campo de endereço aberto é da aba que saiu: fecha sem navegar (como o Esc). Senão a aba que volta aparecia com
 /// o campo vazio e o cursor piscando, sem o endereço dela (fechar a aba nova da Página Inicial)
 fn fechar_edicao() {
@@ -554,7 +598,7 @@ pub fn posicionar() {
     // a barra lateral fechando: a página já ocupa o lugar final (o painel sai deslizando por cima dela); abrindo, a
     // página fica como estava e só encolhe no fim
     let fechando_lateral = ui::anim_rodando("lateral") && !a().ajustes.barra_lateral;
-    let pagina_l = if fechando_lateral && !a().ajustes.lateral_sobre { rf(0.0, l.pagina.top, l.pagina.right, l.pagina.bottom) } else { l.pagina };
+    let pagina_l = if fechando_lateral && !a().ajustes.lateral_sobre { rf(l.vert.right - l.vert.left, l.pagina.top, l.pagina.right, l.pagina.bottom) } else { l.pagina };
     let (area_atual, area_outra) = areas_divididas(pagina_l);
     let outra = a().dividida.map(|d| d.0);
     for (i, t) in a().abas.iter_mut().enumerate() {
@@ -934,6 +978,8 @@ pub mod cmd {
     pub const PDF_ABRIR: u16 = 330;
     pub const PDF_ANOTAR: u16 = 331;
     pub const BOTAO_AJUSTES: u16 = 332;
+    pub const LAYOUT_SEPARADO: u16 = 333;
+    pub const LAYOUT_VERTICAL: u16 = 334;
     pub const COLAR_ESTILO: u16 = 206;
     pub const ABA_SOM: u16 = 3200; // 3200..3219: Janela > Abas Tocando Som
     pub const CONTAINER: u16 = 3300; // 3300..3309: Arquivo > Nova Aba em Container
@@ -992,7 +1038,7 @@ fn ctrl() -> bool {
 fn shift() -> bool {
     tecla(VK_SHIFT)
 }
-fn alt() -> bool {
+pub fn alt() -> bool {
     tecla(VK_MENU)
 }
 /// AltGr (teclados ABNT2, alemão, polonês...) chega como Ctrl+Alt: com ele apertado a tecla é um caractere
@@ -1093,7 +1139,7 @@ pub fn atalho(vk: u16) -> Option<u16> {
         b'P' => IMPRIMIR,
         b'O' => ABRIR_ARQUIVO,
         b'U' if al => CODIGO,
-        b'1'..=b'9' => ABA_N + (vk - b'1' as u16),
+        b'1'..=b'9' if a().ajustes.teclas_abas => ABA_N + (vk - b'1' as u16),
         _ => match vk {
             0xDC if s => VISAO_ABAS, // \
             0xDB if s => ABA_ANT,    // [
@@ -1482,8 +1528,8 @@ pub fn comando(c: u16) {
             posicionar();
             invalidar();
         }
-        LAYOUT_COMPACTO => {
-            a().ajustes.layout = if a().ajustes.layout == "compacto" { "separado".into() } else { "compacto".into() };
+        LAYOUT_SEPARADO | LAYOUT_COMPACTO | LAYOUT_VERTICAL => {
+            a().ajustes.layout = match c { LAYOUT_COMPACTO => "compacto", LAYOUT_VERTICAL => "vertical", _ => "separado" }.into();
             dados::salvar_ajustes(&a().ajustes);
             posicionar();
             invalidar();
@@ -1510,7 +1556,13 @@ pub fn comando(c: u16) {
         }
         DOWNLOADS => ui::menu_downloads(),
         VOLTAR => {
-            if let Some(wv) = wv_atual() {
+            let t = a().cur();
+            if let Some(o) = origem_da_aba(t).filter(|_| !t.voltar) {
+                fechar_aba(a().atual);
+                if let Some(i) = a().abas.iter().position(|t| t.id == o) {
+                    mostrar_aba(i);
+                }
+            } else if let Some(wv) = wv_atual() {
                 unsafe {
                     let _ = wv.GoBack();
                 }
@@ -2020,6 +2072,7 @@ fn conferir_tema() {
         }
         sem_borda_dwm();
         web::esquema_de_cor(agora.2);
+        adaptativo::todas();
         a().bitmaps.clear();
     }
     aplicar_cantos();
@@ -2070,7 +2123,9 @@ pub fn alternar_mudo(i: usize) {
 /// arrastar a aba muda a ordem (sem trocar fixada com comum)
 fn arrastar_aba_para(x: f32, y: f32) {
     let Some(i) = a().arrastando else { return };
+    let vert = ui::vertical();
     let alvo = a().hits.iter().find_map(|(r, ac)| match ac {
+        Acao::Aba(j) if vert => (y >= r.top && y < r.bottom && x >= r.left - 30.0 && x < r.right + 30.0).then_some(*j),
         Acao::Aba(j) if x >= r.left && x < r.right && (y >= r.top - 30.0 && y < r.bottom + 30.0) => Some(*j),
         _ => None,
     });
@@ -2445,7 +2500,13 @@ fn montar_menu() {
             item(m, BUSCAR_ANT, &t("Find Previous"), "Ctrl+Shift+G");
         });
         sub(bar, &t("View"), |m| {
-            item(m, LAYOUT_COMPACTO, &if a().ajustes.layout == "compacto" { t("Use Separate Tab Layout") } else { t("Use Compact Tab Layout") }, "");
+            if let Ok(sm) = CreatePopupMenu() {
+                for (id, k, nome) in [(LAYOUT_SEPARADO, "separado", "Separate"), (LAYOUT_COMPACTO, "compacto", "Compact"), (LAYOUT_VERTICAL, "vertical", "Vertical")] {
+                    append_menu(sm, MF_STRING | if a().ajustes.layout == k { MF_CHECKED } else { MF_UNCHECKED }, id as usize, &t(nome));
+                }
+                let w_ = wz(&t("Tab Layout"));
+                let _ = AppendMenuW(m, MF_POPUP, sm.0 as usize, pc(&w_));
+            }
             item(m, SEMPRE_ABAS, &if a().ajustes.sempre_barra_abas { t("Hide Tab Bar") } else { t("Always Show Tab Bar") }, "");
             item(m, BARRA_FAVORITOS, &if a().ajustes.barra_favoritos { t("Hide Favorites Bar") } else { t("Show Favorites Bar") }, "Ctrl+Shift+B");
             append_menu(m, MF_STRING | if a().ajustes.botao_ajustes { MF_CHECKED } else { MF_UNCHECKED }, BOTAO_AJUSTES as usize, &t("Show Settings Button in Toolbar"));
@@ -2640,7 +2701,11 @@ fn ao_evento(e: web::Ev) {
                     t.url = u;
                 }
                 t.leitor = false;
+                if std::mem::take(&mut t.oferta_escura) {
+                    posicionar();
+                }
             }
+            adaptativo::aplicar(id);
             invalidar();
         }
         Ev::Fonte(id, u) => {
@@ -2662,6 +2727,16 @@ fn ao_evento(e: web::Ev) {
             reconstruir_menu();
             invalidar();
         }
+        Ev::ListaHistorico(id, avancar, paginas, aba_nova) => {
+            if aba_nova {
+                if let Some((_, _, u)) = paginas.first() {
+                    nova_aba(Some(u), aba_nova_na_frente());
+                    invalidar();
+                }
+            } else if a().cur().id == id {
+                ui::menu_historico(id, avancar, &paginas, alt());
+            }
+        }
         Ev::Historico(id, b, f) => {
             if let Some(t) = a().aba_mut(id) {
                 t.voltar = b;
@@ -2678,6 +2753,8 @@ fn ao_evento(e: web::Ev) {
             }
             // Tradução: a página está em outro idioma? a faixa oferece
             traducao::detectar(id);
+            // Modo Escuro Adaptativo: site claro sem tema escuro? a faixa oferece
+            adaptativo::detectar(id);
             // o tamanho do texto da aba e os Destaques do site voltam na página nova
             if let Some((wv, url, k)) = a().aba(id).and_then(|t| t.wv.clone().map(|w| (w, t.url.clone(), t.escala_texto))) {
                 if k > 0.0 && (k - 1.0).abs() > 0.01 {
@@ -2792,7 +2869,7 @@ fn ao_evento(e: web::Ev) {
                 }
             }
         }
-        Ev::NovaJanela(u, origem) => {
+        Ev::NovaJanela(u, origem, atras) => {
             // Containers: o link aberto de uma aba num container fica no mesmo container
             let container = a().aba(origem).map(|t| t.container.clone()).unwrap_or_default();
             // web app: um link para outra janela abre no Safari de sempre
@@ -2804,8 +2881,12 @@ fn ao_evento(e: web::Ev) {
                 web::soltar_janela(origem);
                 abrir_janela(format!("{} \"{u}\"", args_desta_janela()).trim_start());
             } else if tick() >= a().silencio_ate {
-                let i = nova_aba(Some(&u), true);
+                let i = nova_aba(Some(&u), !atras);
+                if atras {
+                    invalidar();
+                }
                 if let Some(nova) = a().abas.get(i).map(|t| t.id) {
+                    a().abas[i].origem = origem;
                     web::janela_para_aba(origem, nova);
                 }
             } else {
@@ -3131,7 +3212,7 @@ unsafe fn hit_test(h: HWND, l: LPARAM) -> LRESULT {
 fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
     let hits = a().hits.clone();
     // botão direito na barra de ferramentas (fora do campo de endereço): personalizar, como no Mac
-    if direito && y < ui::BARRA && !hits.iter().any(|(r, ac)| matches!(ac, Acao::Endereco) && in_rect(r, x, y)) {
+    if direito && y < ui::BARRA && !hits.iter().any(|(r, ac)| matches!(ac, Acao::Endereco | Acao::Voltar | Acao::Avancar) && in_rect(r, x, y)) {
         ui::menu_barra(x, y);
         return;
     }
@@ -3141,7 +3222,8 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
     }
     let Some((r, ac)) = hits.iter().rev().find(|(r, _)| in_rect(r, x, y)).copied() else {
         if duplo {
-            comando(cmd::AMPLIAR);
+            // no vazio da coluna de abas: uma aba nova
+            comando(if in_rect(&ui::layout().vert, x, y) { cmd::NOVA_ABA } else { cmd::AMPLIAR });
         }
         return;
     };
@@ -3157,8 +3239,16 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
             Acao::Ampliar => comando(if a().tela_cheia { cmd::TELA_CHEIA } else { cmd::AMPLIAR }),
             Acao::Lateral => comando(cmd::LATERAL),
             Acao::Grupos => ui::menu_grupos(r),
-            Acao::Voltar => comando(cmd::VOLTAR),
-            Acao::Avancar => comando(cmd::AVANCAR),
+            Acao::Voltar | Acao::Avancar => {
+                let avancar = ac == Acao::Avancar;
+                if direito || ctrl() {
+                    web::lista_do_historico(a().cur().id, avancar, !direito);
+                } else {
+                    *SEGURANDO.get() = Some(avancar);
+                    SetCapture(h);
+                    SetTimer(h, TIMER_SEGURAR, 400, None);
+                }
+            }
             Acao::Endereco => editar_endereco(),
             Acao::MenuPagina => ui::menu_pagina(r),
             Acao::Recarregar => comando(if a().cur().carregando { cmd::PARAR } else { cmd::RECARREGAR }),
@@ -3174,6 +3264,15 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
             Acao::Traduzir => traducao::traduzir(a().cur().id),
             Acao::MostrarOriginal => traducao::original(a().cur().id),
             Acao::FecharTraducao => traducao::dispensar(a().cur().id),
+            Acao::EscuroTentar => adaptativo::responder(true),
+            Acao::EscuroDispensar => adaptativo::responder(false),
+            Acao::LarguraVertical if direito => {}
+            Acao::LarguraVertical => {
+                ui::pegar_divisa_vertical(duplo);
+                if !duplo {
+                    SetCapture(h);
+                }
+            }
             Acao::Grupo(k) => trocar_grupo(k),
             Acao::AbrirPopup => {
                 let u = std::mem::take(&mut a().popup_bloqueado);
@@ -3218,7 +3317,7 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
                     if rapido::usar(&sg.url) {
                         ui::fechar_campo(0);
                     } else {
-                        ir_para(&sg.url);
+                        abrir_endereco(&sg.url);
                     }
                 }
             }
@@ -3259,6 +3358,8 @@ fn clique(x: f32, y: f32, direito: bool, duplo: bool) {
                     editar_endereco();
                 }
             }
+            // Alt no x: fecha as outras e fica com esta
+            Acao::FecharAba(i) if alt() => fechar_abas(|k| k != i),
             Acao::FecharAba(i) => fechar_aba(i),
             Acao::Link(k, i) => ui::abrir_link(k, i, direito),
             Acao::Secao(s) => {
@@ -3383,6 +3484,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
             }
+            WM_SETCURSOR if w_.0 == h.0 as usize && loword(l.0 as usize) as u32 == HTCLIENT && ui::na_divisa_vertical() => {
+                SetCursor(LoadCursorW(None, IDC_SIZEWE).unwrap_or_default());
+                return LRESULT(1);
+            }
             WM_CTLCOLOREDIT => return ui::cor_campo(HDC(w_.0 as *mut _)),
             WM_FIELDLOST => {
                 let fh = app2d::s().field.h;
@@ -3453,6 +3558,13 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 if w_.0 == transicao::TIMER {
                     transicao::terminar();
+                }
+                if w_.0 == TIMER_SEGURAR {
+                    let _ = KillTimer(h, TIMER_SEGURAR);
+                    if let Some(avancar) = SEGURANDO.get().take() {
+                        let _ = ReleaseCapture();
+                        web::lista_do_historico(a().cur().id, avancar, false);
+                    }
                 }
                 if w_.0 == 17 {
                     let _ = KillTimer(h, 17);
@@ -3546,6 +3658,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     a().arrastou |= (p.0 - de.0).abs() > 4.0 || (p.1 - de.1).abs() > 4.0;
                     arrastar_aba_para(p.0, p.1);
                 }
+                if w_.0 & 1 != 0 && ui::arrastar_divisa_vertical(p.0) {
+                    posicionar();
+                }
                 if ui::campo_ativo() && w_.0 & 1 != 0 {
                     ui::arrastar_campo(p.0, false);
                 }
@@ -3575,7 +3690,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEWHEEL => {
                 let l = ui::layout();
                 let (mx, my) = a().mouse;
-                if in_rect(&l.abas, mx, my) || (a().ajustes.layout == "compacto" && my < ui::BARRA) {
+                if in_rect(&l.abas, mx, my) || in_rect(&l.vert, mx, my) || (a().ajustes.layout == "compacto" && my < ui::BARRA) {
                     a().rolagem_abas = (a().rolagem_abas - wheel_delta(w_) / 120.0 * 60.0).max(0.0);
                     invalidar();
                     return LRESULT(0);
@@ -3635,6 +3750,20 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let _ = ReleaseCapture();
                     ui::arrastar_campo(get_x_lparam(l) as f32 / sc(), true);
                 }
+                if let Some(avancar) = SEGURANDO.get().take() {
+                    let _ = KillTimer(h, TIMER_SEGURAR);
+                    let _ = ReleaseCapture();
+                    let (x, y) = (get_x_lparam(l) as f32 / sc(), get_y_lparam(l) as f32 / sc());
+                    let bt = if avancar { Acao::Avancar } else { Acao::Voltar };
+                    if a().hits.iter().any(|(r, ac)| *ac == bt && in_rect(r, x, y)) {
+                        comando(if avancar { cmd::AVANCAR } else { cmd::VOLTAR });
+                    }
+                }
+                if ui::soltar_divisa_vertical() {
+                    let _ = ReleaseCapture();
+                    posicionar();
+                    invalidar();
+                }
                 if let Some(i) = a().arrastando.take() {
                     let _ = ReleaseCapture();
                     // soltou longe da barra (fora da janela): a aba vira uma janela nova, como no Safari
@@ -3643,7 +3772,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let _ = GetCursorPos(&mut c);
                     let _ = GetWindowRect(h, &mut wr);
                     let longe = (60.0 * sc()) as i32;
-                    let fora = c.y < wr.top - longe || c.y > wr.top + (ui::layout().abas.bottom * sc()) as i32 + longe * 2 || c.x < wr.left - longe || c.x > wr.right + longe;
+                    // (nas abas verticais a coluna vai até embaixo: longe é para o lado da página)
+                    let ly = ui::layout();
+                    let (baixo, lado) = if ui::vertical() { (wr.bottom + longe, wr.left + (ly.vert.right * sc()) as i32 + longe * 2) } else { (wr.top + (ly.abas.bottom * sc()) as i32 + longe * 2, wr.right + longe) };
+                    let fora = c.y < wr.top - longe || c.y > baixo || c.x < wr.left - longe || c.x > lado;
                     if fora && a().abas.len() > 1 && i < a().abas.len() && !a().abas[i].inicio {
                         if let Some(alvo) = janela_safari_em(c).filter(|_| !a().abas[i].fixada) {
                             // em cima de outra janela do mesmo perfil: a aba passa para ela (como no Safari)
@@ -3963,6 +4095,19 @@ fn main() {
             a().ajustes.barra_lateral = true;
             a().secao = Secao::Favoritos;
             a().secao_aberta = true;
+        }
+        Some("vertical") => {
+            // abas verticais: a 1ª fixada, a 3ª com som
+            a().ajustes.layout = "vertical".into();
+            for u in ["https://www.apple.com/", "https://www.wikipedia.org/", "https://github.com/renzyxreal/WacOS"] {
+                nova_aba(Some(u), false);
+            }
+            let n = a().abas.len();
+            let mut t = a().abas.remove(n - 1);
+            t.fixada = true;
+            a().abas.insert(0, t);
+            a().abas[2].som = true;
+            a().atual = 1;
         }
         Some("fixada") => {
             // a 1ª aba fixada e a 2ª tocando som (para conferir o desenho)

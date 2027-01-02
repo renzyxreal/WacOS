@@ -20,11 +20,14 @@ pub enum Ev {
     Fonte(u32, String),
     Titulo(u32, String),
     Historico(u32, bool, bool),
+    /// a lista do botão Voltar/Avançar (true = Avançar): (id no motor, título, endereço); true = a 1ª numa aba nova
+    ListaHistorico(u32, bool, Vec<(i64, String, String)>, bool),
     Concluido(u32, bool),
     Icone(u32, Vec<u8>),
     Cor(u32, String),
     /// um link pediu janela nova: (endereço, a aba de onde veio)
-    NovaJanela(String, u32),
+    /// (com Ctrl abre atrás, sem sair da página: o bool)
+    NovaJanela(String, u32, bool),
     /// a página da aba ganhou o foco (Tela dividida: a outra metade vira a atual)
     Foco(u32),
     Busca(i32, i32),
@@ -174,6 +177,87 @@ const BORDA_JS: &str = r#"(() => {
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', montar); else montar();
 })();"#;
+
+// ------------------------------------------------------------------ puxar para recarregar
+/// Safari 27: no alto da página, puxar para baixo no trackpad mostra o indicador e, passando do limite, recarrega. Só vale
+/// o gesto que começa com a página no alto, e só do trackpad (a rodinha do mouse anda em passos de 120)
+const PUXAR_JS: &str = r#"(() => {
+  if (window.top !== window) return;
+  window.__wacosPuxar = 1;
+  if (window.__wacosPuxarPronto) return;
+  window.__wacosPuxarPronto = 1;
+  const LIMITE = 260, PAUSA = 180;
+  let soma = 0, ultimo = -1e9, vale = false, el = null, some = 0;
+  const livre = (e) => {
+    for (const n of e.composedPath()) if (n.scrollTop > 0) return false;
+    for (const n of [document.documentElement, document.body]) if (n && getComputedStyle(n).overscrollBehaviorY !== 'auto') return false;
+    return true;
+  };
+  const mostrar = (k) => {
+    if (!el) {
+      el = document.createElement('div');
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = 'all:initial;position:fixed;left:50%;top:0;width:24px;height:24px;margin-left:-12px;z-index:2147483647;pointer-events:none;border-radius:50%;' +
+        'background:conic-gradient(rgba(128,128,128,0) 10%,rgb(128,128,128));' +
+        '-webkit-mask:repeating-conic-gradient(#000 0 14deg,transparent 14deg 45deg),radial-gradient(circle,transparent 5px,#000 5.5px);-webkit-mask-composite:source-in;mask-composite:intersect;';
+    }
+    if (!el.isConnected) document.documentElement.appendChild(el);
+    el.style.transition = k ? '' : 'opacity .2s,transform .2s';
+    el.style.opacity = k;
+    el.style.transform = 'translateY(' + (k * 40 - 24) + 'px) rotate(' + k * 270 + 'deg)';
+  };
+  const largar = () => { soma = 0; if (el) mostrar(0); };
+  addEventListener('wheel', (e) => {
+    if (!window.__wacosPuxar || !e.isTrusted) return;
+    const novo = e.timeStamp - ultimo > PAUSA;
+    ultimo = e.timeStamp;
+    if (novo) { soma = 0; vale = e.wheelDeltaY % 120 !== 0 && livre(e); }
+    if (!vale) return;
+    if (e.defaultPrevented || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || (soma === 0 && e.deltaY > 0)) { vale = false; largar(); return; }
+    soma = Math.max(0, soma - e.deltaY);
+    clearTimeout(some);
+    if (soma >= LIMITE) {
+      vale = false;
+      mostrar(1);
+      el.animate([{ rotate: '0deg' }, { rotate: '360deg' }], { duration: 800, iterations: Infinity });
+      window.chrome.webview.postMessage('{"sf":"recarregar"}');
+      return;
+    }
+    mostrar(soma / LIMITE);
+    some = setTimeout(largar, PAUSA);
+  }, { passive: true });
+})();"#;
+/// o id do script em cada aba (o motor pede ele para tirar)
+static PUXAR: Global<Option<std::collections::HashMap<u32, String>>> = Global::new(None);
+/// liga ou desliga o puxar para recarregar na aba (vale já na página aberta)
+fn puxar(id: u32, wv: &ICoreWebView2, on: bool) {
+    let m = PUXAR.get().get_or_insert_with(Default::default);
+    unsafe {
+        if on {
+            let js = wz(PUXAR_JS);
+            let _ = wv.AddScriptToExecuteOnDocumentCreated(
+                pc(&js),
+                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, s| {
+                    PUXAR.get().get_or_insert_with(Default::default).insert(id, s);
+                    Ok(())
+                })),
+            );
+            script(wv, PUXAR_JS, |_| {});
+        } else if let Some(s) = m.remove(&id) {
+            let s = wz(&s);
+            let _ = wv.RemoveScriptToExecuteOnDocumentCreated(pc(&s));
+            script(wv, "window.__wacosPuxar=0", |_| {});
+        }
+    }
+}
+/// Ajustes > Abas > Puxar para recarregar mudou: vale em todas as abas
+pub fn aplicar_puxar() {
+    for t in &a().abas {
+        if let Some(wv) = &t.wv {
+            puxar(t.id, wv, a().ajustes.puxar_recarregar);
+        }
+    }
+}
 
 // ------------------------------------------------------------------ o perfil do motor
 /// o nível de prevenção de rastreio (Ajustes > Privacidade) e, uma vez por janela, a limpeza dos dados dos sites que
@@ -578,6 +662,9 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             let js = wz(BORDA_JS);
             let _ = wv.AddScriptToExecuteOnDocumentCreated(pc(&js), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))));
         }
+        if a().ajustes.puxar_recarregar {
+            puxar(id, &wv, true);
+        }
         // Senhas: o formulário enviado avisa o Safari (o cofre pergunta se guarda)
         if !a().privado {
             let js = wz(crate::senhas::CAPTURA_JS);
@@ -596,6 +683,11 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 if let Ok(j) = serde_json::from_str::<serde_json::Value>(&txt) {
                     match j.get("sf").and_then(|v| v.as_str()) {
                         Some("senha") => crate::senhas::mensagem(&origem, &j),
+                        Some("recarregar") if a().ajustes.puxar_recarregar => {
+                            if let Some(w) = a().aba(id).and_then(|t| t.wv.clone()) {
+                                recarregar(id, &w);
+                            }
+                        }
                         // "Tentar de Novo" da página de erro do Safari (só da própria página dele)
                         Some("tentar") if origem.starts_with("data:") || origem.starts_with("about:") || origem.is_empty() => {
                             if let Some(u) = paginas_com_erro().remove(&id) {
@@ -630,10 +722,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 let _ = s3.SetAreBrowserAcceleratorKeysEnabled(true);
             }
         }
-        if let Ok(c2) = ctl.cast::<ICoreWebView2Controller2>() {
-            let bg = crate::ui::fundo_pagina();
-            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: (bg.r * 255.0) as u8, G: (bg.g * 255.0) as u8, B: (bg.b * 255.0) as u8 });
-        }
+        fundo_do_motor(&ctl, cor_do_tema());
         if let Ok(w13) = wv.cast::<ICoreWebView2_13>() {
             if let Ok(p) = w13.Profile() {
                 let _ = p.SetPreferredColorScheme(if crate::escuro() { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT });
@@ -695,6 +784,26 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             })),
             &mut tk,
         );
+        // o fundo do motor: a cor do tema enquanto a página nova não desenhou (sem clarão) e, com ela pronta, o papel
+        // da página: sem fundo próprio, um site claro ficava com o texto preto no cinza-escuro
+        let _ = wv.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                if let Some(c) = a().aba(id).and_then(|t| t.ctl.clone()) {
+                    fundo_do_motor(&c, cor_do_tema());
+                }
+                Ok(())
+            })),
+            &mut tk,
+        );
+        if let Ok(w2) = wv.cast::<ICoreWebView2_2>() {
+            let _ = w2.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    papel_da_pagina(id);
+                    Ok(())
+                })),
+                &mut tk,
+            );
+        }
         let _ = wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let mut ok = BOOL(1);
@@ -749,7 +858,8 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                         if let Ok(adiar) = args.GetDeferral() {
                             JANELAS_PEDIDAS.with(|m| m.borrow_mut().push((id, args.clone(), adiar)));
                         }
-                        postar(Ev::NovaJanela(u, id));
+                        let atras = crate::ctrl_pressionado() && !crate::aba_nova_na_frente();
+                        postar(Ev::NovaJanela(u, id, atras));
                     }
                 }
                 Ok(())
@@ -988,6 +1098,8 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
     let Some(pend) = a().aba_mut(id).map(|t| {
         t.ctl = Some(ctl.clone());
         t.wv = Some(wv.clone());
+        // o motor novo (a aba estava suspensa) nasce sem o escurecimento
+        t.escura = false;
         t.criando = false;
         t.zoom = z;
         t.pendente.take()
@@ -1055,6 +1167,66 @@ pub fn script(wv: &ICoreWebView2, js: &str, f: impl FnOnce(String) + 'static) {
     }));
     unsafe {
         let _ = wv.ExecuteScript(pc(&j), &h);
+    }
+}
+
+fn cor_do_tema() -> (u8, u8, u8) {
+    let bg = crate::ui::fundo_pagina();
+    ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8)
+}
+fn fundo_do_motor(ctl: &ICoreWebView2Controller, (r, g, b): (u8, u8, u8)) {
+    if let Ok(c2) = ctl.cast::<ICoreWebView2Controller2>() {
+        unsafe {
+            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: r, G: g, B: b });
+        }
+    }
+}
+/// o papel embaixo da página, como no Safari: branco, ou o escuro do navegador se ela declara color-scheme escuro (a cor
+/// de sistema Canvas já responde isso)
+pub fn papel_da_pagina(id: u32) {
+    const JS: &str = "(function(){var e=document.createElement('i');e.style.cssText='display:none;background-color:Canvas';document.documentElement.appendChild(e);var c=getComputedStyle(e).backgroundColor;e.remove();return c})()";
+    let Some(wv) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    script(&wv, JS, move |r| {
+        let v: Vec<u8> = r.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+        let Some(t) = a().aba(id) else { return };
+        // escurecida pelo Modo Escuro Adaptativo: o preto que o motor usa no lugar do branco
+        let cor = if t.escura { (18, 18, 18) } else if v.len() >= 3 { (v[0], v[1], v[2]) } else { return };
+        if let Some(c) = &t.ctl {
+            fundo_do_motor(c, cor);
+        }
+    });
+}
+
+/// segurar (ou clicar com o direito) em Voltar/Avançar: as páginas desse lado do histórico da aba, a mais perto primeiro
+pub fn lista_do_historico(id: u32, avancar: bool, aba_nova: bool) {
+    let Some(wv) = a().aba(id).and_then(|t| t.wv.clone()) else { return };
+    cdp_resposta(&wv, "Page.getNavigationHistory", "{}", move |r| {
+        postar(Ev::ListaHistorico(id, avancar, paginas_do_historico(&r, avancar), aba_nova));
+    });
+}
+fn paginas_do_historico(json: &str, avancar: bool) -> Vec<(i64, String, String)> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let atual = v["currentIndex"].as_u64().unwrap_or(0) as usize;
+    let todas: Vec<(i64, String, String)> = v["entries"]
+        .as_array()
+        .map(|e| e.iter().map(|x| (x["id"].as_i64().unwrap_or(0), x["title"].as_str().unwrap_or("").to_string(), x["url"].as_str().unwrap_or("").to_string())).collect())
+        .unwrap_or_default();
+    if avancar {
+        todas.into_iter().skip(atual + 1).collect()
+    } else {
+        todas.into_iter().take(atual).rev().collect()
+    }
+}
+#[cfg(test)]
+mod testes_historico {
+    use super::paginas_do_historico;
+    #[test]
+    fn a_mais_perto_primeiro() {
+        let j = r#"{"currentIndex":2,"entries":[{"id":1,"url":"a","title":"A"},{"id":2,"url":"b","title":"B"},{"id":5,"url":"c","title":"C"},{"id":7,"url":"d","title":"D"}]}"#;
+        let ids = |f| paginas_do_historico(j, f).iter().map(|x| x.0).collect::<Vec<_>>();
+        assert_eq!(ids(false), vec![2, 1]);
+        assert_eq!(ids(true), vec![7]);
+        assert!(paginas_do_historico("", false).is_empty());
     }
 }
 
@@ -1418,13 +1590,6 @@ pub fn esquema_de_cor(escuro: bool) {
                 let _ = p.SetPreferredColorScheme(if escuro { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT });
             }
         }
-        if let Some(c) = &t.ctl {
-            if let Ok(c2) = c.cast::<ICoreWebView2Controller2>() {
-                let bg = crate::ui::fundo_pagina();
-                unsafe {
-                    let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: (bg.r * 255.0) as u8, G: (bg.g * 255.0) as u8, B: (bg.b * 255.0) as u8 });
-                }
-            }
-        }
+        papel_da_pagina(t.id);
     }
 }

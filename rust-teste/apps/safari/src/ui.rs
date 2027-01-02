@@ -26,6 +26,10 @@ use crate::{a, cmd, dados, tf, Acao, Secao, Tema, Vista};
 
 pub const BARRA: f32 = 52.0;
 const LATERAL_W: f32 = 250.0;
+/// as abas verticais (Safari 27.3): a coluna só com ícones, a partir de onde cabem os títulos, e a largura máxima
+pub const VERT_MIN: f32 = 52.0;
+const VERT_TITULOS: f32 = 140.0;
+const VERT_MAX: f32 = 320.0;
 
 pub struct Layout {
     pub w: f32,
@@ -33,12 +37,16 @@ pub struct Layout {
     pub lateral: RectF,
     pub barra: RectF,
     pub abas: RectF,
+    /// a coluna das abas verticais, à esquerda da página (vazia nos outros layouts)
+    pub vert: RectF,
     pub favs: RectF,
     pub busca: RectF,
     /// faixa "Adicionar ao Safari" numa página de extensão da Chrome Web Store
     pub loja: RectF,
     /// faixa da tradução ("Esta página está em japonês. Traduzir para português")
     pub traducao: RectF,
+    /// faixa do Modo Escuro Adaptativo ("Este site não tem modo escuro. Experimentar")
+    pub escura: RectF,
     pub pagina: RectF,
 }
 
@@ -112,7 +120,16 @@ fn liquid() -> bool {
     a().tema != Tema::Sequoia
 }
 fn tem_barra_abas() -> bool {
-    a().app_web.is_empty() && a().ajustes.layout != "compacto" && (a().abas.len() > 1 || a().ajustes.sempre_barra_abas) && a().vista != Vista::VisaoAbas
+    a().app_web.is_empty() && a().ajustes.layout != "compacto" && a().ajustes.layout != "vertical" && (a().abas.len() > 1 || a().ajustes.sempre_barra_abas) && a().vista != Vista::VisaoAbas
+}
+
+/// as abas ficam na coluna da esquerda (só com a página à vista: Ajustes, Histórico e a Visão de Abas usam a largura toda)
+pub fn vertical() -> bool {
+    a().app_web.is_empty() && a().ajustes.layout == "vertical" && a().vista == Vista::Pagina
+}
+/// a largura que a coluna assume ao soltar a divisa: sem espaço para os títulos, volta a mostrar só os ícones
+pub fn largura_vertical(w: f32) -> f32 {
+    if w < VERT_TITULOS { VERT_MIN } else { w.min(VERT_MAX) }
 }
 
 pub fn layout() -> Layout {
@@ -120,6 +137,7 @@ pub fn layout() -> Layout {
     if crate::barra_oculta() {
         // tela cheia: a página ocupa tudo; a barra volta com o mouse no alto
         l.pagina = rf(0.0, 0.0, l.w, l.h);
+        l.vert = rf(0.0, 0.0, 0.0, 0.0);
     }
     l
 }
@@ -135,7 +153,8 @@ fn layout_base() -> Layout {
     let abertura = if a().ajustes.barra_lateral { p } else { 1.0 - p };
     // janela estreita demais para a barra lateral e a página (menos de 360 pt de página): a barra recolhe sozinha, como
     // no Safari do Mac, em vez de deixar a página com largura quase zero
-    let lat = abertura > 0.001 && a().vista == Vista::Pagina && a().app_web.is_empty() && w >= LATERAL_W + 16.0 + 360.0;
+    let vw = if vertical() { a().ajustes.vertical_w } else { 0.0 };
+    let lat = abertura > 0.001 && a().vista == Vista::Pagina && a().app_web.is_empty() && w >= LATERAL_W + 16.0 + 360.0 + vw;
     let fora = (1.0 - abertura) * (LATERAL_W + 16.0);
     let lateral = if !lat {
         rf(0.0, 0.0, 0.0, h)
@@ -146,6 +165,10 @@ fn layout_base() -> Layout {
     };
     let x0 = if lat { lateral.right.max(0.0) } else { 0.0 };
     let barra = rf(x0, 0.0, w, BARRA);
+    // onde a página começaria sem a coluna das abas verticais (ao lado da barra lateral, ou embaixo dela)
+    let px = if !lat || a().ajustes.lateral_sobre { 0.0 } else if liquid() { (lateral.right + 8.0 * abertura).max(0.0) } else { x0 };
+    let vert = rf(px, BARRA, px + vw, h);
+    let x0 = if vw > 0.0 { x0.max(vert.right) } else { x0 };
     let mut y = BARRA;
     let ab = if tem_barra_abas() { if liquid() { 38.0 } else { 30.0 } } else { 0.0 };
     let abas = rf(x0, y, w, y + ab);
@@ -162,13 +185,12 @@ fn layout_base() -> Layout {
     let th = if a().vista == Vista::Pagina && !a().abas.is_empty() && !a().cur().inicio && matches!(a().cur().traducao, crate::traducao::OFERECIDA | crate::traducao::TRADUZINDO | crate::traducao::TRADUZIDA) { 38.0 } else { 0.0 };
     let traducao = rf(x0, y, w, y + th);
     y += th;
+    let eh = if a().vista == Vista::Pagina && !a().abas.is_empty() && !a().cur().inicio && a().cur().oferta_escura { 38.0 } else { 0.0 };
+    let escura = rf(x0, y, w, y + eh);
+    y += eh;
     // barra lateral sobre a página: a página ocupa a largura toda e a barra flutua por cima dela
-    let pagina = if lat && a().ajustes.lateral_sobre {
-        rf(0.0, y, w, h)
-    } else {
-        rf(if lat && liquid() { (lateral.right + 8.0 * abertura).max(0.0) } else { x0 }, y, w, h)
-    };
-    Layout { w, h, lateral, barra, abas, favs, busca, loja, traducao, pagina }
+    let pagina = rf(vert.right, y, w, h);
+    Layout { w, h, lateral, barra, abas, vert, favs, busca, loja, traducao, escura, pagina }
 }
 
 // ------------------------------------------------------------------ cores
@@ -192,7 +214,8 @@ fn cor_barra_base() -> Cor {
 fn cor_barra() -> Cor {
     let usa_site = a().ajustes.cor_na_barra && a().vista == Vista::Pagina && !a().privado;
     if usa_site {
-        if let Some(c) = a().cur().cor.filter(|_| !a().cur().inicio) {
+        // (com o Modo Escuro Adaptativo a cor que o site declara é a clara: fica a do tema)
+        if let Some(c) = a().cur().cor.filter(|_| !a().cur().inicio && !a().cur().escura) {
             return c;
         }
     }
@@ -657,7 +680,7 @@ fn barra(l: &Layout) {
     }
     let tc = tinta(fundo);
     let tb = a().cur();
-    let (pode_voltar, pode_avancar) = (tb.voltar && !tb.inicio, tb.avancar && !tb.inicio);
+    let (pode_voltar, pode_avancar) = ((tb.voltar || crate::origem_da_aba(tb).is_some()) && !tb.inicio, tb.avancar && !tb.inicio);
     let tem_dl = !a().downloads.is_empty();
     // --- esquerda
     let mut x;
@@ -1057,6 +1080,175 @@ fn barra_abas(l: &Layout) {
     pop_clip();
     previa_aba();
 }
+// ------------------------------------------------------------------ abas verticais (Safari 27.3)
+/// a divisa da coluna está sendo arrastada
+static ARRASTA_VERT: Global<bool> = Global::new(false);
+/// a aba ativa da última vez que a coluna rolou até ela (só quando muda: a rodinha pode levar para longe)
+static VERT_ATIVA: Global<(u32, usize)> = Global::new((0, 0));
+
+/// o topo de cada linha (a partir de 0) e a altura total: as fixadas vêm primeiro, com um vão depois delas
+fn linhas_verticais(n: usize, fixadas: usize, passo: f32, vao: f32) -> (Vec<f32>, f32) {
+    let tem_vao = fixadas > 0 && fixadas < n;
+    let v = (0..n).map(|i| i as f32 * passo + if tem_vao && i >= fixadas { vao } else { 0.0 }).collect();
+    (v, n as f32 * passo + if tem_vao { vao } else { 0.0 })
+}
+/// a rolagem que deixa a linha (topo y, altura passo) à vista numa área de altura vista
+fn rolar_ate(rolagem: f32, y: f32, passo: f32, vista: f32) -> f32 {
+    if y < rolagem { y } else if y + passo > rolagem + vista { y + passo - vista } else { rolagem }
+}
+/// segurando a divisa da coluna (ou com o mouse em cima dela): o cursor de redimensionar
+pub fn na_divisa_vertical() -> bool {
+    *ARRASTA_VERT.get() || a().hits.iter().any(|(r, ac)| *ac == Acao::LarguraVertical && quente(r))
+}
+/// pegar a divisa; o clique duplo alterna entre só ícones e com títulos
+pub fn pegar_divisa_vertical(duplo: bool) {
+    if duplo {
+        a().ajustes.vertical_w = if a().ajustes.vertical_w < VERT_TITULOS { 220.0 } else { VERT_MIN };
+        dados::salvar_ajustes(&a().ajustes);
+    } else {
+        *ARRASTA_VERT.get() = true;
+    }
+}
+/// o mouse andou com a divisa: true = a coluna mudou
+pub fn arrastar_divisa_vertical(x: f32) -> bool {
+    if !*ARRASTA_VERT.get() {
+        return false;
+    }
+    a().ajustes.vertical_w = (x - layout().vert.left).clamp(VERT_MIN, VERT_MAX);
+    true
+}
+pub fn soltar_divisa_vertical() -> bool {
+    if !std::mem::take(ARRASTA_VERT.get()) {
+        return false;
+    }
+    a().ajustes.vertical_w = largura_vertical(a().ajustes.vertical_w);
+    dados::salvar_ajustes(&a().ajustes);
+    true
+}
+
+fn barra_vertical(l: &Layout) {
+    let r = l.vert;
+    if r.right <= r.left {
+        esconder_previa();
+        return;
+    }
+    let fundo = cor_barra();
+    let e = luminancia(fundo) < 0.5;
+    fill(r, fundo, 0.0);
+    fill(rf(r.right - 0.5, r.top, r.right, r.bottom), col(0.0, 0.0, 0.0, if e { 0.5 } else { 0.1 }), 0.0);
+    // a barra lateral sobre a página cobre a coluna (e já lista as abas)
+    if a().ajustes.lateral_sobre && l.lateral.right > l.lateral.left {
+        esconder_previa();
+        return;
+    }
+    let titulos = r.right - r.left >= VERT_TITULOS;
+    let (alt, passo, margem) = if titulos { (32.0, 34.0, 8.0) } else { (36.0, 40.0, (r.right - r.left - 36.0) / 2.0) };
+    let area = rf(r.left, r.top + 6.0, r.right, r.bottom - 6.0);
+    let vista = area.bottom - area.top;
+    let n = a().abas.len();
+    let atual = a().atual;
+    let fix = a().abas.iter().filter(|t| t.fixada).count();
+    let (ys, total) = linhas_verticais(n, fix, passo, 9.0);
+    let ativa = (a().cur().id, n);
+    if std::mem::replace(VERT_ATIVA.get(), ativa) != ativa {
+        a().rolagem_abas = rolar_ate(a().rolagem_abas, ys.get(atual).copied().unwrap_or(0.0), passo, vista);
+    }
+    a().rolagem_abas = a().rolagem_abas.clamp(0.0, (total - vista).max(0.0));
+    let topo = area.top - a().rolagem_abas;
+    push_clip(area);
+    if fix > 0 && fix < n {
+        let y = topo + fix as f32 * passo + 3.5;
+        fill(rf(r.left + 10.0, y, r.right - 10.0, y + 1.0), Cor { a: 0.15, ..tinta(fundo) }, 0.0);
+    }
+    // Animações líquidas: as abas andam e o realce desliza entre elas numa mola
+    let dt = crate::liq::abas_inicio();
+    let lugar = |i: usize| rf(r.left + margem, topo + ys[i], r.right - margem, topo + ys[i] + alt);
+    let rad = if !titulos { alt / 2.0 } else if liquid() { 10.0 } else { 6.0 };
+    const REALCE: u32 = u32::MAX;
+    if atual < n {
+        let g = crate::liq::aba(REALCE, lugar(atual), dt);
+        let g = rf(g.left.max(r.left + 2.0), g.top, g.right.min(r.right - 2.0), g.bottom);
+        if liquid() {
+            sombra(g, rad, 1.0);
+            fill(g, if e { mistura(fundo, rgb(255, 255, 255, 1.0), 0.16) } else { rgb(255, 255, 255, 1.0) }, rad);
+            aro_vidro(g, rad, e, 0.9);
+        } else {
+            fill(g, if e { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.1) }, rad);
+        }
+    }
+    for i in 0..n {
+        let ab = crate::liq::aba(a().abas[i].id, lugar(i), dt);
+        // rolada para fora: nem desenho nem clique (a parte de cima ficaria embaixo da barra de ferramentas)
+        let visivel = rf(ab.left, ab.top.max(area.top), ab.right, ab.bottom.min(area.bottom));
+        if visivel.bottom <= visivel.top {
+            continue;
+        }
+        if i != atual && quente(&visivel) {
+            fill(ab, if e { col(1.0, 1.0, 1.0, 0.07) } else { col(0.0, 0.0, 0.0, 0.05) }, rad);
+        }
+        linha_vertical(i, ab, visivel, fundo, i == atual, titulos);
+    }
+    let mut vivas: Vec<u32> = a().abas.iter().map(|t| t.id).collect();
+    vivas.push(REALCE);
+    crate::liq::abas_fim(&vivas);
+    pop_clip();
+    hit(rf(r.right - 5.0, r.top, r.right, r.bottom), Acao::LarguraVertical);
+    previa_aba();
+}
+/// uma aba da coluna: o ícone e, com a coluna larga, o título, o som e o x no hover
+fn linha_vertical(i: usize, ab: RectF, visivel: RectF, fundo: Cor, ativa: bool, titulos: bool) {
+    let tb = &a().abas[i];
+    let (url, id, inicio, com_som) = (tb.url.clone(), tb.id, tb.inicio, tb.som || tb.mudo);
+    let titulo = titulo_da_aba(tb);
+    let apagada = tb.suspensa && !ativa;
+    let cy = (ab.top + ab.bottom) / 2.0;
+    let cx = if titulos { ab.left + 18.0 } else { (ab.left + ab.right) / 2.0 };
+    if let Some(c) = crate::cor_container(&tb.container) {
+        fill(rf(ab.left + 1.0, cy - 7.0, ab.left + 3.0, cy + 7.0), c, 1.0);
+    }
+    let ic = rf(cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0);
+    let em_cima = titulos && quente(&visivel);
+    if em_cima {
+        // (o x entra no lugar)
+    } else if let Some(b) = icone_do_site(&url, Some(id)) {
+        desenha_bmp(&b, ic, if apagada { 0.5 } else { 1.0 });
+    } else if inicio {
+        glifo("\u{E734}", "i14", ic, tinta2(fundo));
+    } else {
+        // sem ícone: a letra do site (um globo igual em todas não diz qual é qual)
+        let letra: String = dados::dominio(&url).trim_start_matches("www.").chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        fill(ic, mistura(fundo, tinta(fundo), 0.35), 4.0);
+        text(&letra, tf("abaB"), ic, fundo);
+    }
+    hit(visivel, Acao::Aba(i));
+    if !titulos {
+        if com_som {
+            circle(pt(cx + 9.0, cy - 9.0), 3.0, azul(), true, 0.0);
+        }
+        return;
+    }
+    let mut dir = ab.right - 8.0;
+    // o x aparece no hover no lugar do ícone, à esquerda (como no Safari)
+    if em_cima {
+        let x = ic;
+        if quente(&x) {
+            fill(x, Cor { a: 0.12, ..tinta(fundo) }, 4.0);
+        }
+        glifo("\u{E711}", "i11", x, tinta2(fundo));
+        hit(x, Acao::FecharAba(i));
+    }
+    if com_som {
+        alto_falante(rf(dir - 18.0, cy - 8.0, dir, cy + 8.0), i, tinta(fundo));
+        dir -= 22.0;
+    }
+    let mut tc = tinta(fundo);
+    tc.a = if apagada { 0.45 } else if ativa { 1.0 } else { 0.8 };
+    text(&titulo, tf("abaL"), rf(ab.left + 34.0, ab.top, dir, ab.bottom), tc);
+}
+fn titulo_da_aba(tb: &crate::Aba) -> String {
+    if tb.inicio { t("Start Page") } else if tb.titulo.is_empty() { dados::dominio(&tb.url) } else { tb.titulo.clone() }
+}
+
 fn barra_abas_dentro(l: &Layout) {
     let r = l.abas;
     let fundo = cor_barra();
@@ -1375,6 +1567,27 @@ fn faixa_traducao(l: &Layout) {
     }
     text(&rot, tf("corpoC"), b, if estado == crate::traducao::TRADUZIDA { tc } else { rgb(255, 255, 255, 1.0) });
     hit(b, ac);
+}
+
+/// a faixa do Modo Escuro Adaptativo: o site é claro e não tem tema escuro
+fn faixa_escura(l: &Layout) {
+    let r = l.escura;
+    if r.bottom <= r.top {
+        return;
+    }
+    let fundo = cor_barra();
+    let e = luminancia(fundo) < 0.5;
+    fill(r, mistura(fundo, rgb(0, 0, 0, 1.0), if e { 0.15 } else { 0.03 }), 0.0);
+    fill(rf(r.left, r.bottom - 0.5, r.right, r.bottom), col(0.0, 0.0, 0.0, 0.14), 0.0);
+    glifo("\u{E708}", "i16", rf(r.left + 12.0, r.top, r.left + 38.0, r.bottom), azul());
+    let fechar = rf(r.right - 34.0, r.top + 7.0, r.right - 10.0, r.bottom - 7.0);
+    botao(fechar, Acao::EscuroDispensar, "\u{E711}", "i11", fundo, true);
+    let rot = t("Try");
+    let b = rf(fechar.left - 8.0 - text_w(tf("corpoC"), &rot) - 28.0, r.top + 7.0, fechar.left - 8.0, r.bottom - 7.0);
+    fill(b, azul(), if liquid() { (b.bottom - b.top) / 2.0 } else { 6.0 });
+    text(&rot, tf("corpoC"), b, rgb(255, 255, 255, 1.0));
+    hit(b, Acao::EscuroTentar);
+    text(&t("This website doesn't support Dark Mode."), tf("corpo"), rf(r.left + 44.0, r.top, b.left - 12.0, r.bottom), tinta(fundo));
 }
 
 /// a foto da aba (a miniatura que a Visão de Abas usa) cobrindo `r`, com o canto `raio`
@@ -2388,10 +2601,13 @@ fn ajustes(p: RectF) {
                 &mut y,
                 &t("Tabs"),
                 &[
-                    ln(t("Tab layout"), if aj.layout == "compacto" { t("Compact") } else { t("Separate") }, 1),
+                    ln(t("Tab layout"), match aj.layout.as_str() { "compacto" => t("Compact"), "vertical" => t("Vertical"), _ => t("Separate") }, 1),
                     ln(t("Always show tab bar"), b(aj.sempre_barra_abas), 2),
                     ln(t("Show color in tab bar"), b(aj.cor_na_barra), 3),
                     ln(t("Show Favorites Bar"), b(aj.barra_favoritos), 5),
+                    ln(t("When a new tab opens, make it active"), b(aj.aba_nova_ativa), 70),
+                    ln(t("Use Ctrl+1 through Ctrl+9 to switch tabs"), b(aj.teclas_abas), 71),
+                    ln(t("Swipe down to refresh"), b(aj.puxar_recarregar), 72),
                 ],
             );
             let mem = match aj.suspender_min {
@@ -2583,6 +2799,9 @@ fn ajustes(p: RectF) {
             nota(&mut y, &t("Changes to the fraudulent website warning take effect when Safari opens again."));
         }
         11 => {
+            let modo = match aj.escuro_adaptativo.as_str() { "auto" => t("Automatic"), "perguntar" => t("Ask"), _ => t("Off") };
+            caixa(&mut y, &t("Websites"), &[ln(t("Adaptive Dark Mode"), modo, 73)]);
+            nota(&mut y, &t("In Dark Mode, darkens bright websites that have no dark version of their own."));
             // Sites: permissões, zoom e Leitor guardados por site
             let perms = dados::permissoes();
             let nome_tipo = |k: &str| match k {
@@ -2592,6 +2811,7 @@ fn ajustes(p: RectF) {
                 "notifications" => t("Notifications"),
                 "clipboard" => t("Clipboard"),
                 "downloads" => t("Downloads"),
+                "dark" => t("Adaptive Dark Mode"),
                 _ => t("Other"),
             };
             let mut v: Vec<Linha> = perms.iter().enumerate().take(60).map(|(i, (d, k, sim))| Linha { rot: d.clone(), sub: nome_tipo(k), icone: None, ctls: vec![(if *sim { t("Allow") } else { t("Deny") }, 300 + i as u16)] }).collect();
@@ -2698,10 +2918,12 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
             }
         }
         1 => {
-            let c = aj.layout == "compacto";
-            let id = menu_em(r, &[Item::new(t("Separate"), 1).checked(!c), Item::new(t("Compact"), 2).checked(c)]);
+            let atual = aj.layout.clone();
+            let ops = [("separado", t("Separate")), ("compacto", t("Compact")), ("vertical", t("Vertical"))];
+            let itens: Vec<Item> = ops.iter().enumerate().map(|(i, (k, n))| Item::new(n.clone(), i as i32 + 1).checked(atual == *k)).collect();
+            let id = menu_em(r, &itens);
             if id > 0 {
-                a().ajustes.layout = if id == 2 { "compacto".into() } else { "separado".into() };
+                a().ajustes.layout = ops[(id - 1) as usize].0.into();
             }
         }
         2 => aj.sempre_barra_abas = !aj.sempre_barra_abas,
@@ -2767,6 +2989,22 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
         58 => aj.pip_auto = !aj.pip_auto,
         // vale na hora: o próximo quadro já sai com (ou sem) o vidro do rust-glass e as molas
         62 => aj.liquid_glass = !aj.liquid_glass,
+        70 => aj.aba_nova_ativa = !aj.aba_nova_ativa,
+        71 => aj.teclas_abas = !aj.teclas_abas,
+        72 => {
+            aj.puxar_recarregar = !aj.puxar_recarregar;
+            crate::web::aplicar_puxar();
+        }
+        73 => {
+            let atual = aj.escuro_adaptativo.clone();
+            let ops = [("nunca", t("Off")), ("perguntar", t("Ask")), ("auto", t("Automatic"))];
+            let itens: Vec<Item> = ops.iter().enumerate().map(|(i, (k, n))| Item::new(n.clone(), i as i32 + 1).checked(atual == *k)).collect();
+            let id = menu_em(r, &itens);
+            if id > 0 {
+                a().ajustes.escuro_adaptativo = ops[(id - 1) as usize].0.into();
+                crate::adaptativo::todas();
+            }
+        }
         64 => {
             aj.botao_ajustes = !aj.botao_ajustes;
             animar("engrenagem", 420);
@@ -3035,6 +3273,7 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
                     _ => {}
                 }
                 dados::salvar_permissoes(&v);
+                crate::adaptativo::todas();
             }
         }
         400..=499 => {
@@ -3516,7 +3755,12 @@ fn corpo() {
     faixa_loja(&l);
     faixa_traducao(&l);
     barra_favoritos(&l);
-    barra_abas(&l);
+    faixa_escura(&l);
+    if vertical() {
+        barra_vertical(&l);
+    } else {
+        barra_abas(&l);
+    }
     barra(&l);
     lateral(&l);
     botoes_lateral_animando(&l);
@@ -3627,8 +3871,8 @@ pub fn fechar_campo(tecla: i32) {
         let primeira = crate::rapido::sugestoes(&texto).into_iter().find(|x| x.0 == 8).map(|x| x.2);
         match escolhida.map(|s| s.url).or(primeira) {
             Some(u) if crate::rapido::usar(&u) => {}
-            Some(u) => crate::ir_para(&u),
-            None => crate::ir_para(&texto),
+            Some(u) => crate::abrir_endereco(&u),
+            None => crate::abrir_endereco(&texto),
         }
     } else if let Some(wv) = a().abas.get(a().atual).filter(|t| !t.inicio).and_then(|t| t.ctl.clone()) {
         // devolve o foco à página
@@ -4236,6 +4480,7 @@ pub fn menu_pagina(r: RectF) {
         Item::sep(),
         Item::new(t("Find…"), 6).shortcut("Ctrl+F"),
         Item::new(t("Hide Distracting Items…"), 9),
+        Item::new(t("Adaptive Dark Mode"), 10).checked(a().cur().escura).disabled(!crate::escuro() || !a().cur().url.starts_with("http")),
         Item::new(t("Privacy Report"), 7),
         Item::new(t("Show Page Source"), 8).shortcut("Ctrl+Alt+U"),
     ]);
@@ -4298,6 +4543,7 @@ pub fn menu_pagina(r: RectF) {
             message_box(&s, &t("Privacy Report"), MB_OK | MB_ICONINFORMATION);
         }
         8 => crate::comando(cmd::CODIGO),
+        10 => crate::adaptativo::alternar_site(),
         9 => {
             // Ocultar Itens que Distraem: clique no que quiser esconder (o próximo clique na página some com o elemento)
             if let Some(wv) = a().cur().wv.clone() {
@@ -4929,6 +5175,19 @@ pub fn menu_perfis(r: RectF) {
     }
 }
 
+/// a lista do botão Voltar/Avançar (por nome; com Alt, por endereço)
+pub fn menu_historico(id: u32, avancar: bool, paginas: &[(i64, String, String)], enderecos: bool) {
+    let itens: Vec<Item> = paginas.iter().take(20).enumerate().map(|(i, (_, n, u))| Item::new(if enderecos || n.is_empty() { u.clone() } else { n.clone() }, i as i32 + 1)).collect();
+    if itens.is_empty() {
+        return;
+    }
+    let bt = if avancar { Acao::Avancar } else { Acao::Voltar };
+    let r = a().hits.iter().find(|(_, ac)| *ac == bt).map(|x| x.0).unwrap_or(rf(0.0, 0.0, 0.0, 0.0));
+    let k = menu_em(r, &itens);
+    if let (Some(p), Some(wv)) = (paginas.get((k - 1).max(0) as usize).filter(|_| k > 0), a().aba(id).and_then(|t| t.wv.clone())) {
+        crate::web::cdp(&wv, "Page.navigateToHistoryEntry", &format!("{{\"entryId\":{}}}", p.0));
+    }
+}
 pub fn menu_aba(i: usize) {
     let Some(tb) = a().abas.get(i) else { return };
     let url = tb.url.clone();
@@ -4936,9 +5195,13 @@ pub fn menu_aba(i: usize) {
     // ou mudado de lugar com window.close() ou uma aba nova)
     let id = tb.id;
     let r = a().hits.iter().find(|(_, ac)| *ac == Acao::Aba(i)).map(|x| x.0).unwrap_or(rf(0.0, 0.0, 0.0, 0.0));
+    // fechar as de um lado: à direita; com Alt, ou sem nenhuma à direita, à esquerda
+    let ha = |esq: bool| a().abas.iter().enumerate().any(|(k, t)| !t.fixada && if esq { k < i } else { k > i });
+    let esquerda = crate::alt() || (!ha(false) && ha(true));
     let itens = vec![
         Item::new(t("New Tab"), 1),
         Item::new(t("Duplicate Tab"), 2).disabled(url.is_empty()),
+        Item::new(if tb.fixada { t("Unpin Tab") } else { t("Pin Tab") }, 8).disabled(tb.inicio && !tb.fixada),
         Item::new(t("Move Tab to New Window"), 3).disabled(url.is_empty()),
         Item::sep(),
         Item::new(t("Copy Link"), 4).disabled(url.is_empty()),
@@ -4946,6 +5209,7 @@ pub fn menu_aba(i: usize) {
         Item::sep(),
         Item::new(t("Close Tab"), 6),
         Item::new(t("Close Other Tabs"), 7).disabled(a().abas.len() < 2),
+        Item::new(if esquerda { t("Close Tabs to the Left") } else { t("Close Tabs to the Right") }, 9).disabled(!ha(esquerda)),
     ];
     let escolha = menu_em(r, &itens);
     let agora = a().abas.iter().position(|t| t.id == id);
@@ -4971,15 +5235,9 @@ pub fn menu_aba(i: usize) {
             }
         }
         (6, Some(i)) => crate::fechar_aba(i),
-        (7, Some(_)) => {
-            // como no Safari: as fixadas ficam (fechar elas apagava o pin de vez)
-            let outras: Vec<u32> = a().abas.iter().filter(|t| t.id != id && !t.fixada).map(|t| t.id).collect();
-            for x in outras {
-                if let Some(k) = a().abas.iter().position(|t| t.id == x) {
-                    crate::fechar_aba(k);
-                }
-            }
-        }
+        (8, Some(i)) => crate::fixar_aba(i),
+        (7, Some(i)) => crate::fechar_abas(|k| k != i),
+        (9, Some(i)) => crate::fechar_abas(|k| if esquerda { k < i } else { k > i }),
         _ => {}
     }
 }
@@ -5111,7 +5369,7 @@ pub fn abrir_link(k: u8, i: usize, direito: bool) {
         return;
     }
     if crate::ctrl_pressionado() {
-        crate::nova_aba(Some(&l.url), false);
+        crate::nova_aba(Some(&l.url), crate::aba_nova_na_frente());
         crate::invalidar();
         return;
     }
@@ -5154,15 +5412,32 @@ fn previa_aba() {
     if agora.wrapping_sub(p.1) < 520 {
         return;
     }
-    let Some(png) = a().abas.get(i).and_then(|t| t.miniatura.as_deref()) else { return };
     let s_ = sc();
-    let (w, h) = ((260.0 * s_) as i32, (170.0 * s_) as i32);
-    let pt0 = to_screen(a().hwnd, ((r.left + r.right) / 2.0 * s_) as i32 - w / 2, ((r.bottom + 6.0) * s_) as i32);
-    let chave = (i, png.len(), w, pt0.x, pt0.y);
+    let Some(tb) = a().abas.get(i) else { return };
+    let png = tb.miniatura.as_deref();
+    // abas verticais: a prévia sai do lado da coluna, com o título em cima (a coluna pode mostrar só os ícones); sem a
+    // foto da página, só o título
+    let vert = vertical();
+    let titulo = titulo_da_aba(tb);
+    let faixa = if vert { (30.0 * s_) as i32 } else { 0 };
+    let alt_foto = if png.is_some() { (170.0 * s_) as i32 } else { 0 };
+    let (w, h) = ((260.0 * s_) as i32, faixa + alt_foto);
+    if h == 0 {
+        return;
+    }
+    let pt0 = if vert { to_screen(a().hwnd, ((r.right + 12.0) * s_) as i32, (r.top * s_) as i32) } else { to_screen(a().hwnd, ((r.left + r.right) / 2.0 * s_) as i32 - w / 2, ((r.bottom + 6.0) * s_) as i32) };
+    let chave = (i, png.map_or(0, |p| p.len()) + titulo.len(), w, pt0.x, pt0.y);
     if *PREVIA_FEITA.get() == Some(chave) {
         return;
     }
-    let Some(mut px) = png_bgra_wh(png, w as u32, h as u32) else { return };
+    let mut px = vec![0u8; (w * faixa * 4) as usize];
+    if let Some(png) = png {
+        let Some(foto) = png_bgra_wh(png, w as u32, alt_foto as u32) else { return };
+        px.extend(foto);
+    }
+    if vert {
+        titulo_da_previa(&mut px, w, faixa, &titulo);
+    }
     // cantos arredondados (alfa pré-multiplicado: fora do canto tudo zero)
     let rad = 10.0 * s_;
     for y in 0..h {
@@ -5206,6 +5481,65 @@ fn previa_aba() {
         comum::windows::Win32::Graphics::Gdi::ReleaseDC(None, dc);
         let _ = ShowWindow(p.2, SW_SHOWNOACTIVATE);
         *PREVIA_FEITA.get() = Some(chave);
+    }
+}
+
+/// o título em cima da prévia das abas verticais: a faixa de altura `faixa` no alto de `px` (BGRA, largura `w`)
+fn titulo_da_previa(px: &mut [u8], w: i32, faixa: i32, titulo: &str) {
+    let e = crate::escuro();
+    let (fundo, letra) = if e { (44u8, 0x00EE_ECECu32) } else { (250u8, 0x001F_1D1Du32) };
+    unsafe {
+        let mem = CreateCompatibleDC(None);
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -faixa, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        if let Ok(dib) = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let n = (w * faixa * 4) as usize;
+            let velho = SelectObject(mem, dib);
+            let b = std::slice::from_raw_parts_mut(bits as *mut u8, n);
+            b.fill(fundo);
+            let face = wz(if has_font("SF Pro Text") { "SF Pro Text" } else { "Segoe UI" });
+            let f = CreateFontW(-(12.0 * sc()).round() as i32, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 4, 0, pc(&face));
+            let fv = SelectObject(mem, f);
+            SetBkMode(mem, TRANSPARENT);
+            SetTextColor(mem, COLORREF(letra));
+            let m = (12.0 * sc()) as i32;
+            let mut r = RECT { left: m, top: 0, right: w - m, bottom: faixa };
+            let mut t_: Vec<u16> = titulo.encode_utf16().collect();
+            DrawTextW(mem, &mut t_, &mut r, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            let _ = GdiFlush();
+            // o GDI não escreve o alfa
+            b.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+            px[..n].copy_from_slice(b);
+            SelectObject(mem, fv);
+            let _ = DeleteObject(f);
+            SelectObject(mem, velho);
+            let _ = DeleteObject(dib);
+        }
+        let _ = DeleteDC(mem);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    #[test]
+    fn coluna_encaixa_nos_icones_ou_nos_titulos() {
+        assert_eq!(largura_vertical(0.0), VERT_MIN);
+        assert_eq!(largura_vertical(VERT_TITULOS - 1.0), VERT_MIN);
+        assert_eq!(largura_vertical(200.0), 200.0);
+        assert_eq!(largura_vertical(900.0), VERT_MAX);
+    }
+    #[test]
+    fn vao_so_entre_fixadas_e_comuns() {
+        assert_eq!(linhas_verticais(3, 1, 40.0, 9.0), (vec![0.0, 49.0, 89.0], 129.0));
+        assert_eq!(linhas_verticais(2, 0, 40.0, 9.0), (vec![0.0, 40.0], 80.0));
+        assert_eq!(linhas_verticais(2, 2, 40.0, 9.0), (vec![0.0, 40.0], 80.0));
+    }
+    #[test]
+    fn rola_so_o_preciso_para_a_aba_ativa() {
+        assert_eq!(rolar_ate(0.0, 80.0, 40.0, 200.0), 0.0);
+        assert_eq!(rolar_ate(0.0, 400.0, 40.0, 200.0), 240.0);
+        assert_eq!(rolar_ate(300.0, 80.0, 40.0, 200.0), 80.0);
     }
 }
 

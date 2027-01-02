@@ -511,8 +511,10 @@ pub fn dominio(url: &str) -> String {
 pub struct Ajustes {
     /// google | bing | duckduckgo | ecosia | yahoo
     pub motor: String,
-    /// separado | compacto
+    /// separado | compacto | vertical
     pub layout: String,
+    /// largura da coluna das abas verticais (pt): a mínima mostra só os ícones
+    pub vertical_w: f32,
     pub barra_lateral: bool,
     /// Ajustes > Abas > Aparência > Barra lateral: ao lado da página (false, o padrão) ou sobre ela (true, a página
     /// ocupa a largura toda e o vidro da barra mostra a página por baixo)
@@ -520,6 +522,13 @@ pub struct Ajustes {
     /// o botão de Ajustes (engrenagem) na cápsula da direita da barra de ferramentas
     pub botao_ajustes: bool,
     pub cor_na_barra: bool,
+    /// Ajustes > Abas: o link aberto com Ctrl vai para a frente; Ctrl+1 a Ctrl+9 trocam de aba; puxar a página para
+    /// baixo no trackpad recarrega
+    pub aba_nova_ativa: bool,
+    pub teclas_abas: bool,
+    pub puxar_recarregar: bool,
+    /// Modo Escuro Adaptativo (adaptativo.rs): nunca | perguntar | auto
+    pub escuro_adaptativo: String,
     pub sempre_barra_abas: bool,
     pub barra_favoritos: bool,
     pub pagina_inicial: bool,
@@ -585,10 +594,15 @@ impl Default for Ajustes {
         Ajustes {
             motor: "google".into(),
             layout: "separado".into(),
+            vertical_w: crate::ui::VERT_MIN,
             barra_lateral: false,
             lateral_sobre: false,
             botao_ajustes: true,
             cor_na_barra: true,
+            aba_nova_ativa: false,
+            teclas_abas: true,
+            puxar_recarregar: false,
+            escuro_adaptativo: "nunca".into(),
             sempre_barra_abas: false,
             barra_favoritos: false,
             pagina_inicial: true,
@@ -640,10 +654,15 @@ pub fn ajustes() -> Ajustes {
         match k.trim() {
             "motor" => a.motor = v.trim().into(),
             "layout" => a.layout = v.trim().into(),
+            "vertical_w" => a.vertical_w = crate::ui::largura_vertical(v.trim().parse().unwrap_or(0.0)),
             "barra_lateral" => a.barra_lateral = b,
             "lateral_sobre" => a.lateral_sobre = b,
             "botao_ajustes" => a.botao_ajustes = b,
             "cor_na_barra" => a.cor_na_barra = b,
+            "aba_nova_ativa" => a.aba_nova_ativa = b,
+            "teclas_abas" => a.teclas_abas = b,
+            "puxar_recarregar" => a.puxar_recarregar = b,
+            "escuro_adaptativo" => a.escuro_adaptativo = v.trim().into(),
             "sempre_barra_abas" => a.sempre_barra_abas = b,
             "barra_favoritos" => a.barra_favoritos = b,
             "pagina_inicial" => a.pagina_inicial = b,
@@ -696,10 +715,15 @@ pub fn salvar_ajustes(a: &Ajustes) {
         &[
             format!("motor={}", a.motor),
             format!("layout={}", a.layout),
+            format!("vertical_w={}", a.vertical_w),
             format!("barra_lateral={}", b(a.barra_lateral)),
             format!("lateral_sobre={}", b(a.lateral_sobre)),
             format!("botao_ajustes={}", b(a.botao_ajustes)),
             format!("cor_na_barra={}", b(a.cor_na_barra)),
+            format!("aba_nova_ativa={}", b(a.aba_nova_ativa)),
+            format!("teclas_abas={}", b(a.teclas_abas)),
+            format!("puxar_recarregar={}", b(a.puxar_recarregar)),
+            format!("escuro_adaptativo={}", a.escuro_adaptativo),
             format!("sempre_barra_abas={}", b(a.sempre_barra_abas)),
             format!("barra_favoritos={}", b(a.barra_favoritos)),
             format!("pagina_inicial={}", b(a.pagina_inicial)),
