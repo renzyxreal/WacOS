@@ -347,3 +347,5 @@
 { L"Sacudir o ponteiro do mouse para localizá-lo", L"Secouer le pointeur de la souris pour le localiser" },
 { L"Win+L é reservado para bloquear o Windows. Escolha outro atalho.", L"Win+L est réservé au verrouillage de Windows. Choisissez un autre raccourci." },
 { L"Atalho reservado", L"Raccourci réservé" },
+{ L"Inclui a aparência e o comportamento do Dock, da mesa e da barra de menus. Não inclui contas, senhas, arquivos ou atalhos.", L"Inclut l’apparence et le comportement du Dock, du bureau et de la barre des menus. Les comptes, mots de passe, fichiers et raccourcis sont exclus." },
+{ L"Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o tempo em que o disco está ocupado, como no Gerenciador de Tarefas. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade.", L"Affiche l’utilisation en pourcentage dans la barre des menus, actualisée chaque seconde. Le disque indique la proportion du temps pendant lequel il est occupé, comme dans le Gestionnaire des tâches. Le réseau indique les vitesses de réception (↓) et d’envoi (↑). Cliquez pour ouvrir le Moniteur d’activité." },
