@@ -448,6 +448,11 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     if abas_reservadas || i.coluna_pt != 0 {
         if i.coluna_pt == 0 && !semaforos_direita() {
             medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
+            // o "Perguntar ao Gemini" do Chrome: sem andar, ficava um vão do tamanho dos botões do Windows depois dele
+            // (no Edge o vazio preto das abas pareceria um grupo)
+            if !i.vert && !eh_edge() {
+                grupo_da_direita(i, at, &dist3, bg, x0, x1, y0, bh, ya, yb, hh, sc, true);
+            }
         }
     } else if !i.sem_botoes_dir && !semaforos_direita() {
         // só numa faixa de ±10 pt em volta do centro dos botões
@@ -621,52 +626,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         }
         // (5) o grupo do app logo antes dos botões do Windows vai para a borda direita (só com a faixa filha)
         // (com semaforos_direita os botões do Mac ocupam essa borda: o grupo fica onde está, coberto)
-        if i.filho && i.cromo && i.patch_r > 0.0 && !semaforos_direita() {
-            let pr0 = x1 - (i.patch_r * sc) as i32;
-            let need = (24.0 * sc) as i32;
-            let mut e1 = -1;
-            let mut x = pr0 - 1;
-            while x > (x0 + lights).max(pr0 - (80.0 * sc) as i32) {
-                if ink(x) {
-                    e1 = x;
-                    break;
-                }
-                x -= 1;
-            }
-            if e1 >= 0 {
-                let (mut s1, mut gap) = (e1, 0);
-                let mut x = e1;
-                while x > x0 + lights + (40.0 * sc) as i32 {
-                    if ink(x) {
-                        s1 = x;
-                        gap = 0;
-                    } else {
-                        gap += 1;
-                        if gap >= need {
-                            break;
-                        }
-                    }
-                    x -= 1;
-                }
-                // (e sem pegar o grupo da esquerda, numa janela estreita: sairia desenhado duas vezes)
-                let mut ok = gap >= need && e1 - s1 < (200.0 * sc) as i32 && (i.chunk_w == 0 || s1 > x0 + i.chunk_src + i.chunk_w + need);
-                let (mut gt, mut gb) = (i32::MAX, -1);
-                if ok {
-                    (gt, gb) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg) > 40, s1, e1, ya, yb.min(hh - 1), sc);
-                }
-                if gb < 0 || gb >= yb {
-                    ok = false;
-                }
-                if ok {
-                    let (ta, tb) = ((y0 + 1).max(gt - (2.0 * sc) as i32), (y0 + bh).min(gb + 1 + (2.0 * sc) as i32));
-                    let src = s1 - (2.0 * sc) as i32;
-                    i.gr_src = src - x0;
-                    i.gr_w = e1 + (2.0 * sc) as i32 + 1 - src;
-                    i.gr_top = ta - y0;
-                    i.gr_h = tb - ta;
-                }
-            }
-        }
+        grupo_da_direita(i, at, &dist3, bg, x0, x1, y0, bh, ya, yb, hh, sc, false);
         if sobra && !recusa {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
@@ -1063,6 +1023,80 @@ pub unsafe fn botoes_winui(h: HWND, esconder: bool) -> bool {
     false
 }
 
+/// o grupo do app logo antes dos botões do Windows, levado para a borda direita (gr_*). `abas`: a barra é a linha das abas
+/// do Chrome (com o gancho); ali o grupo tem de encostar nos botões, senão é o "+" ou uma aba com a linha cheia
+#[allow(clippy::too_many_arguments)]
+fn grupo_da_direita(i: &mut Info, at: &dyn Fn(i32, i32) -> u32, dist: &dyn Fn(u32, u32) -> i32, bg: u32, x0: i32, x1: i32, y0: i32, bh: i32, ya: i32, yb: i32, hh: i32, sc: f32, abas: bool) {
+    if !i.filho || !i.cromo || i.patch_r <= 0.0 || semaforos_direita() {
+        return;
+    }
+    let cy = y0 + (lights_y(i, bh as f32 / sc) * sc) as i32;
+    let (ba, bb) = (ya.max(cy - (10.0 * sc) as i32), yb.min(cy + (10.0 * sc) as i32));
+    let ink = |x: i32| (ba..bb).any(|y| dist(at(x, y), bg) > 40);
+    let pr0 = x1 - (i.patch_r * sc) as i32;
+    let esq = x0 + (patch_l(i) * sc) as i32;
+    let perto = if abas { 16.0 } else { 80.0 };
+    let Some((s1, e1)) = acha_grupo_dir(&ink, esq, pr0, (perto * sc) as i32, sc, abas && i.seta_w == 0) else { return };
+    // (e sem pegar o grupo da esquerda, numa janela estreita: sairia desenhado duas vezes)
+    if i.chunk_w != 0 && s1 <= x0 + i.chunk_src + i.chunk_w + (24.0 * sc) as i32 {
+        return;
+    }
+    let (gt, gb) = altura_do_grupo(&|xx: i32, yy: i32| dist(at(xx, yy), bg) > 40, s1, e1, ya, yb.min(hh - 1), sc);
+    if gb < 0 || gb >= yb {
+        return;
+    }
+    let (ta, tb) = ((y0 + 1).max(gt - (2.0 * sc) as i32), (y0 + bh).min(gb + 1 + (2.0 * sc) as i32));
+    let src = s1 - (2.0 * sc) as i32;
+    i.gr_src = src - x0;
+    i.gr_w = e1 + (2.0 * sc) as i32 + 1 - src;
+    i.gr_top = ta - y0;
+    i.gr_h = tb - ta;
+}
+/// (começo, fim) do grupo: o último desenho até `perto` px antes de `pr0` e o que vem antes dele até um vão de 24 pt, com
+/// menos de 200 pt ao todo. `sem_traco`: um separador na ponta do grupo fica de fora (não há nada depois dele)
+fn acha_grupo_dir(ink: &dyn Fn(i32) -> bool, esq: i32, pr0: i32, perto: i32, sc: f32, sem_traco: bool) -> Option<(i32, i32)> {
+    let need = (24.0 * sc) as i32;
+    let mut e1 = (esq.max(pr0 - perto) + 1..pr0).rev().find(|&x| ink(x))?;
+    if sem_traco {
+        let traco = (2.0 * sc).ceil() as i32;
+        let ini = (e1 - traco..=e1).rev().take_while(|&x| ink(x)).last().unwrap_or(e1);
+        if e1 - ini < traco {
+            if let Some(antes) = (ini - need..ini).rev().find(|&x| ink(x)) {
+                if ini - antes > traco {
+                    e1 = antes;
+                }
+            }
+        }
+    }
+    let (mut s1, mut gap) = (e1, 0);
+    let mut x = e1;
+    while x > esq + (40.0 * sc) as i32 {
+        if ink(x) {
+            s1 = x;
+            gap = 0;
+        } else {
+            gap += 1;
+            if gap >= need {
+                break;
+            }
+        }
+        x -= 1;
+    }
+    (gap >= need && e1 - s1 < (200.0 * sc) as i32).then_some((s1, e1))
+}
+#[test]
+fn o_grupo_da_direita_do_chrome() {
+    // 125 %: "Perguntar ao Gemini" em 1590..1725, separador em 1735..1736, botões do Windows a partir de 1738
+    let gemini = |x: i32| (1590..=1725).contains(&x) || (1735..=1736).contains(&x) || (100..=600).contains(&x);
+    assert_eq!(acha_grupo_dir(&gemini, 95, 1738, 20, 1.25, false), Some((1590, 1736)));
+    assert_eq!(acha_grupo_dir(&gemini, 95, 1738, 20, 1.25, true), Some((1590, 1725)));
+    // a linha cheia de abas, com o "+" longe dos botões: nada anda
+    let cheia = |x: i32| (100..=1660).contains(&x);
+    assert_eq!(acha_grupo_dir(&cheia, 95, 1738, 20, 1.25, false), None);
+    // uma aba que encosta no grupo: também não
+    let colada = |x: i32| (100..=1736).contains(&x);
+    assert_eq!(acha_grupo_dir(&colada, 95, 1738, 20, 1.25, false), None);
+}
 /// a primeira e a última linha com desenho do grupo nas colunas [x0, x1], de `ya` até `yb` (inclusive). O grupo acaba
 /// no primeiro vão de 3 pt sem desenho: o que vem depois é outra coisa (o ícone da página inicial do Discord logo
 /// abaixo das setas, que fazia o grupo "atravessar" a barra e a faixa recusar). Sem vão até `yb`, devolve `yb`: o grupo

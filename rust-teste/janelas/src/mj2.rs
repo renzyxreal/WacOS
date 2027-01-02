@@ -695,7 +695,7 @@ pub fn alvo_movido(i: &mut Info, p: POINT) -> (i32, POINT) {
     }
     if i.gr_w != 0 {
         // o grupo levado para a borda direita
-        let m = (10.0 * scale(i.owner)).round() as i32;
+        let m = (margem_grupo_dir(i) * scale(i.owner)).round() as i32;
         let x0 = r.right - m - i.gr_w;
         if s.x >= x0 && s.x < r.right - m && s.y >= f.top + i.gr_top && s.y < f.top + i.gr_top + i.gr_h {
             return (3, POINT { x: f.left + i.gr_src + (s.x - x0), y: s.y });
