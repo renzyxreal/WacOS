@@ -215,25 +215,34 @@ pub fn set_descanso(ini: &str, fim: &str) {
     set("tempo_descanso_fim", fim);
 }
 
-/// exes que não são medidos (nome do arquivo, minúsculo)
+/// o nome do arquivo, minúsculo: `C:\Apps\A.exe` e `A.exe` são o mesmo app
+fn nome_exe(exe: &str) -> String {
+    exe.rsplit('\\').next().unwrap_or(exe).to_lowercase()
+}
+
+/// exes que não são medidos (nome do arquivo, minúsculo). A página dos Ajustes já gravou o
+/// caminho inteiro, que o Shell nunca achava: o que estiver salvo assim também vale.
 pub fn excluidos() -> Vec<String> {
-    cfg("tempo_excluidos", "").split('|').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
+    ler_excluidos(&cfg("tempo_excluidos", ""))
 }
-pub fn excluido(nome: &str) -> bool {
-    let n = nome.to_lowercase();
-    excluidos().iter().any(|x| *x == n)
+fn ler_excluidos(s: &str) -> Vec<String> {
+    s.split('|').map(nome_exe).filter(|x| !x.is_empty()).collect()
 }
-pub fn set_excluido(nome: &str, on: bool) {
-    let n = nome.to_lowercase();
-    let mut v = excluidos();
+/// `exe`: o caminho ou só o nome do arquivo
+pub fn excluido(exe: &str) -> bool {
+    excluidos().contains(&nome_exe(exe))
+}
+pub fn set_excluido(exe: &str, on: bool) {
+    set("tempo_excluidos", &mudar_excluido(&cfg("tempo_excluidos", ""), exe, on));
+}
+fn mudar_excluido(salvo: &str, exe: &str, on: bool) -> String {
+    let n = nome_exe(exe);
+    let mut v = ler_excluidos(salvo);
+    v.retain(|x| *x != n);
     if on {
-        if !v.contains(&n) {
-            v.push(n);
-        }
-    } else {
-        v.retain(|x| *x != n);
+        v.push(n);
     }
-    set("tempo_excluidos", &v.join("|"));
+    v.join("|")
 }
 
 /// data do último aviso de limite/descanso (um por dia)
@@ -364,6 +373,21 @@ mod tests {
         assert!(dentro_descanso(16 * 60, 9 * 60, 17 * 60));
         assert!(!dentro_descanso(8 * 60, 9 * 60, 17 * 60));
         assert!(!dentro_descanso(17 * 60, 9 * 60, 17 * 60));
+    }
+
+    #[test]
+    fn excluir_pelo_caminho_vale_para_o_nome() {
+        // os Ajustes passam o caminho, o Shell pergunta pelo nome do arquivo
+        let s = mudar_excluido("", "C:\\Apps\\Jogo.exe", true);
+        assert_eq!(s, "jogo.exe");
+        assert!(ler_excluidos(&s).contains(&nome_exe("Jogo.exe")));
+        assert_eq!(mudar_excluido(&s, "C:\\Apps\\Jogo.exe", true), "jogo.exe"); // sem repetir
+        assert_eq!(mudar_excluido(&s, "JOGO.EXE", false), "");
+        // o que a versão antiga gravou (o caminho inteiro) também vale e pode ser desligado
+        let antigo = "c:\\apps\\jogo.exe|c:\\apps\\b.exe";
+        assert_eq!(ler_excluidos(antigo), ["jogo.exe", "b.exe"]);
+        assert_eq!(mudar_excluido(antigo, "C:\\Apps\\Jogo.exe", false), "b.exe");
+        assert!(ler_excluidos("").is_empty());
     }
 
     #[test]
