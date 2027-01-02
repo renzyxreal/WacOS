@@ -1943,6 +1943,19 @@ fn glass_icon_pintar(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f
             None => fora_da_faixa(dist[i], w as f32),
         };
     }
+    // Transparente com a lente: o desenho também é vidro. Quase opaco, um desenho grande (o rosto do Finder, a roda do
+    // Chrome) virava uma placa branca; quanto mais do ícone ele ocupa, mais deixa passar o fundo
+    let claro = if lente { alfa_do_desenho(&fm, dist) } else { 1.0 };
+    // a luz conta a partir da parte mais clara do desenho (a roda colorida do Chrome é toda média e saía cinza)
+    let luz = if lente { lg.iter().zip(&fm).filter(|(_, &f)| f > 0.5).fold(0f32, |m, (&l, _)| m.max(l)).max(0.05) } else { 1.0 };
+    let alfa = |i: usize| {
+        let (x, y, k) = (i % w_, i / w_, (1.6 * s).round().max(1.0) as usize);
+        // a quina do desenho pega luz, mais no alto: a forma fica nítida com o meio deixando passar o fundo
+        let fora = |x: Option<usize>, y: Option<usize>| x.zip(y).filter(|p| p.0 < w_).and_then(|p| fm.get(p.1 * w_ + p.0)).map_or(1.0, |v| 1.0 - v);
+        let alto = fora(Some(x), y.checked_sub(k)).max(fora(x.checked_sub(k), Some(y)));
+        let baixo = fora(Some(x), Some(y + k)).max(fora(Some(x + k), Some(y)));
+        alfa_do_vidro(claro, lg[i] / luz, y as f32 / h as f32, alto.max(0.55 * baixo))
+    };
     if dark {
         // escuro: peça de vidro grafite com o desenho em cinza-claro em degradê vertical
         for i in 0..n {
@@ -1976,7 +1989,7 @@ fn glass_icon_pintar(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f
             o_g += (1.0 - o_g) * top;
             o_b += (1.0 - o_b) * top;
             let grad = 0.93 - 0.27 * yy;
-            let gv = if lente { (0.80 + 0.20 * l).clamp(0.0, 1.0) * (1.0 - 0.10 * yy) } else { (grad * (0.58 + 0.48 * l)).clamp(0.30, 0.97) };
+            let gv = if lente { 1.0 } else { (grad * (0.58 + 0.48 * l)).clamp(0.30, 0.97) };
             let (mut g_r, mut g_g, mut g_b) = (gv, gv, (gv + 0.01).min(1.0));
             if tinted {
                 g_r = gv * (0.62 + 0.38 * tr);
@@ -1986,7 +1999,7 @@ fn glass_icon_pintar(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f
             o_r += (g_r - o_r) * f;
             o_g += (g_g - o_g) * f;
             o_b += (g_b - o_b) * f;
-            oa += (if lente { 0.86 } else { 0.96 } - oa) * f;
+            oa += (if lente { alfa(i) } else { 0.96 } - oa) * f;
             let (mut nx, mut ny) = (x + 0.5 - cx, y + 0.5 - cy);
             let nl = (nx * nx + ny * ny).sqrt();
             if nl > 0.0 {
@@ -2044,7 +2057,7 @@ fn glass_icon_pintar(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f
         o_b *= 1.0 - 0.55 * shadow;
         oa += 0.16 * shadow;
         let gv = (0.92 + 0.16 * (l - 0.5)).clamp(0.0, 1.0);
-        let ga = if tinted { 1.0 } else { 0.96 };
+        let ga = if tinted { 1.0 } else if lente { (alfa(i) + 0.06).min(0.96) } else { 0.96 };
         o_r += (gv - o_r) * f;
         o_g += (gv - o_g) * f;
         o_b += (gv - o_b) * f;
@@ -2059,6 +2072,30 @@ fn glass_icon_pintar(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f
         px[i * 4 + 2] = lr(o_r.clamp(0.0, 1.0) * oa);
         px[i * 4 + 3] = lr(oa);
     }
+}
+/// a opacidade do desenho branco no vidro da lente, pelo quanto do formato ele ocupa: 0,92 num traço fino (até 15 %), 0,70
+/// num desenho que toma metade do ícone ou mais
+fn alfa_do_desenho(desenho: &[f32], dist: &[f32]) -> f32 {
+    let (soma, n) = desenho.iter().zip(dist).filter(|(_, &d)| d > 0.0).fold((0f32, 0f32), |(s, n), (&f, _)| (s + f, n + 1.0));
+    let ocupa = if n > 0.0 { soma / n } else { 0.0 };
+    0.92 - 0.22 * ((ocupa - 0.15) / 0.35).clamp(0.0, 1.0)
+}
+/// um ponto do desenho: `luz` de 0 a 1 (1 = a parte mais clara), `yy` a altura no ícone, `quina` o quanto está na borda
+fn alfa_do_vidro(claro: f32, luz: f32, yy: f32, quina: f32) -> f32 {
+    let meio = claro * (0.74 + 0.26 * luz.clamp(0.0, 1.0)) * (1.06 - 0.16 * yy);
+    meio + (0.96 - meio).max(0.0) * 0.75 * quina.clamp(0.0, 1.0)
+}
+#[test]
+fn desenho_grande_deixa_passar_mais_fundo() {
+    let d = [1.0f32; 100];
+    let f = |cheios: usize| -> Vec<f32> { (0..100).map(|i| if i < cheios { 1.0 } else { 0.0 }).collect() };
+    assert_eq!(alfa_do_desenho(&f(10), &d), 0.92);
+    assert!((alfa_do_desenho(&f(80), &d) - 0.70).abs() < 1e-5);
+    assert!(alfa_do_desenho(&f(30), &d) < 0.92);
+    assert_eq!(alfa_do_desenho(&[], &[]), 0.92);
+    // a quina é mais clara que o meio, e nem ela fica opaca
+    assert!(alfa_do_vidro(0.70, 1.0, 0.5, 1.0) > alfa_do_vidro(0.70, 1.0, 0.5, 0.0) + 0.1);
+    assert!(alfa_do_vidro(0.92, 1.0, 0.0, 1.0) < 1.0);
 }
 /// Escuro: o fundo claro do ícone vira grafite; Transparente e Tingido: o ícone vira vidro (glass_icon)
 pub fn style_icon(w: u32, h: u32, px: &mut [u8], style: &str) {
