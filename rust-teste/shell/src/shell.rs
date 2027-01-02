@@ -420,6 +420,13 @@ pub fn libera_frente() {
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, KEY_MARK);
     }
 }
+/// um Esc marcado como nosso (o gancho do teclado o deixa passar)
+pub fn tecla_esc() {
+    unsafe {
+        keybd_event(VK_ESCAPE.0 as u8, 0, KEYBD_EVENT_FLAGS(0), KEY_MARK);
+        keybd_event(VK_ESCAPE.0 as u8, 0, KEYEVENTF_KEYUP, KEY_MARK);
+    }
+}
 /// traz h para a frente; o truque do Alt só se o Windows recusar. Issue #250: as teclas falsas chegavam ao app que
 /// acabava de ganhar o foco (o Noctty escrevia um "@" a cada vez que voltava pelo Dock)
 pub fn traz_pra_frente(h: HWND) {
