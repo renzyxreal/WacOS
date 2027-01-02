@@ -3273,7 +3273,8 @@ fn ao_evento(e: web::Ev) {
                 if !t.visivel && !app2d::modo_foto() {
                     t.miniatura = None;
                 }
-                if !privado && !t.inicio {
+                // (a página de erro e o aviso de site sem HTTPS não são visitas)
+                if !privado && !t.inicio && !web::mostra_erro(id) {
                     dados::anotar_visita(&t.titulo, &t.url);
                     let l = dados::Link { titulo: t.titulo.clone(), url: t.url.clone(), quando: dados::agora(), ..Default::default() };
                     if let Some(v) = HIST_MENU.get().as_mut() {

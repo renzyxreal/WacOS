@@ -216,6 +216,11 @@ pub fn apagar_dados(qual: Option<String>) {
 pub fn apagar_perfil_do_motor(nome: String) {
     let Some(env) = a().env.clone() else { return };
     unsafe {
+        // um perfil que o motor nunca abriu não tem o que apagar (pedir criaria a pasta dele)
+        let dados = env.cast::<ICoreWebView2Environment7>().map(|e| web::texto_de(|p| e.UserDataFolder(p))).unwrap_or_default();
+        if !std::path::Path::new(&dados).join("EBWebView").join(format!("WV2Profile_{nome}")).is_dir() {
+            return;
+        }
         let Ok(env10) = env.cast::<ICoreWebView2Environment10>() else { return };
         let Ok(o) = env10.CreateCoreWebView2ControllerOptions() else { return };
         let _ = o.SetProfileName(pc(&wz(&nome)));

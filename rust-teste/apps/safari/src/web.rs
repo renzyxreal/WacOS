@@ -304,6 +304,10 @@ static COM_ERRO: Global<Option<std::collections::HashMap<u32, String>>> = Global
 fn paginas_com_erro() -> &'static mut std::collections::HashMap<u32, String> {
     COM_ERRO.get().get_or_insert_with(std::collections::HashMap::new)
 }
+/// a aba mostra uma página do próprio Safari no lugar da que não abriu?
+pub fn mostra_erro(id: u32) -> bool {
+    paginas_com_erro().contains_key(&id)
+}
 /// o motivo da falha nas palavras do Safari do Mac
 fn motivo_do_erro(st: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32, host: &str) -> String {
     use crate::texto::t;

@@ -3178,7 +3178,7 @@ fn ajustes(p: RectF) {
                 None => caixa(&mut y, "", &[ln(t("Website data"), format!("!{}", t("Manage Website Data…")), 67), ln(t("Require Windows Hello to view locked private windows"), b(aj.trancar_privado), 65)]),
                 Some(v) if v.is_empty() => caixa(&mut y, &t("Website data"), &[ln(t("No website has stored data."), String::new(), 0)]),
                 Some(v) => {
-                    let mut l: Vec<Linha> = v.iter().take(1000).enumerate().map(|(i, (s, n))| Linha { rot: s.clone(), sub: format!("{n} cookies"), icone: None, ctls: vec![(format!("!{}", t("Remove")), 1000 + i as u16)] }).collect();
+                    let mut l: Vec<Linha> = v.iter().take(1000).enumerate().map(|(i, (s, n))| Linha { rot: s.clone(), sub: format!("Cookies: {n}"), icone: None, ctls: vec![(format!("!{}", t("Remove")), 1000 + i as u16)] }).collect();
                     l.push(ln(String::new(), format!("!{}", t("Remove All…")), 68));
                     caixa(&mut y, &t("Website data"), &l);
                 }
