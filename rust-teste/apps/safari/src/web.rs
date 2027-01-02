@@ -26,8 +26,8 @@ pub enum Ev {
     Icone(u32, Vec<u8>),
     Cor(u32, String),
     /// um link pediu janela nova: (endereço, a aba de onde veio)
-    /// (com Ctrl abre atrás, sem sair da página: o bool)
-    NovaJanela(String, u32, bool),
+    /// (com Ctrl abre atrás, sem sair da página: o 1º bool; o 2º: numa janela do Safari em vez de aba)
+    NovaJanela(String, u32, bool, bool),
     /// a página da aba ganhou o foco (Tela dividida: a outra metade vira a atual)
     Foco(u32),
     Busca(i32, i32),
@@ -574,6 +574,29 @@ pub fn soltar_janela_da_aba(id: u32) {
     }
 }
 
+/// onde abre o link que pede uma janela nova
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Destino {
+    Aba,
+    Janela,
+    /// a janelinha do próprio motor, ligada à página que a abriu (um login avisa a página por essa ligação)
+    Popup,
+}
+/// Ajustes > Abas. `especial`: a página pediu um tamanho ou um lugar para a janela
+fn destino(modo: &str, ctrl_aba: bool, ctrl: bool, alt: bool, especial: bool) -> Destino {
+    match modo {
+        _ if ctrl => if alt == ctrl_aba { Destino::Janela } else { Destino::Aba },
+        "nunca" | "auto" if especial => Destino::Popup,
+        "nunca" => Destino::Janela,
+        _ => Destino::Aba,
+    }
+}
+/// quando (tick) o menu da página pediu "Abrir Link em Nova Aba": o próximo pedido abre numa aba, sem olhar os Ajustes
+static PEDIU_ABA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn proximo_link_em_aba() {
+    PEDIU_ABA.store(crate::tick().max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// o timer que tenta abrir o motor de novo e quantas vezes já tentou (20 = 10 s)
 pub const TIMER_MOTOR: usize = 18;
 static TENTATIVAS: Global<u32> = Global::new(0);
@@ -852,6 +875,24 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                     if a().ajustes.bloquear_popups && !pediu.as_bool() {
                         postar(Ev::PopupBloqueado(u));
                     } else {
+                        let do_menu = PEDIU_ABA.swap(0, std::sync::atomic::Ordering::Relaxed);
+                        let (mut tam, mut lugar) = (BOOL(0), BOOL(0));
+                        if let Ok(f) = args.WindowFeatures() {
+                            let _ = f.HasSize(&mut tam);
+                            let _ = f.HasPosition(&mut lugar);
+                        }
+                        let aj = &a().ajustes;
+                        let mut onde = destino(&aj.abrir_em_abas, aj.ctrl_clique_aba, crate::ctrl_pressionado(), crate::alt() && !crate::altgr(), tam.as_bool() || lugar.as_bool());
+                        if !a().app_web.is_empty() || (do_menu != 0 && crate::tick().wrapping_sub(do_menu) < 3000) {
+                            onde = Destino::Aba;
+                        }
+                        if onde == Destino::Popup {
+                            let _ = args.SetHandled(false);
+                            return Ok(());
+                        }
+                        // outra janela do Safari é outro processo e só recebe o endereço: a janela em branco, que a
+                        // página preenche depois, fica numa aba
+                        let janela = onde == Destino::Janela && (u.starts_with("http") || u.starts_with("file:")) && !u.contains('"');
                         // a janela nova fica ligada à página que a abriu (SetNewWindow, quando o motor da aba nova
                         // estiver pronto): anúncios e logins abrem uma janela em branco e só depois mandam ela para o
                         // endereço; abrindo só a URL inicial, a aba ficava em about:blank para sempre
@@ -859,7 +900,7 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                             JANELAS_PEDIDAS.with(|m| m.borrow_mut().push((id, args.clone(), adiar)));
                         }
                         let atras = crate::ctrl_pressionado() && !crate::aba_nova_na_frente();
-                        postar(Ev::NovaJanela(u, id, atras));
+                        postar(Ev::NovaJanela(u, id, atras, janela));
                     }
                 }
                 Ok(())
@@ -1450,6 +1491,22 @@ pub fn fechar(ctl: &ICoreWebView2Controller) {
 
 #[cfg(test)]
 mod testes {
+    #[test]
+    fn link_em_aba_ou_janela() {
+        use super::{destino, Destino::*};
+        for especial in [false, true] {
+            assert_eq!(destino("sempre", true, false, false, especial), Aba);
+        }
+        assert_eq!(destino("auto", true, false, false, false), Aba);
+        assert_eq!(destino("auto", true, false, false, true), Popup);
+        assert_eq!(destino("nunca", true, false, false, false), Janela);
+        assert_eq!(destino("nunca", true, false, false, true), Popup);
+        // Ctrl+clique segue o ajuste dele; com Alt, o contrário
+        assert_eq!(destino("nunca", true, true, false, false), Aba);
+        assert_eq!(destino("sempre", true, true, true, false), Janela);
+        assert_eq!(destino("sempre", false, true, false, false), Janela);
+        assert_eq!(destino("sempre", false, true, true, false), Aba);
+    }
     #[test]
     fn b64() {
         assert_eq!(super::base64("aGVsbG8=").unwrap(), b"hello");

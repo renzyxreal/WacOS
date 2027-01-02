@@ -527,6 +527,11 @@ pub struct Ajustes {
     pub aba_nova_ativa: bool,
     pub teclas_abas: bool,
     pub puxar_recarregar: bool,
+    /// Ajustes > Abas: abrir páginas em abas em vez de janelas (nunca | auto | sempre); Ctrl+clique abre o link numa aba
+    /// (desligado, numa janela; com Alt, o contrário); o título em todas as abas, mesmo com muitas abertas
+    pub abrir_em_abas: String,
+    pub ctrl_clique_aba: bool,
+    pub titulos_sempre: bool,
     /// Ajustes > Abas: fecha sozinhas as abas não vistas há N dias (0 = à mão)
     pub fechar_abas_dias: i64,
     /// Modo Escuro Adaptativo (adaptativo.rs): nunca | perguntar | auto
@@ -604,6 +609,9 @@ impl Default for Ajustes {
             aba_nova_ativa: false,
             teclas_abas: true,
             puxar_recarregar: false,
+            abrir_em_abas: "sempre".into(),
+            ctrl_clique_aba: true,
+            titulos_sempre: true,
             fechar_abas_dias: 0,
             escuro_adaptativo: "nunca".into(),
             sempre_barra_abas: false,
@@ -665,6 +673,9 @@ pub fn ajustes() -> Ajustes {
             "aba_nova_ativa" => a.aba_nova_ativa = b,
             "teclas_abas" => a.teclas_abas = b,
             "puxar_recarregar" => a.puxar_recarregar = b,
+            "abrir_em_abas" => a.abrir_em_abas = v.trim().into(),
+            "ctrl_clique_aba" => a.ctrl_clique_aba = b,
+            "titulos_sempre" => a.titulos_sempre = b,
             "fechar_abas_dias" => a.fechar_abas_dias = v.trim().parse().unwrap_or(0),
             "escuro_adaptativo" => a.escuro_adaptativo = v.trim().into(),
             "sempre_barra_abas" => a.sempre_barra_abas = b,
@@ -727,6 +738,9 @@ pub fn salvar_ajustes(a: &Ajustes) {
             format!("aba_nova_ativa={}", b(a.aba_nova_ativa)),
             format!("teclas_abas={}", b(a.teclas_abas)),
             format!("puxar_recarregar={}", b(a.puxar_recarregar)),
+            format!("abrir_em_abas={}", a.abrir_em_abas),
+            format!("ctrl_clique_aba={}", b(a.ctrl_clique_aba)),
+            format!("titulos_sempre={}", b(a.titulos_sempre)),
             format!("fechar_abas_dias={}", a.fechar_abas_dias),
             format!("escuro_adaptativo={}", a.escuro_adaptativo),
             format!("sempre_barra_abas={}", b(a.sempre_barra_abas)),

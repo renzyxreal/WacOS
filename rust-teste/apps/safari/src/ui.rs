@@ -1344,29 +1344,45 @@ fn barra_abas_dentro(l: &Layout) {
         }
     }
 }
+/// mais estreita que isto, a aba mostra só o ícone do site
+const ABA_SO_ICONE: f32 = 80.0;
+/// a largura das abas comuns e a da ativa. Com muitas abas: com `titulos`, cada uma tem pelo menos 110 pt e a barra rola
+/// (rodinha ou a aba ativa sempre à vista); sem, só a ativa guarda os 110 pt e as outras encolhem até o ícone
+fn larguras_abas(comuns: usize, ativa: bool, espaco: f32, titulos: bool) -> (f32, f32) {
+    const W_MIN: f32 = 110.0;
+    const W_ICONE: f32 = 44.0;
+    let igual = espaco / comuns.max(1) as f32;
+    if igual >= W_MIN {
+        return (igual, igual);
+    }
+    let outras = comuns.saturating_sub(ativa as usize);
+    if titulos || outras == 0 {
+        return (W_MIN, W_MIN);
+    }
+    let sobra = if ativa { espaco - W_MIN } else { espaco };
+    ((sobra / outras as f32).max(W_ICONE), W_MIN)
+}
 /// as posições das abas na barra: as fixadas são quadradinhas (só o ícone), as outras dividem o resto
 fn posicoes_abas(x0: f32, x1: f32) -> Vec<(f32, f32)> {
     let n = a().abas.len();
     let fix = a().abas.iter().filter(|t| t.fixada).count();
     const W_FIX: f32 = 42.0;
-    // muitas abas: cada uma tem pelo menos 110 pt e a barra rola (rodinha ou a aba ativa sempre à vista)
-    const W_MIN: f32 = 110.0;
     let resto = ((x1 - x0) - fix as f32 * W_FIX).max(0.0);
-    let mut w_comum = if n > fix { resto / (n - fix) as f32 } else { 0.0 };
+    let atual = a().atual;
+    let (w_comum, w_ativa) = larguras_abas(n - fix, atual >= fix, resto, a().ajustes.titulos_sempre);
+    let largura = |i: usize| if i < fix { W_FIX } else if i == atual { w_ativa } else { w_comum };
+    let total: f32 = (0..n).map(largura).sum();
     let mut desloc = 0.0;
-    if w_comum < W_MIN && n > fix {
-        w_comum = W_MIN;
-        let total = fix as f32 * W_FIX + (n - fix) as f32 * W_MIN;
-        let max_rol = (total - (x1 - x0)).max(0.0);
+    if total > x1 - x0 + 0.5 {
+        let max_rol = total - (x1 - x0);
         // a aba ativa entra na vista
-        let atual = a().atual;
         if atual >= fix {
-            let ax = fix as f32 * W_FIX + (atual - fix) as f32 * W_MIN;
+            let ax = fix as f32 * W_FIX + (atual - fix) as f32 * w_comum;
             let r = &mut a().rolagem_abas;
             if ax < *r + fix as f32 * W_FIX {
                 *r = (ax - fix as f32 * W_FIX).max(0.0);
-            } else if ax + W_MIN > *r + (x1 - x0) {
-                *r = ax + W_MIN - (x1 - x0);
+            } else if ax + w_ativa > *r + (x1 - x0) {
+                *r = ax + w_ativa - (x1 - x0);
             }
         }
         a().rolagem_abas = a().rolagem_abas.clamp(0.0, max_rol);
@@ -1377,8 +1393,9 @@ fn posicoes_abas(x0: f32, x1: f32) -> Vec<(f32, f32)> {
     let mut x = x0 - desloc;
     a().abas
         .iter()
-        .map(|t| {
-            let w_ = if t.fixada { W_FIX } else { w_comum };
+        .enumerate()
+        .map(|(i, t)| {
+            let w_ = largura(i);
             let r = if t.fixada { (x + desloc, w_) } else { (x, w_) };
             x += w_;
             r
@@ -1405,14 +1422,16 @@ fn conteudo_aba(i: usize, ab: RectF, fundo: Cor, ativa: bool) {
     if a().abas[i].suspensa && !ativa {
         fill(ab, col(fundo.r, fundo.g, fundo.b, 0.35), 0.0);
     }
-    if a().abas[i].fixada {
-        // fixada: só o ícone do site, centrado
+    if a().abas[i].fixada || ab.right - ab.left < ABA_SO_ICONE {
+        // fixada ou estreita: só o ícone do site, centrado
         let (url, id) = (a().abas[i].url.clone(), a().abas[i].id);
         let cy = (ab.top + ab.bottom) / 2.0;
         let cx = (ab.left + ab.right) / 2.0;
         let ic = rf(cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0);
         if let Some(b) = icone_do_site(&url, Some(id)) {
             desenha_bmp(&b, ic, if ativa { 1.0 } else { 0.85 });
+        } else if a().abas[i].inicio {
+            glifo("\u{E734}", "i14", ic, tinta2(fundo));
         } else {
             let d = dados::dominio(&url);
             let letra: String = d.trim_start_matches("www.").chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
@@ -2601,11 +2620,14 @@ fn ajustes(p: RectF) {
                 &mut y,
                 &t("Tabs"),
                 &[
+                    ln(t("Open pages in tabs instead of windows"), match aj.abrir_em_abas.as_str() { "nunca" => t("Never"), "auto" => t("Automatically"), _ => t("Always") }, 75),
                     ln(t("Automatically close tabs"), match aj.fechar_abas_dias { 1 => t("After one day"), 7 => t("After one week"), 30 => t("After one month"), _ => t("Manually") }, 74),
                     ln(t("Tab layout"), match aj.layout.as_str() { "compacto" => t("Compact"), "vertical" => t("Vertical"), _ => t("Separate") }, 1),
                     ln(t("Always show tab bar"), b(aj.sempre_barra_abas), 2),
                     ln(t("Show color in tab bar"), b(aj.cor_na_barra), 3),
+                    ln(t("Always show website titles in tabs"), b(aj.titulos_sempre), 76),
                     ln(t("Show Favorites Bar"), b(aj.barra_favoritos), 5),
+                    ln(t("Ctrl-click opens a link in a new tab"), b(aj.ctrl_clique_aba), 77),
                     ln(t("When a new tab opens, make it active"), b(aj.aba_nova_ativa), 70),
                     ln(t("Use Ctrl+1 through Ctrl+9 to switch tabs"), b(aj.teclas_abas), 71),
                     ln(t("Swipe down to refresh"), b(aj.puxar_recarregar), 72),
@@ -2992,6 +3014,16 @@ pub fn mudar_ajuste(k: u16, r: RectF) {
         62 => aj.liquid_glass = !aj.liquid_glass,
         70 => aj.aba_nova_ativa = !aj.aba_nova_ativa,
         71 => aj.teclas_abas = !aj.teclas_abas,
+        75 => {
+            const M: [(&str, &str); 3] = [("nunca", "Never"), ("auto", "Automatically"), ("sempre", "Always")];
+            let itens: Vec<Item> = M.iter().enumerate().map(|(i, (k, n))| Item::new(t(n), i as i32 + 1).checked(*k == aj.abrir_em_abas)).collect();
+            let id = menu_em(r, &itens);
+            if id > 0 {
+                a().ajustes.abrir_em_abas = M[(id - 1) as usize].0.into();
+            }
+        }
+        76 => aj.titulos_sempre = !aj.titulos_sempre,
+        77 => aj.ctrl_clique_aba = !aj.ctrl_clique_aba,
         74 => {
             const D: [(i64, &str); 4] = [(0, "Manually"), (1, "After one day"), (7, "After one week"), (30, "After one month")];
             let atual = aj.fechar_abas_dias;
@@ -3698,9 +3730,10 @@ fn corpo() {
     }
     match a().vista {
         Vista::VisaoAbas => visao_abas(rf(l.barra.left, BARRA, l.w, l.h)),
-        Vista::Ajustes => ajustes(rf(l.barra.left, BARRA, l.w, l.h)),
-        Vista::Historico => historico(rf(l.barra.left, BARRA, l.w, l.h)),
-        Vista::Favoritos => editar_favoritos(rf(l.barra.left, BARRA, l.w, l.h)),
+        // embaixo da barra de abas: começando na barra de ferramentas, ela cobria o alto destas três
+        Vista::Ajustes => ajustes(rf(l.barra.left, l.abas.bottom, l.w, l.h)),
+        Vista::Historico => historico(rf(l.barra.left, l.abas.bottom, l.w, l.h)),
+        Vista::Favoritos => editar_favoritos(rf(l.barra.left, l.abas.bottom, l.w, l.h)),
         Vista::Pdf => crate::pdf::desenhar(rf(l.barra.left, l.pagina.top, l.w, l.h)),
         Vista::Pagina => {
             let tb = a().cur();
@@ -5379,9 +5412,7 @@ pub fn abrir_link(k: u8, i: usize, direito: bool) {
         return;
     }
     if crate::ctrl_pressionado() {
-        crate::nova_aba(Some(&l.url), crate::aba_nova_na_frente());
-        crate::invalidar();
-        return;
+        return crate::abrir_com_ctrl(&l.url);
     }
     crate::ir_para(&l.url);
 }
@@ -5425,11 +5456,11 @@ fn previa_aba() {
     let s_ = sc();
     let Some(tb) = a().abas.get(i) else { return };
     let png = tb.miniatura.as_deref();
-    // abas verticais: a prévia sai do lado da coluna, com o título em cima (a coluna pode mostrar só os ícones); sem a
-    // foto da página, só o título
+    // abas verticais: a prévia sai do lado da coluna, com o título em cima (a coluna pode mostrar só os ícones, como as
+    // abas estreitas da barra); sem a foto da página, só o título
     let vert = vertical();
     let titulo = titulo_da_aba(tb);
-    let faixa = if vert { (30.0 * s_) as i32 } else { 0 };
+    let faixa = if vert || r.right - r.left < ABA_SO_ICONE { (30.0 * s_) as i32 } else { 0 };
     let alt_foto = if png.is_some() { (170.0 * s_) as i32 } else { 0 };
     let (w, h) = ((260.0 * s_) as i32, faixa + alt_foto);
     if h == 0 {
@@ -5445,7 +5476,7 @@ fn previa_aba() {
         let Some(foto) = png_bgra_wh(png, w as u32, alt_foto as u32) else { return };
         px.extend(foto);
     }
-    if vert {
+    if faixa > 0 {
         titulo_da_previa(&mut px, w, faixa, &titulo);
     }
     // cantos arredondados (alfa pré-multiplicado: fora do canto tudo zero)
@@ -5538,6 +5569,21 @@ mod testes {
         assert_eq!(largura_vertical(VERT_TITULOS - 1.0), VERT_MIN);
         assert_eq!(largura_vertical(200.0), 200.0);
         assert_eq!(largura_vertical(900.0), VERT_MAX);
+    }
+    #[test]
+    fn abas_encolhem_ate_o_icone_sem_titulos() {
+        // cabem todas: iguais, com ou sem o ajuste
+        assert_eq!(larguras_abas(5, true, 1000.0, true), (200.0, 200.0));
+        assert_eq!(larguras_abas(5, true, 1000.0, false), (200.0, 200.0));
+        // muitas: com títulos a barra rola; sem, só a ativa fica larga e todas cabem
+        assert_eq!(larguras_abas(16, true, 1000.0, true), (110.0, 110.0));
+        let (w, at) = larguras_abas(16, true, 1000.0, false);
+        assert!((w * 15.0 + at - 1000.0).abs() < 0.1 && at == 110.0);
+        // nem os ícones cabem: rola também
+        assert_eq!(larguras_abas(60, true, 1000.0, false), (44.0, 110.0));
+        // a ativa é fixada, ou é a única comum
+        assert_eq!(larguras_abas(10, false, 1000.0, false), (100.0, 110.0));
+        assert_eq!(larguras_abas(1, true, 50.0, false), (110.0, 110.0));
     }
     #[test]
     fn vao_so_entre_fixadas_e_comuns() {

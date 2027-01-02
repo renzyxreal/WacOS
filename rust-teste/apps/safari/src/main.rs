@@ -420,6 +420,15 @@ pub fn abrir_endereco(texto: &str) {
 pub fn aba_nova_na_frente() -> bool {
     a().ajustes.aba_nova_ativa != shift()
 }
+/// um favorito (ou item do histórico) com Ctrl: numa aba nova ou, conforme os Ajustes e o Alt, numa janela
+pub fn abrir_com_ctrl(url: &str) {
+    if (alt() && !altgr()) == a().ajustes.ctrl_clique_aba {
+        abrir_janela(format!("{} \"{url}\"", args_desta_janela()).trim_start());
+    } else {
+        nova_aba(Some(url), aba_nova_na_frente());
+        invalidar();
+    }
+}
 /// o botão Voltar/Avançar apertado (true = Avançar): solto logo, navega; segurado, abre a lista
 static SEGURANDO: Global<Option<bool>> = Global::new(None);
 const TIMER_SEGURAR: usize = 21;
@@ -2356,6 +2365,9 @@ fn menu_da_pagina(pm: web::PedidoMenu) {
     unsafe {
         if id > 0 {
             if let Some(c) = cmds.get((id - 1) as usize) {
+                if pm.itens.iter().any(|i| i.cmd == *c && matches!(i.nome.as_str(), "openLinkInNewWindow" | "openImageInNewWindow")) {
+                    web::proximo_link_em_aba();
+                }
                 let _ = pm.args.SetSelectedCommandId(*c);
             }
         }
@@ -2876,7 +2888,7 @@ fn ao_evento(e: web::Ev) {
                 }
             }
         }
-        Ev::NovaJanela(u, origem, atras) => {
+        Ev::NovaJanela(u, origem, atras, janela) => {
             // Containers: o link aberto de uma aba num container fica no mesmo container
             let container = a().aba(origem).map(|t| t.container.clone()).unwrap_or_default();
             // web app: um link para outra janela abre no Safari de sempre
@@ -2885,6 +2897,9 @@ fn ao_evento(e: web::Ev) {
                 web::soltar_janela(origem);
                 nova_aba_em_container(Some(&u), &container);
             } else if !a().app_web.is_empty() {
+                web::soltar_janela(origem);
+                abrir_janela(format!("{} \"{u}\"", args_desta_janela()).trim_start());
+            } else if janela && tick() >= a().silencio_ate {
                 web::soltar_janela(origem);
                 abrir_janela(format!("{} \"{u}\"", args_desta_janela()).trim_start());
             } else if tick() >= a().silencio_ate {
