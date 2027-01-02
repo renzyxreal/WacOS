@@ -3776,3 +3776,5 @@
 { L"Permitir a execução?", L"允許執行嗎？" },
 { L"Confirmar comando da IA", L"確認 AI 命令" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"已截斷：顯示前 2000 個字元，總字元數" },
+{ L"Mostrar porcentagem do volume", L"顯示音量百分比" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"在聲音選單、音量HUD和控制中心中顯示百分比。" },

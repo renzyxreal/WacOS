@@ -1602,3 +1602,5 @@
 { L"Permitir a execução?", L"実行を許可しますか?" },
 { L"Confirmar comando da IA", L"AI のコマンドを確認" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"省略: 最初の 2000 文字を表示中、全体の文字数" },
+{ L"Mostrar porcentagem do volume", L"音量をパーセントで表示" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"サウンドメニュー、音量HUD、コントロールセンターにパーセントを表示します。" },

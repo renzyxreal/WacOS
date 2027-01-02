@@ -3489,3 +3489,5 @@
 { L"Permitir a execução?", L"Povoliť spustenie?" },
 { L"Confirmar comando da IA", L"Potvrdiť príkaz AI" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"skrátené: zobrazuje sa prvých 2000 znakov z" },
+{ L"Mostrar porcentagem do volume", L"Zobraziť percento hlasitosti" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Zobrazí percento v ponuke Zvuk, v ukazovateli hlasitosti a v Ovládacom centre." },

@@ -1940,3 +1940,5 @@
 { L"Permitir a execução?", L"هل تسمح بتشغيله؟" },
 { L"Confirmar comando da IA", L"تأكيد أمر الذكاء الاصطناعي" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"مقتطع: يتم عرض أول 2000 حرف من أصل" },
+{ L"Mostrar porcentagem do volume", L"إظهار نسبة مستوى الصوت" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"يعرض النسبة المئوية في قائمة الصوت ومؤشر مستوى الصوت ومركز التحكم." },

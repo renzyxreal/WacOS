@@ -2246,3 +2246,5 @@
 { L"Permitir a execução?", L"Çalıştırılmasına izin verilsin mi?" },
 { L"Confirmar comando da IA", L"Yapay zekâ komutunu onayla" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"kısaltıldı: ilk 2000 karakter gösteriliyor, toplam" },
+{ L"Mostrar porcentagem do volume", L"Ses yüzdesini göster" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Ses menüsünde, ses göstergesinde ve Denetim Merkezi’nde yüzdeyi gösterir." },

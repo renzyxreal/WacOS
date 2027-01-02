@@ -1697,3 +1697,5 @@
 { L"Permitir a execução?", L"Zezwolić na uruchomienie?" },
 { L"Confirmar comando da IA", L"Potwierdź polecenie AI" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"obcięte: pokazano pierwsze 2000 znaków z" },
+{ L"Mostrar porcentagem do volume", L"Pokaż procent głośności" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Wyświetla wartość procentową w menu Dźwięk, wskaźniku głośności i Centrum sterowania." },

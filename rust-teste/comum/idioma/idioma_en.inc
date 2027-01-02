@@ -1598,3 +1598,5 @@
 { L"Permitir a execução?", L"Allow it to run?" },
 { L"Confirmar comando da IA", L"Confirm AI command" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"truncated: showing the first 2000 characters of" },
+{ L"Mostrar porcentagem do volume", L"Show volume percentage" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Shows the percentage in the Sound menu, volume HUD, and Control Center." },

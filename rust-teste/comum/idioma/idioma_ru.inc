@@ -1701,3 +1701,5 @@
 { L"Permitir a execução?", L"Разрешить выполнение?" },
 { L"Confirmar comando da IA", L"Подтвердите команду ИИ" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"обрезано: показаны первые 2000 символов из" },
+{ L"Mostrar porcentagem do volume", L"Показывать процент громкости" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Показывает процент в меню Звук, индикаторе громкости и Пункте управления." },

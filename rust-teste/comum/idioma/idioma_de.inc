@@ -1697,3 +1697,5 @@
 { L"Permitir a execução?", L"Ausführung erlauben?" },
 { L"Confirmar comando da IA", L"KI-Befehl bestätigen" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"gekürzt: die ersten 2000 Zeichen von" },
+{ L"Mostrar porcentagem do volume", L"Lautstärke in Prozent anzeigen" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Zeigt den Prozentwert im Ton-Menü, im Lautstärke-HUD und im Kontrollzentrum an." },

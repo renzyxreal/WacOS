@@ -1697,3 +1697,5 @@
 { L"Permitir a execução?", L"실행을 허용할까요?" },
 { L"Confirmar comando da IA", L"AI 명령 확인" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"잘림: 처음 2000자만 표시, 전체 글자 수" },
+{ L"Mostrar porcentagem do volume", L"음량 백분율 표시" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"사운드 메뉴, 음량 HUD 및 제어 센터에 백분율을 표시합니다." },

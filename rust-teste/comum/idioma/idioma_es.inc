@@ -1697,3 +1697,5 @@
 { L"Permitir a execução?", L"¿Permitir la ejecución?" },
 { L"Confirmar comando da IA", L"Confirmar comando de la IA" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"recortado: se muestran los primeros 2000 caracteres de" },
+{ L"Mostrar porcentagem do volume", L"Mostrar porcentaje del volumen" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Muestra el porcentaje en el menú de Sonido, en el indicador de volumen y en el Centro de control." },

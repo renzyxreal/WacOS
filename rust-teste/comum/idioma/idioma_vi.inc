@@ -1637,3 +1637,5 @@
 { L"Permitir a execução?", L"Cho phép chạy?" },
 { L"Confirmar comando da IA", L"Xác nhận lệnh của AI" },
 { L"cortado: mostrando os primeiros 2000 caracteres de", L"đã cắt bớt: hiển thị 2000 ký tự đầu trong tổng số" },
+{ L"Mostrar porcentagem do volume", L"Hiển thị phần trăm âm lượng" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Hiển thị phần trăm trong menu Âm thanh, HUD âm lượng và Trung tâm điều khiển." },
