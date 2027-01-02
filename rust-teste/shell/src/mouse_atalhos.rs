@@ -55,11 +55,13 @@ static HOOK_WANT: AtomicBool = AtomicBool::new(false);
 static HOOK_STARTING: AtomicBool = AtomicBool::new(false);
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static WHEEL_SMOOTH_ON: AtomicBool = AtomicBool::new(false);
-/// dock_meio_fecha: o botão do meio no ícone do Dock fecha o app
+static DOCK_CLOSE: AtomicBool = AtomicBool::new(false);
+static MC_CLOSE: AtomicBool = AtomicBool::new(false);
+/// dock_meio_fecha: o botão do meio no ícone fecha o app
 static DOCK_QUIT: AtomicBool = AtomicBool::new(false);
-/// a janela do Dock em que desceu um botão do meio que o Windows não entregaria (ver `repassa_meio`)
+/// a janela nossa em que desceu um botão do meio que o Windows não entregaria (ver `mouse_hook`)
 static MEIO_EM: AtomicIsize = AtomicIsize::new(0);
-/// o wParam do WM_MBUTTONUP repassado por `repassa_meio`
+/// o wParam do WM_MBUTTONUP repassado por `mouse_hook`
 pub const MEIO_REPASSADO: usize = 0x4D45_494F;
 static MOUSE_ACT_MEIO: AtomicU32 = AtomicU32::new(0);
 static MOUSE_ACT_X1: AtomicU32 = AtomicU32::new(0);
@@ -112,23 +114,51 @@ fn is_modern_scroll_window(pt: POINT) -> bool {
     }
 }
 
+fn is_middle_close_surface(pt: POINT) -> bool {
+    match middle_surface(pt) {
+        Some((_, true)) => DOCK_CLOSE.load(Ordering::Relaxed),
+        Some((_, false)) => MC_CLOSE.load(Ordering::Relaxed),
+        None => false,
+    }
+}
+/// a janela do Dock (true) ou do Mission Control (false) sob o ponteiro
+fn middle_surface(pt: POINT) -> Option<(HWND, bool)> {
+    unsafe {
+        let h = WindowFromPoint(pt);
+        if h.0.is_null() {
+            return None;
+        }
+        let root = GetAncestor(h, GA_ROOT);
+        for w in [h, root] {
+            if w.0.is_null() {
+                continue;
+            }
+            let cls = shell::class_name(w);
+            match cls.as_str() {
+                "ShellDock" | "ShellDockFundo" | "ShellDockMinimizadas" | "WacOSDockPrevia" => return Some((h, true)),
+                "ShellMissionControl" | "ShellMissionControlFechar" => return Some((h, false)),
+                _ => {}
+            }
+        }
+        None
+    }
+}
 /// Com o Shell como administrador, o Windows não entrega às janelas dele o clique que um programa sem administrador
 /// injeta (o Logi Options+ manda assim o botão do meio). O gancho ainda o vê, marcado com LLMHF_LOWER_IL_INJECTED.
 fn bloqueado_pelo_windows(flags: u32, msg: u32) -> bool {
     flags & LLMHF_LOWER_IL_INJECTED != 0 && matches!(msg, WM_MBUTTONDOWN | WM_MBUTTONUP)
 }
-
-/// repassa esse clique ao Dock, só com "Fechar o app com o botão do meio" ligado. true = tratado aqui
+/// repassa esse clique à janela, só onde o botão do meio fecha alguma coisa. true = tratado aqui
 unsafe fn repassa_meio(msg: u32, pt: POINT) -> bool {
-    let h = WindowFromPoint(pt);
-    let no_dock = DOCK_QUIT.load(Ordering::Relaxed) && !h.0.is_null() && shell::class_name(h) == "ShellDock";
+    let alvo = middle_surface(pt).filter(|&(_, dock)| {
+        if dock { DOCK_CLOSE.load(Ordering::Relaxed) || DOCK_QUIT.load(Ordering::Relaxed) } else { MC_CLOSE.load(Ordering::Relaxed) }
+    });
     if msg == WM_MBUTTONDOWN {
-        MEIO_EM.store(if no_dock { h.0 as isize } else { 0 }, Ordering::Relaxed);
-        return no_dock;
+        MEIO_EM.store(alvo.map_or(0, |(h, _)| h.0 as isize), Ordering::Relaxed);
+        return alvo.is_some();
     }
-    if MEIO_EM.swap(0, Ordering::Relaxed) != h.0 as isize || !no_dock {
-        return false;
-    }
+    let desceu = MEIO_EM.swap(0, Ordering::Relaxed);
+    let Some((h, _)) = alvo.filter(|&(h, _)| h.0 as isize == desceu) else { return false };
     let mut p = pt;
     let _ = ScreenToClient(h, &mut p);
     let _ = PostMessageW(h, WM_MBUTTONUP, WPARAM(MEIO_REPASSADO), LPARAM(((p.y as u16 as u32) << 16 | p.x as u16 as u32) as isize));
@@ -156,7 +186,7 @@ unsafe extern "system" fn mouse_hook(code: i32, w_: WPARAM, l: LPARAM) -> LRESUL
     match msg {
         WM_MBUTTONDOWN => {
             let act = MOUSE_ACT_MEIO.load(Ordering::Relaxed);
-            if act != 0 && !wnd.0.is_null() {
+            if act != 0 && !wnd.0.is_null() && !is_middle_close_surface(ms.pt) {
                 EAT_MASK.fetch_or(1, Ordering::Relaxed);
                 let _ = PostMessageW(wnd, WM_MOUSE_ACT, WPARAM(act as usize), LPARAM(0));
                 return LRESULT(1);
@@ -293,6 +323,8 @@ pub fn reload() {
     let m_x2 = act_code(&shell::setting("mouse_botao_x2", "nada"));
     let smooth = shell::setting("rolagem_suave_win32", "0") == "1";
 
+    DOCK_CLOSE.store(crate::dock::middle_click_closes_one(), Ordering::Relaxed);
+    MC_CLOSE.store(shell::setting(comum::ajustes::MISSION_CONTROL_MIDDLE_CLOSE, "0") == "1", Ordering::Relaxed);
     MOUSE_ACT_MEIO.store(m_meio, Ordering::Relaxed);
     MOUSE_ACT_X1.store(m_x1, Ordering::Relaxed);
     MOUSE_ACT_X2.store(m_x2, Ordering::Relaxed);
@@ -300,8 +332,9 @@ pub fn reload() {
 
     let quit = shell::setting("dock_meio_fecha", "0") == "1";
     DOCK_QUIT.store(quit, Ordering::Relaxed);
+    let fecha = quit || DOCK_CLOSE.load(Ordering::Relaxed) || MC_CLOSE.load(Ordering::Relaxed);
 
-    ensure_hook(m_meio != 0 || m_x1 != 0 || m_x2 != 0 || smooth || (quit && crate::principal::esta_elevado()));
+    ensure_hook(m_meio != 0 || m_x1 != 0 || m_x2 != 0 || smooth || (fecha && crate::principal::esta_elevado()));
 }
 
 pub fn pausar(on: bool) {
