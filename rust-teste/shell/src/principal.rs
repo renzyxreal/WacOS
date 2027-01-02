@@ -1881,7 +1881,9 @@ fn estado_da_barra(set: bool, estado: usize) -> usize {
 }
 /// issue #37: barra do Windows em "ocultar automaticamente" brigava pela área de trabalho: desligado enquanto o Shell roda
 fn ocultar_automatico_off() {
-    if shell::foto() {
+    if shell::foto() || crate::mydockfinder::running() {
+        // Com MyDockFinder o estado da barra do Windows é dele (PR #1467): não mexer nem no arranque
+        // (secondary_taskbars_off/on também passam aqui).
         return;
     }
     let st = estado_da_barra(false, 0);
